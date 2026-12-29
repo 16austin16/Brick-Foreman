@@ -26,7 +26,9 @@ export interface RobloxKey { state: 'none' | 'ok' | 'bad' | 'unknown'; name: str
 export interface PageEdit { title: string; about: string; icon?: string; images?: string[]; /** false: only pictures changed, so the title and description on Roblox stay as they are. */ text?: boolean }
 /** Something players can buy with Robux. price is null when Roblox gives none. */
 export interface ForSale { id: number; name: string; about: string; price: number | null; onSale: boolean; icon: string | null; /** Roblox adjusts the price by region or by itself. */ varies: boolean }
-export interface Store { passes: ForSale[]; products: ForSale[]; /** The key may not see developer products. */ needs: boolean; problems: string[] }
+export interface Store { passes: ForSale[]; products: ForSale[]; /** The key may not see developer products. */ needs: boolean; /** What the key may make and change. */ can: { pass: boolean; product: boolean }; problems: string[] }
+/** Something to make, or with item: what to change about it. Only what is given is sent. */
+export interface Sell { kind: 'pass' | 'product'; item?: number; name?: string; about?: string; price?: number; onSale?: boolean; icon?: string }
 interface Saved { universe?: number; place?: number; /** Made by this app, so there was nothing of the owner's to replace. */ made?: boolean; group?: Group; title?: string; about?: string; icon?: string; images?: string[]; /** The icon that went to Roblox last, and which one Roblox showed before it. */ sent?: { icon: string; at: number; was: string }; pushed?: { at: number; version: number } }
 interface Deps { /** The place in the game's folder was never saved by the owner. */ untouched?: (g: Game) => boolean; db: Db; dataDir: string; build: (game: number) => Promise<string>; changed: () => void; ask?: typeof fetch; wait?: number }
 
@@ -59,11 +61,11 @@ export function roblox({ db, dataDir, build, changed, untouched = () => false, a
     if (!key) throw new Error('Save a Roblox API key first');
     const form = body instanceof FormData, raw = Buffer.isBuffer(body);
     const r = await ask(API + path, { method, signal: AbortSignal.timeout(180_000), headers: { 'x-api-key': key, ...(form || !body ? {} : { 'Content-Type': raw ? 'application/octet-stream' : 'application/json' }) }, body: !body ? undefined : form ? body : raw ? new Uint8Array(body) : JSON.stringify(body) })
-      .catch(() => { throw new Error(`Could not ${what}: Roblox could not be reached.`); });
+      .catch(() => { throw Object.assign(new Error(`Could not ${what}: Roblox could not be reached.`), { unsure: true }); });
     const v: any = await r.json().catch(() => ({})); if (r.ok) return v;
     const said = String(v.message ?? v.errors?.[0]?.message ?? '').slice(0, 300);
     if (r.status === 401 && /key/i.test(said)) { keyInfo = { ...keyInfo, state: 'bad' }; changed(); }
-    throw new Error(`Could not ${what}: ${r.status === 401 ? 'Roblox does not accept your API key.' : r.status === 403 ? `your account or your API key is not allowed to do this.${said ? ` (${said})` : ''}` : r.status === 409 ? 'the game is open in Studio with Team Create. Close it there first.' : r.status === 429 ? 'that was too often. Wait a minute.' : said || `Roblox answered ${r.status}`}`);
+    throw Object.assign(new Error(`Could not ${what}: ${r.status === 401 ? 'Roblox does not accept your API key.' : r.status === 403 ? `your account or your API key is not allowed to do this.${said ? ` (${said})` : ''}` : r.status === 409 && /^\/(game-passes|developer-products)\//.test(path) ? said || 'it clashes with something Roblox has already. Check the list and try again.' : r.status === 409 ? 'the game is open in Studio with Team Create. Close it there first.' : r.status === 429 ? 'that was too often. Wait a minute.' : said || `Roblox answered ${r.status}`}`), { unsure: r.status >= 500 });
   }
   /** Uploads are worked on by Roblox for a while after they arrive. */
   async function finish(what: string, op: any) {
@@ -75,6 +77,7 @@ export function roblox({ db, dataDir, build, changed, untouched = () => false, a
     const f = file(id, name), r = await finish('upload a picture', await call('upload a picture', 'POST', '/assets/v1/assets', request({ assetType: 'Image', displayName: title.slice(0, 50), description: 'A picture of the game', creationContext: { creator, assetPrivacy: 'OpenUse' } }, f)));
     if (!r.assetId) throw new Error('Could not upload a picture: Roblox did not say where it went'); return String(r.assetId);
   };
+  const allows = (scope: string, op: string) => !!key && scopes.some((x) => x.name === scope && x.operations?.includes(op)), selling = new Set<number>();
   const universeOf = (u: number) => call('read the game', 'GET', `/cloud/v2/universes/${u}`).catch(() => null);
   /** Every image in order, also those Roblox has not approved yet. */
   const previews = async (place: number): Promise<{ asset: string; altText?: string }[]> => (await call('read the images', 'GET', `/assets/v1/assets/${place}?readMask=previews`)).previews ?? [];
@@ -192,7 +195,7 @@ export function roblox({ db, dataDir, build, changed, untouched = () => false, a
     /** What players can buy in the game. Passes are public; developer products only show to a key that may read them. */
     async store(id: number, fresh = false): Promise<Store> {
       const s = saved(game(id)); if (!s.universe) throw new Error('This game is not on Roblox yet'); if (fresh && key) await this.use(key, true); // it may have been given more permissions
-      const u = s.universe, may = (scope: string) => !!key && scopes.some((x) => x.name === scope && x.operations?.includes('read')), problems: string[] = [], age = fresh ? 0 : 60_000;
+      const u = s.universe, may = (scope: string) => allows(scope, 'read'), problems: string[] = [], age = fresh ? 0 : 60_000;
       const pages = async (get: (token: string) => Promise<any>, list: string) => { const all: any[] = []; let token = ''; for (let i = 0; i < 20; i++) { const r = await get(token); all.push(...(r[list] ?? [])); token = r.nextPageToken ?? ''; if (!token) break; } return all; };
       const q = (t: string) => `pageSize=50${t && `&pageToken=${encodeURIComponent(t)}`}`, own = (x: any, idOf: string, iconOf: string) => ({ id: x[idOf], name: x.name ?? '', about: x.description ?? '', price: x.priceInformation?.defaultPriceInRobux ?? null, onSale: x.isForSale === true, asset: x[iconOf], varies: x.isManagedPricingEnabled === true || (x.priceInformation?.enabledFeatures ?? []).some((f: string) => f === 'RegionalPricing' || f === 'PriceOptimization') });
       const open = () => pages((t) => look(`${API}/game-passes/v1/universes/${u}/game-passes?passView=Full&${q(t)}`, age), 'gamePasses').then((l) => l.map((x) => ({ id: x.id, name: x.displayName ?? x.name ?? '', about: x.displayDescription ?? '', price: x.price ?? null, onSale: x.isForSale === true, asset: x.displayIconImageAssetId, varies: false })));
@@ -202,7 +205,22 @@ export function roblox({ db, dataDir, build, changed, untouched = () => false, a
       const assets = [...new Set([...passes, ...products].map((x) => x.asset).filter(Boolean))], icons = new Map<number, string>();
       await Promise.all(Array.from({ length: Math.ceil(assets.length / 100) }, (_, i) => look(`https://thumbnails.roblox.com/v1/assets?assetIds=${assets.slice(i * 100, i * 100 + 100).join(',')}&size=150x150&format=Png`).then((r) => { for (const t of r.data ?? []) if (t.state === 'Completed') icons.set(t.targetId, t.imageUrl); }, () => {})));
       const tidy = (l: ((typeof passes)[number])[]): ForSale[] => l.map(({ asset, ...x }) => ({ ...x, icon: icons.get(asset) ?? null })).sort((a, b) => Number(b.onSale) - Number(a.onSale) || (a.price ?? 1e9) - (b.price ?? 1e9) || a.name.localeCompare(b.name));
-      return { passes: tidy(passes), products: tidy(products), needs: !may('developer-product'), problems };
+      return { passes: tidy(passes), products: tidy(products), needs: !may('developer-product'), can: { pass: allows('game-pass', 'write'), product: allows('developer-product', 'write') }, problems };
+    },
+    /** Makes something players can buy, or changes it. Only the owner does this, from the app; nothing is ever tried twice, so nothing is made twice. */
+    async sell(id: number, x: Sell): Promise<{ id: number }> {
+      const u = saved(game(id)).universe, pass = x.kind === 'pass', fresh = x.item === undefined, form = new FormData(), what = `${fresh ? 'make' : 'change'} the ${pass ? 'pass' : 'product'}`; if (!u) throw new Error('This game is not on Roblox yet');
+      if (x.kind !== 'pass' && x.kind !== 'product') throw new Error('Choose a pass or a product'); if (!fresh && !Number.isSafeInteger(x.item)) throw new Error('Unknown item');
+      if (fresh || x.name !== undefined) { const name = typeof x.name === 'string' ? x.name.trim() : ''; if (!name) throw new Error('Give it a name'); form.set('name', name); }
+      if (x.about !== undefined && (x.about || !fresh)) form.set('description', String(x.about).trim());
+      if (x.price !== undefined) { if (!Number.isSafeInteger(x.price) || x.price < 1) throw new Error('The price has to be a whole number of Robux, 1 or more'); form.set('price', String(x.price)); }
+      if (fresh && x.onSale === true && x.price === undefined) throw new Error('Give it a price'); if (fresh || x.onSale !== undefined) form.set('isForSale', String(x.onSale === true));
+      if (x.icon) { if (!x.icon.startsWith('file:')) throw new Error('Unknown picture'); const f = file(id, x.icon.slice(5)); if (statSync(f).size > 5e6) throw new Error('Roblox takes icons of up to 5 MB here'); form.set('imageFile', new Blob([new Uint8Array(readFileSync(f))], { type: /\.png$/i.test(f) ? 'image/png' : 'image/jpeg' }), basename(f)); }
+      if (![...form.keys()].length) throw new Error('Nothing was changed'); if (selling.has(id)) throw new Error('The last one is still being sent'); selling.add(id);
+      try {
+        const r = await call(what, fresh ? 'POST' : 'PATCH', `${pass ? '/game-passes/v1' : '/developer-products/v2'}/universes/${u}/${pass ? 'game-passes' : 'developer-products'}${fresh ? '' : `/${x.item}`}`, form).catch((e) => { throw new Error(e.unsure ? `${e.message} It may have worked anyway, so press Check again and look at the list before you retry.` : e.message); });
+        const made = fresh ? Number(r[pass ? 'gamePassId' : 'productId']) : x.item!; if (!made) throw new Error('Roblox did not say which ID it got. Press Check again and look for it in the list.'); return { id: made };
+      } finally { selling.delete(id); cache.clear(); }
     },
     /** Puts the game's place on Roblox. A game that is not there yet is made first. */
     push(id: number, replace: boolean) {

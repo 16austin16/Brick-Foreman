@@ -4,7 +4,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
+import { loadConfig } from '../server/config.ts';
 import { openDb } from '../server/db.ts';
+import { Engine } from '../server/engine.ts';
 import { imageSize } from '../server/images.ts';
 import { editOnline } from '../server/desk.ts';
 import { onlinePlace, roblox } from '../server/roblox.ts';
@@ -15,7 +17,9 @@ function setup() {
   const dir = mkdtempSync(join(tmpdir(), 'rgm roblox-')), db = openDb(join(dir, 't.db')); cleanup.push(() => { db.close(); rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); });
   const path = join(dir, 'obby'); mkdirSync(path); const id = db.run(`INSERT INTO games(name, path, created) VALUES('Obby', ?, 1)`, path);
   const calls: { m: string; url: string; key: string | null; body: any }[] = [], live = { displayName: 'Baseplate', description: '', previews: [] as any[], icon: '', shown: 'https://tr.rbxcdn.com/180DAY-'+'a'.repeat(32)+'/512/i' as string | null, hidden: false, exists: false, uploads: 0 }, fail = new Map<RegExp, [number, any]>(); let scopes = [['universe', 'write'], ['universe-places', 'write'], ['universe.place', 'write'], ['asset', 'read'], ['asset', 'write'], ['group', 'read']];
+  const sold: [string, string, any][] = [];
   const ask = (async (url: string, o: any = {}) => {
+    if (o.body instanceof FormData && /(game-passes|developer-products)(\/\d+)?$/.test(url)) { sold.push([o.method, url, Object.fromEntries([...o.body.entries()].map(([k, v]: any) => [k, typeof v === 'string' ? v : v.size]))]); for (const [re, [s, v]] of fail) if (re.test(`${o.method} ${url}`)) return new Response(JSON.stringify(v), { status: s }); return o.method === 'PATCH' ? new Response(null, { status: 204 }) : new Response(JSON.stringify({ gamePassId: 77, productId: 77 })); }
     const form = o.body instanceof FormData, body = form ? { ...JSON.parse(String(o.body.get('request'))), file: o.body.get('fileContent')?.size } : typeof o.body === 'string' ? JSON.parse(o.body) : o.body ? Buffer.from(o.body).toString() : undefined, m = o.method ?? 'GET', key = o.headers?.['x-api-key'] ?? null; calls.push({ m, url, key, body });
     const say = (v: any, status = 200) => new Response(JSON.stringify(v), { status }); for (const [re, [s, v]] of fail) if (re.test(`${m} ${url}`)) return say(v, s);
     if (/introspect/.test(url)) return body.apiKey === KEY ? say({ name: 'Maker', authorizedUserId: '7', enabled: true, expired: false, scopes: scopes.map(([name, op]) => ({ name, operations: [op], groupIds: name === 'asset' ? ['31'] : undefined })) }) : say({ message: 'Invalid' }, 401);
@@ -38,7 +42,7 @@ function setup() {
   let built = 0; const built1 = join(dir, 'built.rbxl'); writeFileSync(built1, 'from files');
   const r = roblox({ db, dataDir: join(dir, 'data'), build: async () => { built++; return built1; }, changed: () => {}, ask, wait: 1 }), rest = async () => { for (let i = 0; i < 400; i++) { const p = await r.page(id); if (!p.busy) return p; await new Promise((ok) => setTimeout(ok, 5)); } throw new Error('never finished'); };
   const pic = (name: string, w: number, h: number) => { const f = join(dir, name); writeFileSync(f, png(w, h)); return f; };
-  return { r, id, db, dir, path, calls, live, fail, rest, pic, built: () => built, scopes: (s: string[][]) => { scopes = s; }, sent: (re: RegExp) => calls.filter((c) => re.test(`${c.m} ${c.url}`)) };
+  return { sold, r, id, db, dir, path, calls, live, fail, rest, pic, built: () => built, scopes: (s: string[][]) => { scopes = s; }, sent: (re: RegExp) => calls.filter((c) => re.test(`${c.m} ${c.url}`)) };
 }
 
 test('a new game: prepared here, made once on Roblox, uploaded, then its page is filled in', async () => {
@@ -68,6 +72,24 @@ test('what players can buy: passes for everyone, developer products once the key
   assert.equal((await r.page(id)).known, true); x.fail.set(/games\.roblox\.com|cloud\/v2\/universes\/100$/, [500, {}]); await r.use(KEY); assert.equal((await r.page(id)).known, false); x.fail.clear();
   await r.use(KEY); assert.equal((await r.store(id)).needs, true); x.scopes([['developer-product', 'read']]); s = await r.store(id, true); assert.deepEqual([s.needs, s.products.map((p) => [p.name, p.price, p.varies])], [false, [['100 coins', 25, false], ['1000 coins', 200, true]]], 'both pages of the list');
   x.fail.set(/developer-products/, [403, { message: 'no' }]); s = await r.store(id, true); assert.match(s.problems[0], /not allowed/); assert.equal(s.passes.length, 3);
+});
+
+test('making and changing what players can buy: only what was given is sent, once', async () => {
+  const x = setup(), { r, id } = x; await assert.rejects(r.sell(id, { kind: 'pass', name: 'A' }), /not on Roblox/); await r.link(id, 'https://www.roblox.com/games/200/Old-Game'); await assert.rejects(r.sell(id, { kind: 'pass', name: 'A' }), /API key first/); await r.use(KEY);
+  assert.deepEqual((await r.store(id)).can, { pass: false, product: false }); x.scopes([['game-pass', 'write'], ['developer-product', 'write']]); assert.deepEqual((await r.store(id, true)).can, { pass: true, product: true });
+  for (const [bad, says] of [[{ name: ' ' }, /name/], [{ name: 'A', price: 0 }, /whole number/], [{ name: 'A', price: 1.5 }, /whole number/], [{ name: 'A', onSale: true }, /price/], [{ name: 'A', icon: 'file:../x.png' }, /no longer/]] as const) await assert.rejects(r.sell(id, { kind: 'product', ...bad }), says);
+  await assert.rejects(r.sell(id, { kind: 'pass', item: 5 }), /Nothing/); await assert.rejects(r.sell(id, { kind: 'other' as any, name: 'A' }), /pass or a product/); assert.equal(x.sold.length, 0);
+  const icon = r.addArt(id, x.pic('c.png', 512, 512), true); assert.deepEqual(await r.sell(id, { kind: 'product', name: ' 100 coins ', about: '', price: 25, icon: icon.id }), { id: 77 });
+  assert.deepEqual(x.sold.pop(), ['POST', 'https://apis.roblox.com/developer-products/v2/universes/100/developer-products', { name: '100 coins', price: '25', isForSale: 'false', imageFile: 33 }], 'not for sale unless asked');
+  await r.sell(id, { kind: 'pass', item: 5, price: 149 }); assert.deepEqual(x.sold.pop(), ['PATCH', 'https://apis.roblox.com/game-passes/v1/universes/100/game-passes/5', { price: '149' }]);
+  x.fail.set(/^POST .*game-passes$/, [409, { message: 'Name taken' }]); await assert.rejects(r.sell(id, { kind: 'pass', name: 'VIP' }), /Name taken/); x.fail.clear(); x.fail.set(/^POST .*game-passes$/, [503, { message: 'busy' }]); const n = x.sold.length; await assert.rejects(r.sell(id, { kind: 'pass', name: 'VIP' }), /may have worked anyway/); assert.equal(x.sold.length, n + 1, 'not tried again');
+  x.fail.clear(); const two = await Promise.allSettled([r.sell(id, { kind: 'pass', name: 'B' }), r.sell(id, { kind: 'pass', name: 'B' })]); assert.deepEqual(two.map((t) => t.status), ['fulfilled', 'rejected']);
+});
+
+test('the orchestrator sees what is for sale with its ID, and has no way to make or price anything', async () => {
+  const x = setup(); await x.r.link(x.id, 'https://www.roblox.com/games/200/Old-Game'); const cfg = loadConfig({ dataDir: join(x.dir, 'data'), libraryDir: join(x.dir, 'library'), gamesDir: x.dir });
+  const e = new Engine({ cfg, db: x.db, runner: (() => {}) as any, trends: {} as any, vf: {} as any, store: (id) => x.r.store(id) }), tools: any[] = (e as any).leadTools(x.id), said = await tools.find((t) => t.name === 'list_for_sale').run({});
+  assert.match(said, /2 \| Fast \| 99 Robux \| for sale/); assert.match(said, /3 \| Old \| no price \| not for sale/); assert.match(said, /lacks developer-product \(read\)/); assert.ok(!tools.some((t) => /sell|price|product/.test(t.name)));
 });
 
 test('a linked game is edited in its place on Roblox, one this app made there stays a file here', async () => {
