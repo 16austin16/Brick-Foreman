@@ -23,7 +23,8 @@ test('a Codex agent has only our tools, every call passes the gate, and it can b
   const server = createServer(async (q, r) => {
     let s = ''; for await (const c of q) s += c;
     if (q.method !== 'POST') { r.writeHead(404).end(); return; }
-    asked.push(JSON.parse(s)); const item = steps.shift() ?? { type: 'message', role: 'assistant', id: 'm', content: [{ type: 'output_text', text: 'Finished.' }] };
+    asked.push(JSON.parse(s)); if (steps[0] === 'used up') { steps.shift(); r.writeHead(429, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: { type: 'usage_limit_reached', message: 'The usage limit has been reached', plan_type: 'plus', resets_at: 1_900_000_000 } })); return; }
+    const item = steps.shift() ?? { type: 'message', role: 'assistant', id: 'm', content: [{ type: 'output_text', text: 'Finished.' }] };
     r.writeHead(200, { 'Content-Type': 'text/event-stream' });
     for (const e of [{ type: 'response.created', response: { id: 'r' } }, { type: 'response.output_item.done', item }, { type: 'response.completed', response: { id: 'r', usage: { input_tokens: 10, output_tokens: 1, total_tokens: 11 } } }]) r.write(`event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`);
     r.end();
@@ -49,11 +50,12 @@ test('a Codex agent has only our tools, every call passes the gate, and it can b
   assert.deepEqual((asked.at(-1).tools ?? []).map((t: any) => t.name ?? t.type).sort(), names);
   during = () => assert.ok(handle.push('Also make it blue')); steps.push(call('submit_for_review', { summary: 'x' }, 6)); assert.equal((await go('Third', (id as any).id)).error, undefined);
   assert.deepEqual(events.filter((e) => e.kind === 'read'), [{ kind: 'read', texts: ['Also make it blue'] }], 'the app hears that a message sent meanwhile was handed over'); assert.match(JSON.stringify(asked.at(-1).input), /Also make it blue/);
+  steps.push('used up'); const none = await go('Fourth', (id as any).id); assert.equal(none.ok, false); assert.deepEqual(none.limit, { resets: null }, none.error);
 });
 
 test('sessions Codex itself wrote are read right', { skip: !exe && 'Codex is not downloaded' }, async () => {
   const home = join(root, 'codex'), list = await codexSessions(home); assert.deepEqual(list.map((s) => [s.cwd, s.summary]), [[join(root, 'game'), 'Do the task']]);
-  assert.deepEqual((await codexSaid(list[0].sessionId, home))!.map((x) => `${x.role}: ${x.text}`), ['user: Do the task', 'assistant: Finished.', 'user: One more thing', 'assistant: Finished.', 'user: Third', 'user: Also make it blue', 'assistant: Finished.']);
+  assert.deepEqual((await codexSaid(list[0].sessionId, home))!.map((x) => `${x.role}: ${x.text}`), ['user: Do the task', 'assistant: Finished.', 'user: One more thing', 'assistant: Finished.', 'user: Third', 'user: Also make it blue', 'assistant: Finished.', 'user: Fourth']);
 });
 
 test('how full the plan is comes from Codex, and an account without a plan has none', { skip: !exe && 'Codex is not downloaded', timeout: 60_000 }, async () => {

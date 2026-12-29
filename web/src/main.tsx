@@ -86,7 +86,7 @@ function App() {
       <div className="side-foot">{s && <><OpenGame key={id} id={id!} place={place} noMap={() => setOnline(true)}><StudioLine id={id!} s={studio.data} there={builtOnline(s.game)} online={() => setOnline(true)} /></OpenGame>{place.note}</>}<UsageRing accounts={auth.data} /></div>
     </header>
     <main>
-      <SignInBar accounts={auth.data} set={set.data} />
+      <SignInBar accounts={auth.data} set={set.data} />{st.data?.paused.map((p) => <PausedBar key={p.provider + p.only} p={p} />)}
       {lost && <p className="lost" role="status">The app is not responding. If this stays, close it and open it again.</p>}
       {(games.error || st.error) && <p className="error pad">{games.error || st.error}</p>}
       {!creating && route.page === 'trends' ? <TrendsPage onUse={(t) => { setDraft(t); go('chat'); }} />
@@ -163,6 +163,11 @@ function SignInBar({ accounts, set }: { accounts: Accounts; set: SettingsData })
   const out = (['claude', 'codex'] as Provider[]).filter((p) => (Object.keys(set.ai) as Who[]).some((w) => set.ai[w].provider === p && (w !== 'reviewer' || set.review)) && !['in', 'checking'].includes(accounts[p].state));
   return <>{out.map((p) => <section key={p} className="signin" role="status" aria-label={`${PLAN[p]} sign-in`}><p><strong>{p === 'claude' ? claudeTrouble[accounts.claude.state] : 'You are not signed in to ChatGPT.'}</strong> The orchestrator and agents need it to work.</p>
     {p === 'codex' ? <AccountAction p={p} a={accounts.codex} main /> : accounts.claude.mode === 'key' ? <a className="button primary" href="#settings">Open Settings</a> : <ClaudeAction a={accounts.claude} main />}</section>)}</>;
+}
+/** The plan is used up: says when everything goes on. */
+function PausedBar({ p }: { p: State['paused'][number] }) {
+  const a = useAct(), at = new Date(p.until), far = p.until - Date.now() > 20 * 3_600_000, time = at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }), when = far ? `${at.toLocaleDateString([], { weekday: 'long' })}, ${time}` : time, what = `${PLAN[p.provider]} usage${p.only ? ` for ${p.only[0].toUpperCase()}${p.only.slice(1)}` : ''}`;
+  return <section className="signin" role="status" aria-label="Paused"><p><strong>Paused: your {what} is used up.</strong> {p.sure ? `The orchestrator and agents go on by themselves at ${when}.` : `The app tries again by itself at ${when}.`} Nothing is lost, and you can still review and approve.</p><button disabled={a.busy} onClick={() => a.act(() => api('/paused/try', {}))}>Try now</button>{a.note}</section>;
 }
 function Welcome({ accounts }: { accounts: Accounts }) {
   const a = useAct(), [form, setForm] = useState(false), c = accounts.claude, start = (provider?: Provider) => a.act(() => api('/setup', { provider }));
@@ -802,7 +807,7 @@ function Agents({ s, asks, openId }: { s: State; asks: Question[]; openId: numbe
     <div className="cards">{active.map((t) => { const w = waitsFor(t); return <a key={t.id} href={`#agents/${t.id}`} className={`card ${t.id === openId ? 'on' : ''}`} aria-current={t.id === openId || undefined}>
       {(t.role === 'modeler' || t.shot) && (t.shot ? <img src={`/shots/${t.shot}`} alt={`Latest view of ${t.title}`} /> : <div className="noshot">No picture yet</div>)}
       <div className="card-body"><p className="status"><span className={`dot ${deskOf(s, t.id)?.dot ?? t.status}`} />{deskOf(s, t.id)?.text ?? statusOf(t)}</p><h3>{t.title}</h3>
-        <p className="line">{t.status === 'queued' ? w.length ? `Starts when ${w.map((x) => `"${x.title}"`).join(' and ')} is approved` : 'Waiting for a free agent' : t.line}</p>
+        <p className="line">{t.status === 'queued' ? w.length ? `Starts when ${w.map((x) => `"${x.title}"`).join(' and ')} is approved` : (s.paused.length ? 'Waits until your usage is back' : 'Waiting for a free agent') : t.line}</p>
         <p className="meta">{t.agent}{(t.run_ms > 0 || t.since) && <>, <Clock since={t.since} before={t.run_ms} /></>}</p></div></a>; })}</div>
     {s.idle.length > 0 && <section className="idle" aria-labelledby="idle"><h2 id="idle">Idle</h2><ul className="cards">{s.idle.map((x) => <li key={x.key} className="card"><div className="card-body"><p className="status"><span className="dot" />Idle</p><h3>{x.name}</h3>{x.about && <p className="line">{x.about}</p>}<p className="meta">{x.runsOn}</p></div></li>)}</ul></section>}
     {done.length > 0 && <><h2>Finished</h2><ul className="mini wide">{done.map((t) => <li key={t.id}><a href={`#agents/${t.id}`}><span className={`dot ${t.status}`} /><span><strong>{t.title}</strong><small>{STATUS[t.status]}{(t.status === 'denied' && t.line !== 'Denied') || t.status === 'unneeded' ? `: ${t.line}` : ''}</small></span></a></li>)}</ul></>}
@@ -866,7 +871,7 @@ function Drawer({ s, t, asks }: { s: State; t: LiveTask; asks: Question[] }) {
       {inReview && <a className="btn primary" href={`#review/${t.id}`}>Review it</a>}<Undo t={t} />
       {t.status === 'unneeded' && <p><strong>Already done, nothing to approve.</strong> {t.line}</p>}
       {!finished && !inReview && <><textarea aria-label="Message to this agent" rows={2} placeholder="Message this agent" value={text} onChange={(e) => setText(e.target.value)} onKeyDown={enterSends(send)} /><div className="row"><button disabled={a.busy || !text.trim()} onClick={send}>Send</button>
-        {(t.busy || ['queued', 'waiting'].includes(t.status)) && <button disabled={a.busy} onClick={() => a.act(() => api(`/tasks/${t.id}/stop`, {}))}>{t.status === 'checking' ? 'Skip the check' : 'Stop'}</button>}
+        {(t.busy || ['queued', 'waiting', 'checking'].includes(t.status)) && <button disabled={a.busy} onClick={() => a.act(() => api(`/tasks/${t.id}/stop`, {}))}>{t.status === 'checking' ? 'Skip the check' : 'Stop'}</button>}
         {['stopped', 'failed'].includes(t.status) && !t.busy && <button className="primary" disabled={a.busy} onClick={() => a.act(() => api(`/tasks/${t.id}/resume`, {}))}>Resume</button>}</div></>}
       {t.cost + t.check_cost > 0 && <p className="muted small" title="What this run would cost at API prices. On a Claude plan it counts towards your plan's limits instead.">About ${(t.cost + t.check_cost).toFixed(2)} at API prices{t.check_cost > 0 && `, $${t.check_cost.toFixed(2)} of it for the Reviewer`}</p>}
     </footer></aside>;

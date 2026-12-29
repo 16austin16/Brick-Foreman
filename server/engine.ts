@@ -15,10 +15,11 @@ import { drawing, IMAGES, imageSize, madeForPage, type Drawing } from './images.
 import { bigFiles, LEFT_OUT, leftOut, lostWork } from './leftout.ts';
 import { PLAYERS, PLAYER_NAME, openPlayer, playerNames, readPlayer } from './testplayers.ts';
 import { deskFile, type Desk } from './desk.ts';
-import { BRIEFLY, IMAGE_MAKER, MODELING, NO_STUDIO, ORCHESTRATOR, REVIEWER, ROLE_NAMES, STUDY, WITH_STUDIO, WORKER } from './prompts.ts';
-import { SIGNED_OUT, SIGNED_OUT_CODEX, type AgentEvent, type AppTool, type RunHandle, type Runner } from './runner.ts';
+import { CAN_DO, LUAU, BRIEFLY, IMAGE_MAKER, MODELING, NO_STUDIO, ORCHESTRATOR, REVIEWER, ROLE_NAMES, STUDY, WITH_STUDIO, WORKER } from './prompts.ts';
+import { SIGNED_OUT, SIGNED_OUT_CODEX, type AgentEvent, type AppTool, type Limit, type RunHandle, type Runner } from './runner.ts';
+import { luauTool } from './luau.ts';
 import { atLeastXhigh, EFFORTS, MAX_AGENTS, openSettings, PROVIDER_NAMES, type Ai, type Kind, type Model, type Provider, type Settings } from './settings.ts';
-import { record, usage, type Used } from './usage.ts';
+import { record, usage, type Used, type PlanLimit } from './usage.ts';
 import { slug } from './slug.ts';
 import { readPlace } from './place.ts';
 import { placeScript, slotOf, withTestSaves, type Stands, type TestSaves } from './testplace.ts';
@@ -37,10 +38,13 @@ export class UserError extends Error {}
 export interface SellRow { send: Sell; icon: string | null; was: { name: string; about: string; price: number | null; onSale: boolean } | null }
 /** How long a brief summary may be, in letters. */
 const SHORT = 350;
-export interface Deps { cfg: Config; db: Db; runner: Runner; codex?: Runner; trends: TrendsApi; vf: VertexForge; /** Where agents' connection to Vertex Forge is, or null when it is not installed. */ vfServer?: () => string | null; /** A hidden Blender whose scene stays in this file, or nowhere. */ blender?: (keep: string | null) => Blender; rojo?: string; /** Stands in for datastores when the owner tries a version. */ tests?: { url: string; saves: TestSaves }; /** Roblox Studio, for agents to try their work in. */ desk?: Desk; /** What players can buy in a game with Robux. */ store?: (gameId: number, fresh?: boolean) => Promise<Store>; /** Makes or changes one of those. Only used for what the owner agreed to on a card. */ sell?: (gameId: number, x: Sell) => Promise<{ id: number }>; /** Keeps a picture of the game as an icon for one of those. */ sellIcon?: (gameId: number, picture: string) => { id: string; url: string | null }; /** Turns a drawing into a PNG. */ draw?: (d: Drawing) => Promise<Buffer>; /** The models of every account that is ready. */ models?: () => Record<Provider, Model[]> }
+export interface Deps { cfg: Config; db: Db; runner: Runner; codex?: Runner; trends: TrendsApi; vf: VertexForge; /** Where agents' connection to Vertex Forge is, or null when it is not installed. */ vfServer?: () => string | null; /** A hidden Blender whose scene stays in this file, or nowhere. */ blender?: (keep: string | null) => Blender; rojo?: string; /** How full the plans are, for when a refusal does not say when it ends. */ plan?: (p: Provider) => Promise<PlanLimit[] | null>; /** Stands in for datastores when the owner tries a version. */ tests?: { url: string; saves: TestSaves }; /** Roblox Studio, for agents to try their work in. */ desk?: Desk; /** What players can buy in a game with Robux. */ store?: (gameId: number, fresh?: boolean) => Promise<Store>; /** Makes or changes one of those. Only used for what the owner agreed to on a card. */ sell?: (gameId: number, x: Sell) => Promise<{ id: number }>; /** Keeps a picture of the game as an icon for one of those. */ sellIcon?: (gameId: number, picture: string) => { id: string; url: string | null }; /** Turns a drawing into a PNG. */ draw?: (d: Drawing) => Promise<Buffer>; /** The models of every account that is ready. */ models?: () => Record<Provider, Model[]> }
 /** Something in one game that can be kept: a model, or how a piece was made. "saved" is its place in the library, once it is there. */
 export interface GameItem { id: string; kind: 'model' | 'style'; name: string; about: string; guide: string; pictures: string[]; roles: Role[]; careful: boolean; saved: string | null; /** Tells which model it is, whatever it is called. */ key?: string }
 export interface Study { id: number; folder: string; about: string; line: string; error: string | null; style: string | null }
+/** No new runs for this account until then. `only`: just for models of this kind. */
+export interface Pause { provider: Provider; until: number; /** False: nobody said when, so this is only the next try. */ sure: boolean; only?: string }
+const WAITS = 'Waits for your usage to reset, then goes on by itself', SOON = 15 * 60_000;
 const signedOutOf = (e?: string): Provider | null => e === SIGNED_OUT ? 'claude' : e === SIGNED_OUT_CODEX ? 'codex' : null;
 type Live = { handle: RunHandle; since: number; checking?: boolean };
 /** After this many returns by the Reviewer in a row, the owner decides. */
@@ -71,7 +75,36 @@ export class Engine extends EventEmitter {
     super(); this.d = d; this.settings = openSettings(d.db, d.cfg); this.styles = openStyles(d.cfg.libraryDir); this.models = openModels(d.cfg.libraryDir);
     // Work that was running when the app closed can be resumed by hand.
     for (const t of d.db.all<Task>(`SELECT * FROM tasks WHERE status='running'`)) this.setTask(t.id, { status: 'stopped', line: 'The app was closed while this was running' });
-    for (const t of d.db.all<Task>(`SELECT * FROM tasks WHERE status='checking'`)) this.toOwner(t.id, 'The app was closed during the check, so the Reviewer has not finished looking at this version.');
+    const kept = d.db.get<{ value: string }>(`SELECT value FROM settings WHERE key='paused'`); if (kept) Object.assign(this.rest, JSON.parse(kept.value));
+    for (const t of d.db.all<Task>(`SELECT * FROM tasks WHERE status='checking' AND line<>?`, WAITS)) this.toOwner(t.id, 'The app was closed during the check, so the Reviewer has not finished looking at this version.');
+  }
+
+  // ---------------------------------------------------------------- when the plan is used up
+  /** Kept in the database, so closing the app does not end it. `leads`: games whose orchestrator goes on afterwards. */
+  private rest: { pauses: Pause[]; leads: number[] } = { pauses: [], leads: [] };
+  private alarm?: NodeJS.Timeout;
+  private keepRest() {
+    this.d.db.run('INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', 'paused', JSON.stringify(this.rest));
+    for (const x of this.d.db.all<Game>('SELECT id FROM games')) this.changed(x.id);
+    clearInterval(this.alarm); if (this.rest.pauses.length) { this.alarm = setInterval(() => this.wake(), 15_000); this.alarm.unref(); } // looks at the clock, because a PC that slept misses a long timer
+  }
+  private paused({ provider, model }: Pick<Ai, 'provider' | 'model'>, now = Date.now()) { return this.rest.pauses.find((p) => p.provider === provider && p.until > now && (!p.only || model.toLowerCase().includes(p.only))); }
+  private usedUp(provider: Provider, l: Limit) {
+    const now = Date.now(), sure = !!l.resets && l.resets > now, until = sure ? l.resets! + 20_000 : now + SOON, had = this.rest.pauses.find((p) => p.provider === provider && p.only === l.only);
+    if (had && had.until > now && (had.sure || !sure)) return; const next: Pause = { provider, until, sure, ...(l.only ? { only: l.only } : {}) };
+    this.rest.pauses = [...this.rest.pauses.filter((p) => p !== had), next]; this.keepRest();
+    if (!sure) void this.d.plan?.(provider).then((list) => { // the plan itself knows when
+      const back = Math.max(0, ...(list ?? []).filter((x) => x.percent >= 99.5 && x.resets && !/ only$/.test(x.name)).map((x) => Date.parse(x.resets!)));
+      if (back > Date.now() && this.rest.pauses.includes(next)) { Object.assign(next, { until: back + 20_000, sure: true }); this.keepRest(); }
+    }).catch(() => {});
+  }
+  /** Ends the pauses that are over, or all of them when the owner wants to try now, and goes on with what waited. */
+  wake(all = false) {
+    const now = Date.now(), left = all ? [] : this.rest.pauses.filter((p) => p.until > now); if (left.length !== this.rest.pauses.length) { this.rest.pauses = left; this.keepRest(); }
+    const { ai } = this.settings.get();
+    if (this.rest.leads.length && !this.paused(ai.orchestrator)) { const l = this.rest.leads; this.rest.leads = []; this.keepRest(); for (const id of l) if (this.d.db.get('SELECT 1 FROM games WHERE id=?', id) && !this.lead.has(id)) this.runLead(id); }
+    if (!this.paused(ai.reviewer)) for (const t of this.d.db.all<Task>(`SELECT * FROM tasks WHERE status='checking' AND line=?`, WAITS)) if (!this.live.has(t.id) && !this.starting.has(t.id)) this.startCheck(t.id);
+    this.tick();
   }
 
   // ---------------------------------------------------------------- helpers
@@ -114,7 +147,7 @@ export class Engine extends EventEmitter {
   getSettings() { return this.settings.get(); }
   setSettings(p: Partial<Settings>) {
     try { this.settings.set(p); } catch (e: any) { throw new UserError(e.message); }
-    this.emit('settings', {}); this.tick(); return this.settings.get();
+    this.emit('settings', {}); this.wake(); return this.settings.get();
   }
   saveKind(k: Parameters<ReturnType<typeof openSettings>['saveKind']>[0]) {
     let kind: Kind; try { kind = this.settings.saveKind(k); } catch (e: any) { throw new UserError(e.message); }
@@ -209,7 +242,7 @@ export class Engine extends EventEmitter {
   state(gameId: number) {
     const { db } = this.d, game = this.game(gameId), now = Date.now();
     return {
-      game, leadBusy: this.lead.has(gameId), unread: this.lead.has(gameId) || this.leadSignedOut.has(gameId) ? 0 : this.unread(gameId).filter((u) => u.owner).length, leadSince: this.leadSince.get(gameId) ?? null, leadText: this.leadText.get(gameId) ?? '', maxAgents: this.settings.get().maxAgents, idle: this.idleAgents(), now, studio: this.d.desk?.state() ?? { using: null, waiting: [] },
+      game, leadBusy: this.lead.has(gameId), unread: this.lead.has(gameId) || this.leadSignedOut.has(gameId) || this.rest.leads.includes(gameId) ? 0 : this.unread(gameId).filter((u) => u.owner).length, leadSince: this.leadSince.get(gameId) ?? null, leadText: this.leadText.get(gameId) ?? '', maxAgents: this.settings.get().maxAgents, idle: this.idleAgents(), now, paused: this.rest.pauses.filter((p) => p.until > now), studio: this.d.desk?.state() ?? { using: null, waiting: [] },
       messages: db.all('SELECT * FROM (SELECT * FROM messages WHERE game_id=? ORDER BY id DESC LIMIT 300) ORDER BY id', gameId),
       tasks: db.all<Task>('SELECT * FROM tasks WHERE game_id=? ORDER BY id', gameId).map((t) => ({ ...t, agent: this.maker(t).name, busy: this.live.has(t.id), since: this.live.get(t.id)?.since ?? null })),
       reviews: db.all('SELECT r.* FROM reviews r JOIN tasks t ON t.id=r.task_id WHERE t.game_id=? ORDER BY r.id', gameId),
@@ -254,6 +287,7 @@ export class Engine extends EventEmitter {
   private runLead(gameId: number) {
     const game = this.game(gameId), held = this.unread(gameId).map((u) => u.text), prompt = held.join('\n\n');
     this.leadAgain.delete(gameId); if (!prompt || this.leaving.has(gameId)) return;
+    if (this.paused(this.settings.get().ai.orchestrator)) { if (!this.rest.leads.includes(gameId)) { this.rest.leads.push(gameId); this.keepRest(); } return; }
     const { ai, maxAgents, crew } = this.settings.get(), since = Date.now(), { provider, model, effort } = ai.orchestrator, resume = (game.provider ?? 'claude') === provider ? game.session_id ?? undefined : undefined;
     // A conversation cannot move between Claude and Codex, and an old one may be gone, so a new one starts with what was said here.
     const before = !resume && (game.session_id || game.imported) ? this.history(gameId) : '', settled = this.d.db.all<{ text: string }>('SELECT text FROM decisions WHERE game_id=? ORDER BY id', gameId).map((x) => x.text);
@@ -282,6 +316,9 @@ export class Engine extends EventEmitter {
       if (out && !didAnything) {
         this.leadSignedOut.set(gameId, out); this.emit('signed-out', out);
         this.say(gameId, 'app', `${r.error} Your message is kept and is sent as soon as you sign in.`);
+      } else if (r.limit) {
+        this.usedUp(provider, r.limit); if (didAnything) this.hold(gameId, '[App] The usage ran out in the middle of your work and is back now. Go on where you stopped.', false); if (!this.rest.leads.includes(gameId)) this.rest.leads.push(gameId); this.keepRest();
+        this.say(gameId, 'app', `Your ${provider === 'codex' ? 'ChatGPT' : 'Claude'} usage is used up. ${didAnything ? 'The orchestrator goes on by itself' : 'Your message is kept, and the orchestrator reads it by itself'} when it is back. The time is at the top of the page.`);
       } else if (r.error) this.say(gameId, 'app', `The orchestrator stopped: ${r.error}${didAnything ? '' : ' Your message was not lost.'}`);
       if (!didAnything) { if (r.ok) this.wasRead(gameId, held); else this.d.db.update('games', gameId, { session_id: game.session_id, provider: game.provider }); }
       this.changed(gameId);
@@ -441,7 +478,7 @@ export class Engine extends EventEmitter {
     const left = new Map(this.settings.get().crew.map((k) => [k.id, k.count]));
     const take = (t: Task) => { const n = t.kind ? left.get(t.kind) : undefined; if (n === undefined) return true; left.set(t.kind!, n - 1); return n > 0; };
     for (const id of new Set([...this.live.keys(), ...this.starting])) { const t = this.task(id); if (t.status !== 'checking') take(t); }
-    return this.d.db.all<Task>(`SELECT * FROM tasks WHERE status='queued' ORDER BY id`).filter((t) => !this.starting.has(t.id) && !this.live.has(t.id) && (JSON.parse(t.depends_on) as number[]).every((x) => ['approved', 'unneeded'].includes(this.task(x).status)) && take(t));
+    return this.d.db.all<Task>(`SELECT * FROM tasks WHERE status='queued' ORDER BY id`).filter((t) => !this.starting.has(t.id) && !this.live.has(t.id) && (JSON.parse(t.depends_on) as number[]).every((x) => ['approved', 'unneeded'].includes(this.task(x).status)) && !this.paused(this.maker(t).ai) && take(t));
   }
   tick() {
     if (this.ticking) return; this.ticking = true;
@@ -497,7 +534,7 @@ export class Engine extends EventEmitter {
 
     const run = { submitted: false, already: '', didAnything: false, startedAt: Date.now() }, brief = t.role === 'scripter' && this.settings.get().brief, studio = t.role === 'scripter' ? this.studioTools(t, who.name) : []; let tooLong = 0;
     const handle = this.run(provider, {
-      cwd: dir, prompt: prompt + moved, resume: resume ?? undefined, system: `${WORKER[t.role]}${t.role === 'modeler' ? MODELING[inBlender ? 'blender' : 'vertex-forge'] : ''}${who.kind ? `\n\nIn this studio you are the ${who.name}.${who.about ? ` What you are for:\n${who.about}` : ''}` : ''}${t.role === 'scripter' ? `${studio.length ? WITH_STUDIO : NO_STUDIO}${brief ? BRIEFLY : ''}` : ''}${this.d.draw ? IMAGE_MAKER(t.role, inBlender) : ''}`, model, maxTurns: cfg.maxTurns, effort,
+      cwd: dir, prompt: prompt + moved, resume: resume ?? undefined, system: `${WORKER[t.role]}${t.role === 'modeler' ? MODELING[inBlender ? 'blender' : 'vertex-forge'] : ''}${who.kind ? `\n\nIn this studio you are the ${who.name}.${who.about ? ` What you are for:\n${who.about}` : ''}` : ''}${t.role === 'scripter' ? `${studio.length ? WITH_STUDIO : NO_STUDIO}${LUAU}${brief ? BRIEFLY : ''}` : ''}${this.d.draw ? IMAGE_MAKER(t.role, inBlender) : ''}`, model, maxTurns: cfg.maxTurns, effort,
       files: ['Read', 'Write', 'Edit', 'Glob', 'Grep'], gate: makeGate(dir, { write: true, vfTab: tab, read: this.lookable(t) }), hidden: tab ? hiddenVfTools(this.vfPath()) : undefined,
       mcp: tab ? this.vfServer() : undefined,
       tools: [this.askTool(game.id, t.id), ...studio, ...(blender ? blenderTools(blender, dir, join(cfg.dataDir, 'work'), true) : []), ...this.imageTools(t, dir), ...bigFiles(game, dir), {
@@ -508,6 +545,8 @@ export class Engine extends EventEmitter {
           rmSync(full); return 'Deleted.';
         },
       }, ...(t.role === 'scripter' ? [{
+        ...luauTool(dir),
+      }, {
         name: 'world_models', description: `The models of this game with their sizes, and where ${PLACEMENTS} puts them now. Also checks that file.`, schema: {}, run: async () => describeWorld(dir, game.path),
       }] : []), {
         name: 'submit_for_review', description: 'Hand your finished work to the owner for review.',
@@ -530,6 +569,7 @@ export class Engine extends EventEmitter {
       await this.d.desk?.leave(t.id); this.d.tests?.saves.start(slotOf(t.game_id, { task: t.id })); await blender?.close();
       if (tab) await this.d.vf.closeTab(tab, this.sourceFile(t.id)).catch((e) => this.event(t, 'problem', `Could not put its Vertex Forge tab away: ${e.message}`));
       const now = this.task(t.id), waiting = db.get(`SELECT id FROM questions WHERE task_id=? AND answer IS NULL`, t.id);
+      if (r.limit) { this.usedUp(provider, r.limit); if (run.submitted || run.already || waiting) r.error = undefined; } // what it finished before that counts
       const unread = !!r.error && !run.didAnything; // it failed before reading anything, so it gets the same messages again
       const box = [...(unread ? inbox : []), ...r.undelivered, ...JSON.parse(now.inbox)];
       const f: Partial<Task> = { inbox: JSON.stringify(box), run_ms: now.run_ms + Date.now() - run.startedAt, cost: now.cost + this.used({ who: 'agent', name: who.name, session: now.session_id, game: game.id, task: t.id }, who.ai, run.startedAt, r.used), ...(unread ? { session_id: t.session_id, provider: t.provider } : {}) };
@@ -537,6 +577,7 @@ export class Engine extends EventEmitter {
       if (now.status === 'running') {
         if (r.stopped) Object.assign(f, { status: 'stopped', line: 'Stopped' });
         else if (r.lost && unread) { Object.assign(f, { status: 'queued', session_id: t.session_id, provider: '', line: 'Starting again from what is saved' }); this.event(t, 'start', 'Its old conversation is no longer on this PC, so it carries on from its files and your messages'); }
+        else if (r.error && r.limit) { Object.assign(f, { status: 'queued', line: WAITS }); this.event(t, 'step', 'Your usage ran out. Its files and conversation are kept, and it goes on by itself when the usage is back'); }
         else if (r.error) { Object.assign(f, { status: 'failed', error: r.error, line: r.error.slice(0, 200) }); this.event(t, 'problem', r.error); }
         else if (waiting) Object.assign(f, { status: 'waiting', line: 'Waiting for your answer' });
         else if (box.length) Object.assign(f, { status: 'queued' });
@@ -544,8 +585,7 @@ export class Engine extends EventEmitter {
         else if (run.submitted) Object.assign(f, this.settings.get().review ? { status: 'checking', line: 'The Reviewer is about to look at it' } : { status: 'review', line: 'Ready for your review' });
         else Object.assign(f, { status: 'failed', error: 'The agent ended without handing anything in. Resume it or send it a message.', line: 'Ended without handing anything in' });
       }
-      if (f.status === 'checking') { this.starting.add(t.id); this.check(t.id).catch((e) => this.toOwner(t.id, `The Reviewer could not check this version: ${e.message}`)).finally(() => { this.starting.delete(t.id); this.tick(); }); }
-      this.setTask(t.id, f);
+      this.setTask(t.id, f); if (f.status === 'checking') this.startCheck(t.id);
       if (signedOutOf(r.error)) this.emit('signed-out', signedOutOf(r.error));
       else if (f.status === 'unneeded') this.notifyLead(game.id, `[App] Task ${t.id} (${t.title}) ended without a change, because the game already does it: ${run.already} Nothing waits for review, and tasks that needed it can start.`);
       else if (f.status === 'failed') this.notifyLead(game.id, `[App] Task ${t.id} (${t.title}) failed: ${f.error}. The owner can see this and resume it.`);
@@ -644,8 +684,10 @@ export class Engine extends EventEmitter {
     const r = this.latest(taskId); if (r) this.d.db.update('reviews', r.id, { report });
     this.setTask(taskId, { status: 'review', line: 'Ready for your review' }); this.event(this.task(taskId), 'reviewer', report);
   }
+  private startCheck(taskId: number) { this.starting.add(taskId); this.check(taskId).catch((e) => this.toOwner(taskId, `The Reviewer could not check this version: ${e.message}`)).finally(() => { this.starting.delete(taskId); this.tick(); }); }
   /** Looks at the version that was just handed in, then passes it on to the owner or returns it to its agent. */
   private async check(taskId: number) {
+    if (this.paused(this.settings.get().ai.reviewer)) return this.setTask(taskId, { line: WAITS });
     const t = this.task(taskId), game = this.game(t.game_id), dir = this.dir(taskId), r = this.latest(taskId), { cfg, db } = this.d;
     const { provider, model, effort } = this.settings.get().ai.reviewer, files = await g.changes(dir, r.base, r.sha), models = files.filter((f) => f.status !== 'D' && /\.glb$/i.test(f.path));
     const past = db.all<Review>('SELECT * FROM reviews WHERE task_id=? AND id<? AND note IS NOT NULL ORDER BY id', taskId, r.id);
@@ -659,10 +701,10 @@ export class Engine extends EventEmitter {
     let verdict: { ok: boolean; report: string; fixes: string } | undefined, session: string | null = null; const startedAt = Date.now();
     this.event(t, 'reviewer', `Checking version ${r.version}`); this.setTask(taskId, { line: 'The Reviewer is looking at it' });
     const handle = this.run(provider, {
-      cwd: dir, system: REVIEWER(inBlender ? 'blender' : 'vertex-forge'), model, effort: t.careful ? atLeastXhigh(effort) : effort, maxTurns: 80, files: ['Read', 'Glob', 'Grep'],
+      cwd: dir, system: REVIEWER(inBlender ? 'blender' : 'vertex-forge', t.role === 'scripter' ? CAN_DO(!!(this.d.rojo && this.settings.get().studio && this.d.desk?.available())) : ''), model, effort: t.careful ? atLeastXhigh(effort) : effort, maxTurns: 80, files: ['Read', 'Glob', 'Grep'],
       gate: makeGate(dir, { write: false, vfTab: tab, vfTools: VF_LOOK, read: [...this.lookable(t), ...shots.map((s) => s.file)] }), hidden: tab ? hiddenVfTools(this.vfPath(), VF_LOOK) : undefined, mcp: tab ? this.vfServer() : undefined,
       prompt: `===== What the agent was asked =====\n${this.brief(t, game, files.map((f) => f.path).join('\n')).replace('Files in the game now:', 'Files this work adds or changes:')}\n===== End =====\n\n${past.length ? `Earlier versions were sent back:\n${past.map((x) => `- Version ${x.version}, by ${x.sent_back ? 'you' : 'the owner'}: ${x.note}${this.notePics(x, game.id).map((p) => `\n  A picture the owner added, open it with Read: ${p}`).join('')}`).join('\n')}\nCheck that those points are really fixed.\n\n` : ''}Version ${r.version} is ready to check. The agent says:\n${r.summary}\n${r.details ? `\nIts details, folded away for the owner:\n${r.details}\n` : ''}\n${shots.length ? `Pictures from Studio. Those called before and after are taken from the same spot without and with the work. Open them with Read:\n${shots.map((s) => `- ${s.text}: ${s.file}`).join('\n')}\n\n` : ''}${returns >= MAX_RETURNS ? 'It has already gone back enough times, so it goes to the owner now whatever you find. Report honestly what is still wrong.' : ''}`,
-      tools: [...(blender ? blenderTools(blender, dir, join(cfg.dataDir, 'work'), false) : []), { name: 'finish_check', description: 'Give your verdict.', schema: { ok: z.boolean().describe('true: ready for the owner. false: send it back to the agent'), report: z.string().max(1500).describe('For the owner, one to four plain sentences: what you checked and what is still not perfect'), fixes: z.string().max(5000).default('').describe('For the agent when ok is false: the list of what to fix, one "- " line each') },
+      tools: [...(blender ? blenderTools(blender, dir, join(cfg.dataDir, 'work'), false) : []), ...(t.role === 'scripter' ? [luauTool(dir)] : []), { name: 'finish_check', description: 'Give your verdict.', schema: { ok: z.boolean().describe('true: ready for the owner. false: send it back to the agent'), report: z.string().max(1500).describe('For the owner, one to four plain sentences: what you checked and what is still not perfect'), fixes: z.string().max(5000).default('').describe('For the agent when ok is false: the list of what to fix, one "- " line each') },
         run: (a) => { if (!a.ok && !a.fixes.trim()) throw new Error('Say what to fix.'); verdict = a; return 'Thanks. End your turn now.'; } }],
       onEvent: (e) => {
         if (e.kind === 'session') session = e.id;
@@ -675,7 +717,8 @@ export class Engine extends EventEmitter {
     const done = await handle.done; await away(); this.live.delete(taskId);
     const now = this.task(taskId); this.setTask(taskId, { run_ms: now.run_ms + Date.now() - startedAt, check_cost: now.check_cost + this.used({ who: 'reviewer', name: 'Reviewer', session, game: game.id, task: taskId }, { provider, model, effort: t.careful ? atLeastXhigh(effort) : effort }, startedAt, done.used) });
     if (signedOutOf(done.error)) this.emit('signed-out', signedOutOf(done.error));
-    if (now.status !== 'checking') return;
+    if (done.limit) this.usedUp(provider, done.limit); if (now.status !== 'checking') return;
+    if (done.limit && !verdict) { this.event(t, 'reviewer', 'Your usage ran out during the check. The Reviewer checks this version again when the usage is back.'); return this.setTask(taskId, { line: WAITS }); }
     if (verdict && !verdict.ok && returns < MAX_RETURNS) {
       db.update('reviews', r.id, { status: 'changes', note: verdict.fixes, report: verdict.report, sent_back: 1 });
       this.event(t, 'reviewer', `Sent back: ${verdict.fixes}`);
@@ -798,6 +841,7 @@ export class Engine extends EventEmitter {
     const t = this.task(taskId), l = this.live.get(taskId);
     if (l) l.handle.stop();
     else if (['queued', 'waiting'].includes(t.status)) this.setTask(taskId, { status: 'stopped', line: 'Stopped' });
+    else if (t.status === 'checking' && t.line === WAITS) this.toOwner(taskId, 'You skipped the check, so the Reviewer has not looked at this version.');
     this.event(t, 'owner', 'Stopped by you');
   }
   resume(taskId: number) {
@@ -1060,7 +1104,7 @@ export class Engine extends EventEmitter {
   private studying() { return [...this.studies.values()].flatMap((s) => s.handle ? [s.handle] : []); }
   busy() { return this.live.size + this.lead.size + this.studying().length; }
   idle() { return !this.busy(); }
-  shutdown() { void this.d.desk?.shutdown(); for (const h of [...this.lead.values(), ...this.studying(), ...[...this.live.values()].map((l) => l.handle)]) h.stop(); }
+  shutdown() { clearInterval(this.alarm); void this.d.desk?.shutdown(); for (const h of [...this.lead.values(), ...this.studying(), ...[...this.live.values()].map((l) => l.handle)]) h.stop(); }
 }
 
 /** The output repeats itself a lot. Same lines in a row become one, and only the latest part is kept. */
@@ -1084,6 +1128,7 @@ export function describe(tool: string, i: any, dir: string): string {
     case 'delete_file': return `Deleting ${file(i.path)}`;
     case 'ask_owner': return `Asking you: ${i.question}`;
     case 'submit_for_review': return 'Handing the work in';
+    case 'run_luau': return 'Running a calculation';
     case 'nothing_to_change': return 'Reporting that nothing has to change';
     case 'finish_check': return 'Giving its verdict';
     case 'save_style': return `Saving the style ${i.name}`;

@@ -9,7 +9,7 @@ import { z } from 'zod';
 import { FILE_TOOLS, type Content } from './filetools.ts';
 import type { Model } from './settings.ts';
 import type { PlanLimit, Total } from './usage.ts';
-import { cleanEnv, GONE, SIGNED_OUT_CODEX, type Runner, type RunResult } from './runner.ts';
+import { cleanEnv, GONE, SIGNED_OUT_CODEX, USED_UP, type Runner, type RunResult } from './runner.ts';
 
 // OpenAI's own Codex program, unmodified, fetched only when somebody chooses Codex. The checksum is the one npm lists for this version.
 const PACKAGE = {
@@ -99,7 +99,7 @@ export const codexRunner = (program: () => string | null, env: () => Record<stri
   const steer = async (text: string) => { try { await conn!.call('turn/steer', { threadId: thread, input: input(text), expectedTurnId: turn }); o.onEvent({ kind: 'read', texts: [text] }); } catch { queue.push(text); } };
 
   const done = (async (): Promise<RunResult> => {
-    let error: string | undefined;
+    let error: string | undefined, limited = false;
     try {
       const exe = program(); if (!exe) throw new Error(SIGNED_OUT_CODEX);
       for (const n of o.files) tools.set(n, { full: n, spec: { description: FILE_TOOLS[n].description, inputSchema: schema(FILE_TOOLS[n].schema) }, run: async (a) => FILE_TOOLS[n].run(o.cwd, z.object(FILE_TOOLS[n].schema).parse(a)) });
@@ -130,7 +130,7 @@ export const codexRunner = (program: () => string | null, env: () => Record<stri
           if (method === 'item/completed' && p.item.type === 'agentMessage' && p.item.text.trim()) o.onEvent({ kind: 'text', text: p.item.text });
           if (method === 'item/completed' && p.item.type === 'contextCompaction') o.onEvent({ kind: 'compacted' });
           if (method === 'turn/completed') {
-            turn = null; const e = p.turn.error;
+            turn = null; const e = p.turn.error; limited = e?.codexErrorInfo === 'usageLimitExceeded';
             if (p.turn.status !== 'completed') return finish(e?.codexErrorInfo === 'unauthorized' ? SIGNED_OUT_CODEX : e?.message ?? 'Codex stopped before it was finished.');
             if (queue.length) { const texts = [...queue]; queue.length = 0; conn!.call('turn/start', { threadId: thread, input: input(texts.join('\n\n')) }).then((r) => { turn = r.turn.id; o.onEvent({ kind: 'read', texts }); }, (x) => { queue.unshift(...texts); finish(x.message); }); }
             else { open = false; finish(); }
@@ -160,7 +160,7 @@ export const codexRunner = (program: () => string | null, env: () => Record<stri
     } catch (e: any) { error = e?.message ?? String(e); }
     if (error && /401|unauthorized|not logged in/i.test(error)) error = SIGNED_OUT_CODEX;
     open = false; conn?.close(); await vf?.close().catch(() => {});
-    return { ok: !error && !stopped, stopped, error: stopped ? undefined : error, lost: !!o.resume && !stopped && GONE.test(error ?? ''), used, undelivered: queue.splice(0) };
+    return { ok: !error && !stopped, stopped, error: stopped ? undefined : error, lost: !!o.resume && !stopped && GONE.test(error ?? ''), used, limit: error && !stopped && (limited || USED_UP.test(error)) ? { resets: null } : undefined, undelivered: queue.splice(0) };
   })();
   return {
     push: (t) => { if (!open) return false; if (conn && turn) steer(t); else queue.push(t); return true; },

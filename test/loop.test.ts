@@ -171,6 +171,31 @@ test('stop, resume, the agent limit, and problems that are reported instead of h
   const m = x.add(game.id, 'Model', [], 'modeler'); await x.until(m, 'failed'); assert.match(x.engine.task(m).error!, /Vertex Forge/);
 });
 
+test('a used-up plan pauses agents, the Reviewer and the orchestrator, and everything goes on after it', async () => {
+  let out: 'agent' | 'check' | 'lead' | '' = 'agent', plan: any = null; const resets = Date.now() + 3_600_000, limit = (l: object, push: string[] = []): RunResult => ({ ok: false, stopped: false, error: "You've hit your session limit", limit: l as any, undelivered: push }), said: string[] = [];
+  const x = setup(async () => {}, { review: true, maxAgents: 1, lead: (r) => { said.push(r.prompt); r.onEvent({ kind: 'session', id: 'lead' }); return { push: () => false, stop: () => {}, done: Promise.resolve(out === 'lead' ? limit({ resets }) : { ok: true, stopped: false, undelivered: [] }) }; } });
+  const old = (x.engine as any).d.runner; (x.engine as any).d.plan = async () => plan; (x.engine as any).d.runner = (r: RunOptions) => {
+    const check = r.tools.some((t) => t.name === 'finish_check'), agent = r.tools.some((t) => t.name === 'submit_for_review'); if (!check && !agent) return old(r); x.runs.push(r); r.onEvent({ kind: 'session', id: 'agent' });
+    return { push: () => false, stop: () => {}, done: (async (): Promise<RunResult> => {
+      if (check) { if (out === 'check') return limit({ resets }); await r.tools.find((t) => t.name === 'finish_check')!.run({ ok: true, report: 'Good', fixes: '' }); return { ok: true, stopped: false, undelivered: [] }; }
+      if (out === 'agent') { write(r, 'half.txt', 'half'); r.onEvent({ kind: 'text', text: 'Half done' }); return limit({ resets }, ['Make it blue']); }
+      write(r, 'whole.txt', String(x.runs.length)); await r.tools.find((t) => t.name === 'submit_for_review')!.run(SUB); return out === 'check' ? limit({ resets }) : { ok: true, stopped: false, undelivered: [] }; })() }; };
+  const game = await x.engine.createGame('Used Up'), a = x.add(game.id, 'A'), b = x.add(game.id, 'B'); await x.until(a, 'queued'); for (let i = 0; i < 300 && !x.engine.state(game.id).paused.length; i++) await new Promise((r) => setTimeout(r, 10)); await new Promise((r) => setTimeout(r, 100));
+  assert.equal(x.runs.length, 1, 'nobody else starts'); const s = x.engine.state(game.id), at = (id: number) => x.engine.task(id); assert.deepEqual([s.paused.length, s.paused[0].sure, s.paused[0].until > resets], [1, true, true]); assert.deepEqual([at(a).status, at(a).error, at(a).session_id, at(a).inbox, at(b).status], ['queued', null, 'agent', '["Make it blue"]', 'queued']); assert.match(at(a).line, /Waits for your usage/); assert.ok(existsSync(join(x.engine.dir(a), 'half.txt')));
+  x.engine.wake(); assert.equal(x.runs.length, 1, 'not before its time'); x.engine.chat(game.id, 'Hello'); await new Promise((r) => setTimeout(r, 50)); assert.deepEqual([said.length, x.engine.state(game.id).leadBusy], [0, false], 'the orchestrator waits too');
+  // The app is closed and opened again: still paused. After that, the Reviewer runs into it.
+  out = 'check'; const again = new Engine({ ...(x.engine as any).d }); assert.equal(again.state(game.id).paused.length, 1); assert.equal(again.task(a).status, 'queued'); (x.engine as any).rest = { pauses: [], leads: [] }; x.engine.shutdown(); (x as any).engine = again;
+  const wait = async (id: number, f: (t: any) => boolean) => { for (let i = 0; i < 500 && !(f(again.task(id)) && !again.state(game.id).tasks.find((t) => t.id === id)!.busy); i++) await new Promise((r) => setTimeout(r, 20)); assert.ok(f(again.task(id)), JSON.stringify(again.task(id))); };
+  again.wake(true); await wait(a, (t) => t.status === 'checking' && /Waits/.test(t.line)); const next = x.runs.filter((r) => r.tools.some((t) => t.name === 'submit_for_review'))[1]; assert.equal(next.resume, 'agent'); assert.equal(next.prompt, 'Make it blue'); assert.match(said[0], /Hello/); assert.equal(again.task(b).status, 'queued');
+  assert.equal(new Engine({ ...(again as any).d }).task(a).status, 'checking', 'an unfinished check is not passed on by a restart'); again.stop(a); assert.equal(again.task(a).status, 'review'); assert.match((again.state(game.id).reviews.at(-1) as any).report, /You skipped the check/);
+  // Nobody says when it is back: the plan knows. Then the time passes by itself.
+  out = 'agent'; plan = [{ name: 'Current 5 hours', percent: 100, resets: new Date(resets).toISOString() }, { name: 'This week, Opus only', percent: 100, resets: new Date(resets + 9e8).toISOString() }]; (again as any).rest.pauses = []; (again as any).usedUp('claude', { resets: null }); await new Promise((r) => setTimeout(r, 20)); assert.deepEqual([again.state(game.id).paused[0].sure, again.state(game.id).paused[0].until], [true, resets + 20_000]);
+  out = ''; (again as any).rest.pauses[0].until = 1; again.wake(); await wait(b, (t) => t.status === 'review'); assert.equal((again.state(game.id).reviews.at(-1) as any).report, 'Good'); assert.deepEqual(again.state(game.id).paused, []);
+  // The orchestrator runs into it: the message is kept, and read afterwards without sending it again.
+  out = 'lead'; const n = said.length; again.chat(game.id, 'Make a boat'); await new Promise((r) => setTimeout(r, 50)); assert.equal(said.length, n + 1); assert.match((again.state(game.id).messages.at(-1) as any).text, /usage is used up\. Your message is kept/); out = ''; again.wake(true); await new Promise((r) => setTimeout(r, 50)); assert.equal(said.length, n + 2); assert.match(said.at(-1)!, /Make a boat/);
+  // Only one kind of model is used up: others go on.
+  (again as any).usedUp('claude', { resets, only: 'opus' }); const p = (model: string) => !!(again as any).paused({ provider: 'claude', model }); assert.deepEqual([p('claude-opus-5-6'), p('claude-sonnet-5-6')], [true, false]); again.wake(true); again.shutdown();
+});
 test('a task whose work is already in the game ends as done, and what needed it can start', async () => {
   let first = true;
   const x = setup(async (o, use) => {

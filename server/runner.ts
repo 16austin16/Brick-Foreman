@@ -15,7 +15,10 @@ export interface RunOptions {
   cwd: string; prompt: string; resume?: string; system: string; model: string; maxTurns: number; files: string[];
   tools: AppTool[]; mcp?: Record<string, McpServerConfig>; gate: Gate; hidden?: string[]; effort?: string; onEvent: (e: AgentEvent) => void;
 }
-export interface RunResult { ok: boolean; stopped: boolean; error?: string; /** The conversation to go on with is gone: Claude Code clears away old ones by itself. */ lost?: boolean; /** Of the whole session, earlier runs included. */ used?: Total; undelivered: string[] }
+export interface RunResult { ok: boolean; stopped: boolean; error?: string; /** The conversation to go on with is gone: Claude Code clears away old ones by itself. */ lost?: boolean; /** Of the whole session, earlier runs included. */ used?: Total; /** It ended because the plan's usage is used up. */ limit?: Limit; undelivered: string[] }
+/** When it is back, if they said so, and the one kind of model it is about. */
+export interface Limit { resets: number | null; only?: 'opus' | 'sonnet' }
+export const USED_UP = /(?:hit|reached) your [\w ,-]{0,40}limit|usage limit (?:has been )?(?:reached|exceeded)/i;
 export const GONE = /no conversation found|no rollout found/i;
 export interface RunHandle { push(text: string): boolean; stop(): void; done: Promise<RunResult> }
 export type Runner = (o: RunOptions) => RunHandle;
@@ -62,7 +65,7 @@ export async function claudeLimits(program: ClaudeProgram): Promise<PlanLimit[] 
 export const claudeRunner = (program: ClaudeProgram): Runner => (o) => {
   const abort = new AbortController();
   const queue: string[] = [];
-  let open = true, stopped = false, turnOver = false, wake = () => {}, used: Total | undefined, asking: ReturnType<typeof query> | undefined;
+  let open = true, stopped = false, turnOver = false, wake = () => {}, used: Total | undefined, asking: ReturnType<typeof query> | undefined, refused: Limit | undefined;
 
   const hand = () => { const texts = queue.splice(0); o.onEvent({ kind: 'read', texts }); return texts.join('\n\n'); };
   // One message starts the turn. Messages that arrive meanwhile are handed over after the agent's next tool call
@@ -78,7 +81,7 @@ export const claudeRunner = (program: ClaudeProgram): Runner => (o) => {
   }
 
   const done = (async (): Promise<RunResult> => {
-    let error: string | undefined;
+    let error: string | undefined, limited = false;
     try {
       const app = createSdkMcpServer({ name: 'app', tools: o.tools.map((t) => tool(t.name, t.description, t.schema, async (args) => {
         try { const r = await t.run(args); return { content: typeof r === 'string' ? [{ type: 'text' as const, text: r }] : r.map((c) => c.type === 'image' ? { type: 'image' as const, data: c.data, mimeType: c.mime } : c) }; }
@@ -108,10 +111,13 @@ export const claudeRunner = (program: ClaudeProgram): Runner => (o) => {
         if (m.type === 'system' && m.subtype === 'init') {
           o.onEvent({ kind: 'session', id: m.session_id });
           for (const s of m.mcp_servers) if (s.status === 'failed') o.onEvent({ kind: 'problem', text: `Could not connect to ${s.name}` });
+        } else if (m.type === 'rate_limit_event') {
+          const i = m.rate_limit_info; if (i.status === 'rejected') refused = { resets: i.resetsAt ? i.resetsAt * 1000 : null, ...(i.rateLimitType === 'seven_day_opus' ? { only: 'opus' as const } : i.rateLimitType === 'seven_day_sonnet' ? { only: 'sonnet' as const } : {}) };
         } else if (m.type === 'system' && m.subtype === 'compact_boundary') { o.onEvent({ kind: 'compacted' });
         } else if (m.type === 'stream_event') {
           if (m.event.type === 'content_block_delta' && m.event.delta.type === 'text_delta') o.onEvent({ kind: 'delta', text: m.event.delta.text });
         } else if (m.type === 'assistant') {
+          limited = m.error === 'rate_limit'; if (!m.error) refused = undefined; // extra usage may let it go on
           for (const b of m.message.content) {
             if (b.type === 'text' && b.text.trim() && !m.error) o.onEvent({ kind: 'text', text: b.text });
             if (b.type === 'tool_use') o.onEvent({ kind: 'tool', name: b.name, input: b.input });
@@ -128,7 +134,7 @@ export const claudeRunner = (program: ClaudeProgram): Runner => (o) => {
         } else if (m.type === 'result') {
           if (m.total_cost_usd) used = totals(m.total_cost_usd, m.modelUsage);
           error = m.subtype !== 'success' ? (m.subtype === 'error_max_turns' ? 'Reached the step limit for one run.' : m.errors?.join('\n') || m.subtype)
-            : m.is_error ? m.result : undefined;
+            : m.is_error ? m.result : limited && refused ? 'You have hit your limit.' : undefined;
           if (error || !queue.length) open = false;
           turnOver = true;
           wake();
@@ -137,7 +143,7 @@ export const claudeRunner = (program: ClaudeProgram): Runner => (o) => {
     } catch (e: any) { if (!stopped) error = e?.message ?? String(e); }
     if (error && /authenticat|not logged in|\/login|OAuth|invalid (x-)?api.key/i.test(error)) error = SIGNED_OUT;
     open = false; wake();
-    return { ok: !error && !stopped, stopped, error: stopped ? undefined : error, lost: !!o.resume && !stopped && GONE.test(error ?? ''), used, undelivered: queue.splice(0) };
+    return { ok: !error && !stopped, stopped, error: stopped ? undefined : error, lost: !!o.resume && !stopped && GONE.test(error ?? ''), used, limit: error && !stopped && (refused || USED_UP.test(error)) ? refused ?? { resets: null } : undefined, undelivered: queue.splice(0) };
   })();
 
   return {

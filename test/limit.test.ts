@@ -1,0 +1,24 @@
+// What Claude Code says when the plan is used up, from a stand-in program that talks like it.
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, test } from 'node:test';
+import { claudeRunner, USED_UP } from '../server/runner.ts';
+
+const root = mkdtempSync(join(tmpdir(), 'rgm-')); after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+const run = async (lines: object[]) => {
+  const exe = join(root, `claude-${Math.random().toString(36).slice(2)}.mjs`), base = { session_id: 's1', uuid: 'u', parent_tool_use_id: null };
+  writeFileSync(exe, `import { createInterface } from 'node:readline'; const say = (o) => process.stdout.write(JSON.stringify(o) + '\\n'); createInterface({ input: process.stdin }).on('line', (l) => { const m = JSON.parse(l);
+    if (m.type === 'control_request') say({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: { commands: [], models: [], account: {} } } });
+    if (m.type === 'user') for (const x of ${JSON.stringify([{ type: 'system', subtype: 'init', mcp_servers: [], tools: [], model: 'm', cwd: '.' }, ...lines].map((x) => ({ ...base, ...x })))}) say(x); }).on('close', () => process.exit(0));`);
+  return claudeRunner(() => ({ exe, env: { ...process.env } }))({ cwd: root, prompt: 'Hi', system: '', model: 'claude-opus-5-6', maxTurns: 3, files: [], tools: [], gate: () => ({ allow: true }), onEvent: () => {} }).done;
+};
+const said = (error?: string) => ({ type: 'assistant', ...(error ? { error } : {}), message: { role: 'assistant', content: [{ type: 'text', text: 'x' }] } }), refused = (more = {}) => ({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: 1_900_000_000, rateLimitType: 'five_hour', ...more } }), end = (is_error: boolean, result: string) => ({ type: 'result', subtype: 'success', is_error, result, modelUsage: {}, total_cost_usd: 0, usage: {}, permission_denials: [] });
+
+test('a used-up plan is told apart from other errors, with the time it is back', { timeout: 40_000 }, async () => {
+  const [plain, opus, text, busy, extra] = await Promise.all([run([refused(), said('rate_limit'), end(true, "You've hit your session limit")]), run([refused({ rateLimitType: 'seven_day_opus' }), said('rate_limit'), end(false, 'x')]), run([said('rate_limit'), end(true, "You've hit your weekly limit · resets Jan 3")]), run([said('rate_limit'), end(true, 'API Error: 429 too many requests')]), run([refused(), said(), end(false, 'Done')])]);
+  assert.deepEqual([plain.ok, plain.limit], [false, { resets: 1_900_000_000_000 }]); assert.deepEqual([opus.ok, opus.limit], [false, { resets: 1_900_000_000_000, only: 'opus' }]); assert.deepEqual(text.limit, { resets: null });
+  assert.deepEqual([busy.ok, busy.limit], [false, undefined], 'only busy for a moment'); assert.deepEqual([extra.ok, extra.limit], [true, undefined], 'extra usage let it go on');
+  for (const no of ['Reached the step limit for one run.', 'usage limit']) assert.ok(!USED_UP.test(no)); assert.ok(USED_UP.test("You've hit your usage limit. Upgrade to Pro or try again at 3:10 PM."));
+});
