@@ -85,6 +85,13 @@ export class Engine extends EventEmitter {
     this.game(gameId); const type = data.subarray(0, 8).toString('hex') === '89504e470d0a1a0a' ? 'png' : data.subarray(0, 3).toString('hex') === 'ffd8ff' ? 'jpg' : null; if (!type) throw new UserError('Only PNG and JPG pictures can be added');
     const dir = this.pictureDir(gameId), name = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${type}`; mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, name), data); return { name };
   }
+  /** Where the pictures of a message are, once all of them are really there. */
+  private pasted(gameId: number, pictures: string[]) {
+    const files = pictures.map((p) => join(this.pictureDir(gameId), p)); if (files.length > MAX_PICTURES) throw new UserError(`Send up to ${MAX_PICTURES} pictures at a time`);
+    if (pictures.some((p, i) => !/^[\w-]+\.(png|jpg)$/.test(p) || !existsSync(files[i]))) throw new UserError('That picture is no longer there. Paste it again.'); return files;
+  }
+  /** The pictures the owner added when asking for a change. */
+  private notePics(r: Review, gameId: number) { return (JSON.parse(r.note_pics || '[]') as string[]).map((p) => join(this.pictureDir(gameId), p)); }
   /** Folders outside its own copy that an agent may look at: the pictures of its styles, and what the owner pasted. */
   private lookable(t: Task) { return [...this.taskStyles(t).map((s) => this.styles.dir(s.id)), this.pictureDir(t.game_id)]; }
   private say(gameId: number, role: 'user' | 'assistant' | 'app', text: string, pictures: string[] = []) {
@@ -208,8 +215,7 @@ export class Engine extends EventEmitter {
   // ---------------------------------------------------------------- orchestrator
   /** A message from the owner also closes the questions the orchestrator still had open. What agents asked stays: they wait for it. */
   chat(gameId: number, text: string, pictures: string[] = []) {
-    this.game(gameId); const files = pictures.map((p) => join(this.pictureDir(gameId), p)); if (files.length > MAX_PICTURES) throw new UserError(`Send up to ${MAX_PICTURES} pictures at a time`);
-    if (pictures.some((p, i) => !/^[\w-]+\.(png|jpg)$/.test(p) || !existsSync(files[i]))) throw new UserError('That picture is no longer there. Paste it again.');
+    this.game(gameId); const files = this.pasted(gameId, pictures);
     if (!text && !files.length) throw new UserError('Write something first');
     this.say(gameId, 'user', text, pictures); if (files.length) text = `${text || 'The owner sent this without words.'}\n\n[App] The owner added ${files.length === 1 ? 'a picture' : `${files.length} pictures`}. Look with Read before answering:\n${files.join('\n')}`; const open = this.d.db.all<Question>('SELECT * FROM questions WHERE game_id=? AND task_id IS NULL AND answer IS NULL ORDER BY id', gameId);
     for (const q of open) this.d.db.update('questions', q.id, { answer: '(answered in a message)' });
@@ -427,7 +433,7 @@ export class Engine extends EventEmitter {
     const files = (await g.git(dir, 'ls-files')).trim().split('\n').slice(0, 250).join('\n');
     const who = this.maker(t), { provider, model, effort } = who.ai, resume = (t.provider ?? 'claude') === provider ? t.session_id : null;
     // Changed between Claude and Codex halfway, or its conversation is gone: the new agent starts from the files, the brief and what the owner said.
-    const said = t.session_id && !resume ? db.all<{ text: string }>(`SELECT text FROM events WHERE task_id=? AND kind IN ('owner','orchestrator') ORDER BY id`, t.id).map((e) => `- ${e.text}`).join('\n') : null;
+    const said = t.session_id && !resume ? db.all<{ text: string }>(`SELECT text FROM events WHERE task_id=? AND kind IN ('owner','orchestrator') ORDER BY id`, t.id).map((e) => `- ${e.text}`).concat(db.all<Review>('SELECT * FROM reviews WHERE task_id=? ORDER BY id', t.id).flatMap((r) => { const p = this.notePics(r, game.id); return p.length ? [`- Pictures the owner added when asking for a change to version ${r.version}: ${p.join(', ')}`] : []; })).join('\n') : null;
     const prompt = resume ? inbox.join('\n\n') || 'Continue where you left off.'
       : [this.brief(t, game, files), ...(said !== null ? [`Another agent already worked on this. Its work is in your folder: look at it first and carry on from there. What was said to it:\n${said}`] : []), ...inbox].join('\n\n');
 
@@ -592,7 +598,7 @@ export class Engine extends EventEmitter {
     const handle = this.run(provider, {
       cwd: dir, system: REVIEWER(inBlender ? 'blender' : 'vertex-forge'), model, effort: t.careful ? atLeastXhigh(effort) : effort, maxTurns: 80, files: ['Read', 'Glob', 'Grep'],
       gate: makeGate(dir, { write: false, vfTab: tab, vfTools: VF_LOOK, read: [...this.lookable(t), ...shots.map((s) => s.file)] }), hidden: tab ? hiddenVfTools(this.vfPath(), VF_LOOK) : undefined, mcp: tab ? this.vfServer() : undefined,
-      prompt: `===== What the agent was asked =====\n${this.brief(t, game, files.map((f) => f.path).join('\n')).replace('Files in the game now:', 'Files this work adds or changes:')}\n===== End =====\n\n${past.length ? `Earlier versions were sent back:\n${past.map((x) => `- Version ${x.version}, by ${x.sent_back ? 'you' : 'the owner'}: ${x.note}`).join('\n')}\nCheck that those points are really fixed.\n\n` : ''}Version ${r.version} is ready to check. The agent says:\n${r.summary}\n\n${shots.length ? `Pictures from Studio, taken from the same spot before and after the work. Open them with Read:\n${shots.map((s) => `- ${s.text}: ${s.file}`).join('\n')}\n\n` : ''}${returns >= MAX_RETURNS ? 'It has already gone back enough times, so it goes to the owner now whatever you find. Report honestly what is still wrong.' : ''}`,
+      prompt: `===== What the agent was asked =====\n${this.brief(t, game, files.map((f) => f.path).join('\n')).replace('Files in the game now:', 'Files this work adds or changes:')}\n===== End =====\n\n${past.length ? `Earlier versions were sent back:\n${past.map((x) => `- Version ${x.version}, by ${x.sent_back ? 'you' : 'the owner'}: ${x.note}${this.notePics(x, game.id).map((p) => `\n  A picture the owner added, open it with Read: ${p}`).join('')}`).join('\n')}\nCheck that those points are really fixed.\n\n` : ''}Version ${r.version} is ready to check. The agent says:\n${r.summary}\n\n${shots.length ? `Pictures from Studio, taken from the same spot before and after the work. Open them with Read:\n${shots.map((s) => `- ${s.text}: ${s.file}`).join('\n')}\n\n` : ''}${returns >= MAX_RETURNS ? 'It has already gone back enough times, so it goes to the owner now whatever you find. Report honestly what is still wrong.' : ''}`,
       tools: [...(blender ? blenderTools(blender, dir, join(cfg.dataDir, 'work'), false) : []), { name: 'finish_check', description: 'Give your verdict.', schema: { ok: z.boolean().describe('true: ready for the owner. false: send it back to the agent'), report: z.string().max(1500).describe('For the owner, one to four plain sentences: what you checked and what is still not perfect'), fixes: z.string().max(5000).default('').describe('For the agent when ok is false: the list of what to fix, one "- " line each') },
         run: (a) => { if (!a.ok && !a.fixes.trim()) throw new Error('Say what to fix.'); verdict = a; return 'Thanks. End your turn now.'; } }],
       onEvent: (e) => {
@@ -732,14 +738,14 @@ export class Engine extends EventEmitter {
     if (r.status !== 'pending' || t.status !== 'review' || this.live.has(t.id)) throw new UserError('This version is no longer waiting for review');
     return { r, t, game: this.game(t.game_id) };
   }
-  async decide(reviewId: number, action: 'approve' | 'deny' | 'change', note: string) {
+  async decide(reviewId: number, action: 'approve' | 'deny' | 'change', note: string, pictures: string[] = []) {
     note = note.trim();
     const { t, game } = this.reviewable(reviewId), { db } = this.d;
     if (action === 'change') {
-      if (!note) throw new UserError('Say what should change');
-      db.update('reviews', reviewId, { status: 'changes', note });
+      const files = this.pasted(game.id, pictures); if (!note && !files.length) throw new UserError('Say what should change'); note ||= files.length === 1 ? 'See the picture.' : 'See the pictures.';
+      db.update('reviews', reviewId, { status: 'changes', note, note_pics: JSON.stringify(pictures) });
       this.event(t, 'owner', `Change requested: ${note}`);
-      this.deliver(t.id, `The owner reviewed your work and wants a change: ${note}\nMake it, then submit again.`);
+      this.deliver(t.id, `The owner reviewed your work and wants a change: ${note}${files.length ? `\n\nThe owner added ${files.length === 1 ? 'a picture' : `${files.length} pictures`} to show what is meant. Look with Read first:\n${files.join('\n')}\n` : ''}\nMake it, then submit again.`);
       return { outcome: 'sent back' };
     }
     if (action === 'deny') {

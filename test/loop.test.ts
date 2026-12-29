@@ -108,7 +108,7 @@ test('request change goes back to the same agent, and both versions stay viewabl
   await assert.rejects(x.engine.decide(v1.id, 'change', ' '), /what should change/);
   await x.engine.decide(v1.id, 'change', 'Make it two');
   await x.until(a, 'review'); const v2 = x.pending(a);
-  assert.equal(v2.version, 2); assert.equal(x.runs[1].resume, 's1'); assert.match(x.runs[1].prompt, /Make it two/);
+  assert.equal(v2.version, 2); assert.equal(x.runs[1].resume, 's1'); assert.match(x.runs[1].prompt, /Make it two/); assert.doesNotMatch(x.runs[1].prompt, /picture/);
   assert.match((await x.engine.reviewFiles(v1.id))[0].diff!, /return 1/); assert.match((await x.engine.reviewFiles(v2.id))[0].diff!, /return 2/);
   await x.engine.decide(v2.id, 'approve', '');
   assert.equal(readFileSync(join(game.path, 'src/shared/A.luau'), 'utf8'), 'return 2\n');
@@ -325,6 +325,9 @@ test('learning from a project can only read there', async () => {
 
 test('pasted pictures reach the orchestrator and the agents, and nothing else does', async () => {
   const x = setup(async (_o, _u, stopped) => stopped), game = await x.engine.createGame('Pics'), png = Buffer.from('89504e470d0a1a0a00', 'hex'), { name } = x.engine.addPicture(game.id, png), full = join(x.engine.pictureDir(game.id), name);
+  const y = setup(async (o, use) => { write(o, 'src/shared/A.luau', `return ${y.runs.length}`); await use('submit_for_review', SUB); }), g2 = await y.engine.createGame('Note'), task = y.add(g2.id, 'A'), pic = y.engine.addPicture(g2.id, png).name, at = join(y.engine.pictureDir(g2.id), pic); await y.until(task, 'review'); const v1 = y.pending(task);
+  await assert.rejects(y.engine.decide(v1.id, 'change', 'x', ['../t.db']), /no longer there/); assert.equal(y.pending(task).status, 'pending'); await y.engine.decide(v1.id, 'change', '', [pic]); await y.until(task, 'review');
+  assert.ok(y.runs.at(-1)!.prompt.includes(`See the picture.\n\nThe owner added a picture to show what is meant. Look with Read first:\n${at}`)); assert.equal(y.runs.at(-1)!.gate('Read', { file_path: at }).allow, true); assert.equal((y.engine.state(g2.id).reviews[0] as any).note_pics, JSON.stringify([pic]));
   assert.throws(() => x.engine.addPicture(game.id, Buffer.from('<svg/>')), /Only PNG and JPG/); for (const bad of ['../t.db', 'none.png']) assert.throws(() => x.engine.chat(game.id, 'hi', [bad]), /no longer there/); assert.throws(() => x.engine.chat(game.id, ''), /Write something/); assert.throws(() => x.engine.chat(game.id, 'x', Array(9).fill(name)), /up to 8/);
   x.engine.chat(game.id, '', [name]); assert.ok(x.runs[0].prompt.includes(full)); assert.equal(x.runs[0].gate('Read', { file_path: full }).allow, true); assert.equal(x.runs[0].gate('Read', { file_path: join(x.cfg.dataDir, 't.db') }).allow, false);
   const m = x.engine.state(game.id).messages.at(-1) as any; assert.equal(m.text, ''); assert.deepEqual(JSON.parse(m.pictures), [name]);

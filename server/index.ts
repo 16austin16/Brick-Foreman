@@ -221,7 +221,8 @@ const routes: [string, RegExp, Handler][] = [
   }],
   ['POST', /^\/api\/reviews\/(\d+)\/decide$/, async (q, _r, id) => {
     const b = await body(q); if (!['approve', 'deny', 'change'].includes(b.action)) throw new UserError('Unknown decision');
-    return engine.decide(id, b.action, String(b.note ?? ''));
+    const pictures = b.pictures ?? []; if (!Array.isArray(pictures) || !pictures.every((p: unknown) => typeof p === 'string')) throw new UserError('Unknown pictures');
+    return engine.decide(id, b.action, String(b.note ?? ''), pictures);
   }],
   ['GET', /^\/api\/trends$/, (_q, _r, _i, url) => charts.charts(url.searchParams.has('refresh')).catch((e) => { throw new UserError(`Could not load Roblox's charts: ${e.message}`); })],
   ['GET', /^\/api\/trends\/(\d+)$/, (_q, _r, id) => charts.game(id).catch((e) => { throw new UserError(e.message); })],

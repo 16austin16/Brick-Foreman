@@ -644,16 +644,21 @@ function QuestionCard({ q, from }: { q: Question; from: string }) {
 }
 const asker = (s: State, q: Question) => q.task_id === null ? 'The orchestrator' : `The ${s.tasks.find((t) => t.id === q.task_id)?.agent ?? 'agent'} (${s.tasks.find((t) => t.id === q.task_id)?.title})`;
 
+/** Pictures pasted from the Snipping Tool, or dropped on a box. Pasted text goes into the box as usual. */
+function pasting(gameId: number, a: ReturnType<typeof useAct>, pics: string[], setPics: (f: (p: string[]) => string[]) => void, input: { current: HTMLTextAreaElement | null }) {
+  const add = (e: { preventDefault(): void }, data: DataTransfer) => {
+    const files = [...data.files].filter((f) => f.type.startsWith('image/')); if (!files.length) return; e.preventDefault();
+    a.act(async () => { if (pics.length + files.length > 8) throw new Error('Send up to 8 pictures at a time.'); for (const f of files) { const name = await sendPicture(gameId, f); setPics((p) => [...p, name]); } }).finally(() => input.current?.focus());
+  };
+  return { on: { onPaste: (e: React.ClipboardEvent) => add(e, e.clipboardData), onDragOver: (e: React.DragEvent) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); }, onDrop: (e: React.DragEvent) => add(e, e.dataTransfer) },
+    shown: pics.length > 0 && <div className="chat-pics">{pics.map((p, i) => <div key={p}><img src={`/pasted/${gameId}/${p}`} alt={`Picture ${i + 1} to send`} /><button type="button" aria-label={`Remove picture ${i + 1}`} title="Remove" onClick={() => setPics((l) => l.filter((x) => x !== p))}>×</button></div>)}</div> };
+}
 function Chat({ s, stream, asks, draft, setDraft, pics, setPics }: { pics: string[]; setPics: (f: (p: string[]) => string[]) => void; s: State; stream: string; asks: Question[]; draft: string; setDraft: (t: string) => void }) {
   const a = useAct(), log = useRef<HTMLDivElement>(null), stick = useRef(true), input = useRef<HTMLTextAreaElement>(null);
   useEffect(() => { if (stick.current && log.current) log.current.scrollTop = log.current.scrollHeight; }, [s.messages.length, stream, asks.length]);
   useEffect(() => { input.current?.focus(); }, []);
   const send = () => { if ((draft.trim() || pics.length) && !a.busy) { stick.current = true; a.act(async () => { await api(`/games/${s.game.id}/chat`, { text: draft, pictures: pics }); setDraft(''); setPics(() => []); }); } };
-  /** Pictures pasted from the Snipping Tool, or dropped here. Pasted text goes into the box as usual. */
-  const add = (e: { preventDefault(): void }, data: DataTransfer) => {
-    const files = [...data.files].filter((f) => f.type.startsWith('image/')); if (!files.length) return; e.preventDefault();
-    a.act(async () => { if (pics.length + files.length > 8) throw new Error('Send up to 8 pictures at a time.'); for (const f of files) { const name = await sendPicture(s.game.id, f); setPics((p) => [...p, name]); } }).finally(() => input.current?.focus());
-  };
+  const paste = pasting(s.game.id, a, pics, setPics, input);
   const active = s.tasks.filter((t) => !['approved', 'undone', 'denied'].includes(t.status));
   return <div className="chat-page">
     <section className="chat" aria-label="Chat with the orchestrator">
@@ -665,8 +670,8 @@ function Chat({ s, stream, asks, draft, setDraft, pics, setPics }: { pics: strin
         {s.unread > 0 && <div className="unread" role="status"><p>The orchestrator has not read your last {s.unread === 1 ? 'message' : `${s.unread} messages`} yet. {s.unread === 1 ? 'It goes' : 'They go'} along with the next one you send.</p><button disabled={a.busy} onClick={() => a.act(() => api(`/games/${s.game.id}/chat/unread`, {}))}>Send {s.unread === 1 ? 'it' : 'them'} now</button></div>}
         {asks.map((q) => <QuestionCard key={q.id} q={q} from={asker(s, q)} />)}
       </div>
-      <div className="composer" onPaste={(e) => add(e, e.clipboardData)} onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); }} onDrop={(e) => add(e, e.dataTransfer)}>{a.note}
-        {pics.length > 0 && <div className="chat-pics">{pics.map((p, i) => <div key={p}><img src={`/pasted/${s.game.id}/${p}`} alt={`Picture ${i + 1} to send`} /><button aria-label={`Remove picture ${i + 1}`} title="Remove" onClick={() => setPics((l) => l.filter((x) => x !== p))}>×</button></div>)}</div>}
+      <div className="composer" {...paste.on}>{a.note}
+        {paste.shown}
         <textarea ref={input} aria-label="Message to the orchestrator" rows={Math.min(8, Math.max(2, draft.split('\n').length))} placeholder="Tell the orchestrator what you want. You can paste pictures too." value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={enterSends(send)} />
         <div className="row"><button className="primary" disabled={a.busy || !(draft.trim() || pics.length)} onClick={send}>Send</button>{s.leadBusy && <button onClick={() => api(`/games/${s.game.id}/chat/stop`, {}).catch(() => {})}>Stop</button>}</div></div>
     </section>
@@ -777,14 +782,14 @@ function ReviewPage({ s, queue, openId }: { s: State; queue: LiveTask[]; openId:
 function ReviewItem({ s, t }: { s: State; t: LiveTask }) {
   const versions = s.reviews.filter((r) => r.task_id === t.id), [picked, setPicked] = useState<number | null>(null);
   const r = versions.find((x) => x.id === picked) ?? versions.at(-1)!, files = useLoad<ReviewFile[]>(() => api(`/reviews/${r.id}/files`), r.id);
-  const [path, setPath] = useState<string | null>(null), [note, setNote] = useState(''), [ask, setAsk] = useState<'' | 'deny'>(''), a = useAct(), keep = useAct(), noteBox = useRef<HTMLTextAreaElement>(null);
+  const [path, setPath] = useState<string | null>(null), [note, setNote] = useState(''), [ask, setAsk] = useState<'' | 'deny'>(''), a = useAct(), keep = useAct(), noteBox = useRef<HTMLTextAreaElement>(null), [pics, setPics] = useState<string[]>([]), paste = pasting(s.game.id, a, pics, setPics, noteBox), noted = JSON.parse(r.note_pics || '[]') as string[];
   const [allFiles, setAll] = useState(false), pictures = !!files.data?.length && files.data.every((x) => /\.(png|jpe?g)$/i.test(x.path)), tabbed = t.role === 'scripter' && !pictures, [tab, setTab] = useState<'about' | 'world' | 'code'>('about'), placed = !!files.data?.some((x) => x.path === PLACEMENTS && x.status !== 'D'), tabs = ['about', ...(placed ? ['world'] : []), 'code'] as (typeof tab)[]; // a model or picture is looked at next to its text, code is not
   const open = r.status === 'pending' && t.status === 'review' && !t.busy;
   const rank = (f: ReviewFile) => f.status === 'D' ? 9 : /\.glb$/i.test(f.path) ? 0 : /\.(png|jpe?g)$/i.test(f.path) ? 1 : f.diff !== null ? 2 : 5;
   const list = useMemo(() => files.data?.toSorted((x, y) => rank(x) - rank(y)) ?? [], [files.data]), f = list.find((x) => x.path === path) ?? list[0];
   const extra = list.filter((x) => /textures\//i.test(x.path)), shown = allFiles || extra.length === list.length ? list : list.filter((x) => !extra.includes(x));
-  const decide = (action: 'approve' | 'deny' | 'change') => a.act(async () => { await api(`/reviews/${r.id}/decide`, { action, note }); setNote(''); setAsk(''); setPicked(null); if (action !== 'change') go('review'); });
-  const change = () => { if (note.trim()) decide('change'); else noteBox.current?.focus(); };
+  const decide = (action: 'approve' | 'deny' | 'change') => a.act(async () => { await api(`/reviews/${r.id}/decide`, { action, note, ...(action === 'change' && { pictures: pics }) }); setNote(''); setPics([]); setAsk(''); setPicked(null); if (action !== 'change') go('review'); });
+  const change = () => { if (note.trim() || pics.length) decide('change'); else noteBox.current?.focus(); };
   const src = f && `/api/reviews/${r.id}/blob?path=${encodeURIComponent(f.path)}`;
   const verdict: Record<Review['status'], string> = { pending: t.status === 'checking' ? 'The Reviewer is checking this version. It shows up for you when that is done.' : t.busy ? 'The agent is still working on it.' : '', approved: 'You approved this version.', undone: 'You approved this version and undid it later. It is not in the game.', denied: 'You denied this version.', changes: r.sent_back ? 'The Reviewer sent this version back.' : 'You asked for a change.', replaced: 'A newer version replaced this one.' };
   return <article className="review">
@@ -801,10 +806,10 @@ function ReviewItem({ s, t }: { s: State; t: LiveTask }) {
       {JSON.parse(r.checks).length > 0 && <><h3>Checked by the app</h3><ul>{JSON.parse(r.checks).map((c: string) => <li key={c}>{c}</li>)}</ul></>}
       {tabbed && open && <TryIt game={s.game} r={r} placed={placed} />}
       <div><button disabled={keep.busy} onClick={() => keep.act(async () => { const s = await api<Style>(`/reviews/${r.id}/style`, {}); goTo(`library/saved/style-${s.id}`); })}>Save as design choice</button><p className="muted small">Keeps how this was made, so your agents can do it again in any game.</p>{keep.note}</div>
-      {verdict[r.status] && <p className="verdict"><strong>{verdict[r.status]}</strong>{r.note && !r.sent_back && <> {r.note}</>}</p>}{r.sent_back > 0 && r.note && <Rich text={r.note} />}{r.status === t.status && <Undo t={t} />}
+      {verdict[r.status] && <p className="verdict"><strong>{verdict[r.status]}</strong>{r.note && !r.sent_back && <> {r.note}</>}</p>}{noted.length > 0 && <div className="chat-pics">{noted.map((p) => <a key={p} href={`/pasted/${s.game.id}/${p}`} target="_blank" rel="noreferrer"><img src={`/pasted/${s.game.id}/${p}`} alt="Picture you added" /></a>)}</div>}{r.sent_back > 0 && r.note && <Rich text={r.note} />}{r.status === t.status && <Undo t={t} />}
     </div>}</div>
-    {open && <footer className="decide">{a.note}
-      <textarea ref={noteBox} aria-label="Note for the agent" rows={2} placeholder={ask === 'deny' ? 'Why not? This helps the agents avoid it next time (optional)' : 'What should change? (needed for "Request change")'} value={note} onChange={(e) => setNote(e.target.value)} />
+    {open && <footer className="decide" {...(ask !== 'deny' && paste.on)}>{a.note}{ask !== 'deny' && paste.shown}
+      <textarea ref={noteBox} aria-label="Note for the agent" rows={2} placeholder={ask === 'deny' ? 'Why not? This helps the agents avoid it next time (optional)' : 'What should change? You can paste pictures too. (needed for "Request change")'} value={note} onChange={(e) => setNote(e.target.value)} />
       {ask === 'deny' ? <div className="row"><button className="danger" disabled={a.busy} onClick={() => decide('deny')}>Deny and put this work aside</button><button onClick={() => setAsk('')}>Back</button><span className="muted">The game stays as it is.</span></div>
         : <div className="row"><button className="approve" disabled={a.busy} onClick={() => decide('approve')}>Approve</button><button disabled={a.busy} onClick={change}>Request change</button><button className="danger-quiet" disabled={a.busy} onClick={() => { setAsk('deny'); noteBox.current?.focus(); }}>Deny</button></div>}
     </footer>}
