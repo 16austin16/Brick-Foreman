@@ -155,6 +155,7 @@ const routes: [string, RegExp, Handler][] = [
     else { const folder = wrap(() => made3d.check(which, text(b.folder))); engine.setSettings({ folders: { ...engine.getSettings().folders, [which]: folder } }); }
     send('programs', {}); return made3d.info();
   }],
+  ['POST', /^\/api\/games\/(\d+)\/needed$/, async (q, _r, id) => { const b = await body(q); if (!Array.isArray(b.names) || !b.names.length || !b.names.every((n: unknown) => typeof n === 'string') || typeof b.needed !== 'boolean') throw new UserError('Choose a model first'); await wrapAsync(() => studioSync.need(engine.game(id), b.names, b.needed)); return {}; }],
   ['POST', /^\/api\/studio\/free$/, async (q) => { const { task } = await body(q); engine.freeStudio(typeof task === 'number' ? task : undefined); return {}; }],
   ['GET', /^\/api\/busy$/, () => ({ busy: engine.busy(), importing: imports.busy() })],
   ['GET', /^\/api\/games$/, () => db.all('SELECT * FROM games ORDER BY id DESC')],

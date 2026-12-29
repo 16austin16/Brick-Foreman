@@ -204,7 +204,7 @@ function Job({ who, name, about, set, accounts, busy, save }: { who: Who; name: 
     <ModelPick now={now} set={set} accounts={accounts} disabled={busy} off={who === 'reviewer' ? off : undefined} by={`j-${who}`} onChange={(x) => save(x ? { ...(who === 'reviewer' ? { review: true } : {}), ai: { [who]: x } } : { review: false })} />
     {!off && model?.about && <p className="muted small">{model.name}: {model.about[0].toLowerCase() + model.about.slice(1)}</p>}</div>;
 }
-interface StudioState { installed: boolean; problem: string; /** Games that saved something while a version was tried. */ testData: number[]; connected: { game: number; edited: string[]; models: number; note: string }[] }
+interface StudioState { installed: boolean; problem: string; /** Games that saved something while a version was tried. */ testData: number[]; connected: { game: number; edited: string[]; models: number; waiting: string[]; unneeded: string[]; note: string }[] }
 /** Linked to a game its owner already had on Roblox, so that is the place to build in. The same rule as onlinePlace in server/roblox.ts. */
 const builtOnline = (g: Game) => { const r = JSON.parse((g as { roblox?: string | null }).roblox ?? '{}'); return !!(r.universe && r.place && !r.made); };
 type Tried = { saves: boolean; map: 'files' | 'copy' | 'none'; saved?: number; file: string };
@@ -219,15 +219,27 @@ function OpenGame({ id, place, noMap, children }: { children: ReactNode; id: num
     {test && !got && <p>{who ? `${who.about.replace(/[.\s]+$/, '')}. ` : 'Goes on where your last test stopped. '}Opens a separate copy to test in. Nothing you build there is kept.</p>}
     {got && <p role="status">{got.map === 'copy' ? <>This is a copy of your place, saved {when(got.saved!)}. Wait until Studio's Output says "Ready", then press Play.</> : got.map === 'none' ? <>This test has no map. In your place in Studio, choose File, Download a Copy, save it as <span className="path">{got.file}</span>, and test again.</> : 'Press Play in Studio. Nothing you build there is kept.'}{!got.saves && as !== '' && ' No datastores were found in the game\'s files, so the save may not show.'}</p>}{!test && children}</>;
 }
+/** Which of the approved models that wait for Studio the game does not need there. */
+function Needed({ id, c, close }: { id: number; c: StudioState['connected'][number]; close: () => void }) {
+  const box = useRef<HTMLDialogElement>(null), a = useAct(), [on, setOn] = useState<string[]>([]), all = c.waiting, picked = on.filter((n) => all.includes(n)); useEffect(() => { box.current?.showModal(); }, []);
+  const say = (names: string[], needed: boolean) => a.act(async () => { await api(`/games/${id}/needed`, { names, needed }); setOn([]); });
+  return <dialog ref={box} className="ask-box need-box" aria-labelledby="nd-h" onCancel={(e) => { e.preventDefault(); close(); }}><h2 id="nd-h">Models waiting for Studio</h2>
+    {all.length > 0 ? <><p>Choose the ones the game does not need, such as source files or tries. They are no longer offered in Studio. Their files stay, and a changed version is offered again.</p>
+        <div className="need-list">{all.length > 1 && <label className="check"><input type="checkbox" checked={picked.length === all.length} onChange={(e) => setOn(e.target.checked ? all : [])} /> <strong>All {all.length}</strong></label>}{all.map((n) => <label key={n} className="check"><input type="checkbox" checked={on.includes(n)} onChange={(e) => setOn(e.target.checked ? [...on, n] : on.filter((x) => x !== n))} /> {n}</label>)}</div></>
+      : c.models > 0 ? <p>Studio still runs an older version of the Brick Foreman panel, which cannot say which models are waiting. Save your place, close Studio and open it again.</p> : <p>No models are waiting.</p>}
+    {c.unneeded.length > 0 && <><h3>Not needed</h3><ul className="need-list">{c.unneeded.map((n) => <li key={n}>{n}<button disabled={a.busy} aria-label={`Offer ${n} again`} onClick={() => say([n], true)}>Offer again</button></li>)}</ul></>}{a.note}
+    <div className="row">{all.length > 0 && <button className="primary" disabled={a.busy || !picked.length} onClick={() => say(picked, false)}>Not needed in the game</button>}<button onClick={close}>Close</button></div></dialog>;
+}
 /** Under "Open game in Studio": is this game open there, and does it need anything from you? */
 function StudioLine({ id, s, there, online }: { id: number; s?: StudioState | null; there: boolean; online: () => void }) {
-  const c = s?.connected.find((x) => x.game === id);
+  const c = s?.connected.find((x) => x.game === id), [choose, setChoose] = useState(false);
   if (there && !c) return <><p>Opens your online place from Roblox.{s?.installed && ' Work you approve goes into it once it is connected.'}</p><p><button className="link" onClick={online}>{s?.installed ? 'How to connect it' : 'Put approved work into it by itself'}</button></p></>;
   if (!s?.installed) return <><p>Everything you have approved so far, as a place file.</p><p><a href="#settings">Keep Studio up to date by itself</a></p><p><button className="link" onClick={online}>Connect an online place instead</button></p></>;
   if (!c) return <><p>Opens this game's place. Work you approve goes into it by itself.</p><p><button className="link" onClick={online}>Connect an online place instead</button></p></>;
   return <><p className="status"><span className="dot approved" />Studio is connected</p>
     {c.note && <p>{c.note}</p>}
     {c.models > 0 && <p>{c.models === 1 ? '1 model is' : `${c.models} models are`} ready. Click Add in the Brick Foreman panel in Studio.</p>}
+    {(c.models > 0 || c.unneeded.length > 0) && <p><button className="link" onClick={() => setChoose(true)}>{c.models > 0 ? 'Not needed in the game?' : `${c.unneeded.length} model${c.unneeded.length === 1 ? '' : 's'} not needed`}</button></p>}{choose && <Needed id={id} c={c} close={() => setChoose(false)} />}
     {c.edited.length > 0 && <p>{c.edited.length === 1 ? '1 script was' : `${c.edited.length} scripts were`} changed in Studio and not updated: {c.edited.map((e) => e.split('.').pop()).join(', ')}</p>}</>;
 }
 /** How to use the place the owner already builds in, instead of a file in the game's folder. */

@@ -74,6 +74,12 @@ click("not in this place") button("Add 1 model") click("models from before the i
 app.place('{"D":{"model":"Cone","at":[5,0,0]},"O":{"model":"Old","at":[7,0,0]}}') p.tick() button("Add 1 model") app.place('{"D":{"model":"Cone","at":[5,0,0]}}') p.tick() eq(string.find(panel(), "Add 1 model"), nil, "only while it is placed")
 app.model("Old", "textured") p.tick() click("Add 1 model") assert(rs:FindFirstChild("Models"):FindFirstChild("Old"), "a changed one is new") eq(string.find(panel(), "when you imported it"), nil, "nothing assumed")
 
+-- models the owner says the game does not need are no longer offered, until they change, are placed or are wanted after all
+app.model("Kit", "textured") app.model("Tool", "textured") p.tick() button("Add 2 models") p.tick() eq(app.waits(), "Kit,Tool", "the app hears which")
+eq(app.need("Kit", false), "Kit", "said") p.tick() button("Add 1 model") eq(string.find(panel(), "Kit", 1, true), nil, "not offered") p.tick() eq(app.waits(), "Tool", "only the other") local asked = app.requests() records = calls.records p.tick() eq(calls.records, records, "nothing synced again") eq(tonumber(app.requests()), tonumber(asked) + 1, "one question")
+assert(string.find(app.need("Cone", false), "placed in the world"), "a placed one is needed") app.need("Tool", false) p.tick() eq(string.find(panel(), "Add 1 model"), nil, "none left") eq(app.need("Tool", true), "Kit", "wanted after all") p.tick() click("Add 1 model") assert(rs:FindFirstChild("Models"):FindFirstChild("Tool"), "added") eq(rs:FindFirstChild("Models"):FindFirstChild("Kit"), nil, "left out")
+app.model("Kit", "other") p.tick() button("Add 1 model") app.need("Kit", false) p.tick() app.place('{"D":{"model":"Cone","at":[5,0,0]},"K":{"model":"Kit","at":[9,0,0]}}') p.tick() button("Add 1 model") app.place('{"D":{"model":"Cone","at":[5,0,0]}}') p.tick() eq(string.find(panel(), "Add 1 model"), nil, "only while it is placed")
+
 -- the app closes and comes back
 app.close() p.tick() assert(string.find(panel(), "Open the app"), panel()) app.open() app.write("src/server/A.server.luau", "d") p.tick() eq(server:FindFirstChild("A").Source, "d", "catches up")
 click("Disconnect this place") app.write("src/server/A.server.luau", "e") p.tick() eq(server:FindFirstChild("A").Source, "d", "disconnected") eq(ss:GetAttribute("GameMakerGame"), nil, "mark removed") eq(#calls.warnings, 1, "warnings: " .. table.concat(calls.warnings, "; "))

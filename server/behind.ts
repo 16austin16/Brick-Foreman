@@ -26,8 +26,13 @@ public static class Behind {
   [DllImport("user32")] static extern IntPtr GetShellWindow();
   [DllImport("user32")] static extern short GetAsyncKeyState(int key);
   [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr w, StringBuilder s, int n);
-  static readonly HashSet<uint> ours = new HashSet<uint>(); static readonly HashSet<IntPtr> seen = new HashSet<IntPtr>();
-  static IntPtr before, front; static uint chosen, clicked; static int at; static System.Windows.Forms.Timer look; static Heard keep;
+  [DllImport("user32")] static extern IntPtr GetWindow(IntPtr w, uint how);
+  [DllImport("user32")] static extern bool GetWindowRect(IntPtr w, out Rect r);
+  [DllImport("user32", EntryPoint = "GetWindowLongW")] static extern int GetWindowLong(IntPtr w, int n);
+  [DllImport("dwmapi")] static extern int DwmGetWindowAttribute(IntPtr w, int what, out int v, int size);
+  [StructLayout(LayoutKind.Sequential)] struct Rect { public int l, t, r, b; }
+  static readonly HashSet<uint> ours = new HashSet<uint>(), kept = new HashSet<uint>(); static readonly HashSet<IntPtr> seen = new HashSet<IntPtr>(); static readonly Dictionary<IntPtr, int> tries = new Dictionary<IntPtr, int>();
+  static IntPtr before, front; static uint chosen, clicked; static int at, switched, turn; static bool switching; static System.Windows.Forms.Timer look; static Heard keep;
   static uint Of(IntPtr w) { uint p; GetWindowThreadProcessId(w, out p); return p; }
   static bool Ours(IntPtr w) { return w != IntPtr.Zero && ours.Contains(Of(w)); }
   static string Kind(IntPtr w) { var s = new StringBuilder(128); GetClassName(w, s, 128); return s.ToString(); }
@@ -40,7 +45,7 @@ public static class Behind {
   }
   static bool Picked(IntPtr w) {
     if (GetAsyncKeyState(0x12) < 0 || GetAsyncKeyState(0x5B) < 0 || GetAsyncKeyState(0x5C) < 0) return true;
-    if (Switcher(front) && !Kind(front).StartsWith("Shell_")) return true;
+    if (switching && unchecked(Environment.TickCount - switched) < 1000) return true; // chosen in the Alt+Tab view, which stays after the keys are up
     return (clicked == 1 || clicked == Of(w)) && unchecked(Environment.TickCount - at) < 1000;
   }
   // Every press of a mouse button, however short, whichever window it is for.
@@ -55,6 +60,23 @@ public static class Behind {
     }
   }
   static void Listen(IntPtr h, bool on) { var d = new Dev(); d.page = 1; d.usage = 2; d.flags = on ? 0x100u : 1u; d.target = on ? h : IntPtr.Zero; RegisterRawInputDevices(ref d, 1, Marshal.SizeOf(typeof(Dev))); }
+  /** A normal window of another program that stands under w and is covered by it. */
+  static bool Covers(IntPtr w) {
+    Rect a, b; GetWindowRect(w, out a); int n = 0;
+    for (var x = GetWindow(w, 2); x != IntPtr.Zero && n++ < 2000; x = GetWindow(x, 2)) {
+      int hidden, style = GetWindowLong(x, -20); if (!IsWindowVisible(x) || IsIconic(x) || Ours(x) || (style & 0x08000080) != 0) continue; // no tool windows or things that lie on the desktop
+      var k = Kind(x); if (k == "Progman" || k == "WorkerW" || Switcher(x) || (DwmGetWindowAttribute(x, 14, out hidden, 4) == 0 && hidden != 0)) continue;
+      GetWindowRect(x, out b); if (Math.Min(a.r, b.r) - Math.Max(a.l, b.l) > 40 && Math.Min(a.b, b.b) - Math.Max(a.t, b.t) > 40) return true;
+    }
+    return false;
+  }
+  // Studio can also put itself on top without taking the keyboard, and Windows tells nobody. One the owner took out once stays where they leave it.
+  static void Sink() {
+    EnumWindows((w, l) => { uint p = Of(w);
+      if (!ours.Contains(p) || kept.Contains(p) || chosen == p || !IsWindowVisible(w) || IsIconic(w) || !Covers(w)) { tries.Remove(w); return true; }
+      int n; tries.TryGetValue(w, out n); tries[w] = n + 1; if (n < 20 || n % 100 == 0) { Down(w); if (n == 0) Say("sunk"); } // a window that will not go down is not fought over
+      return true; }, IntPtr.Zero);
+  }
   static void Down(IntPtr w) { SetWindowPos(w, new IntPtr(1), 0, 0, 0, 0, 0x4213); } // to the back; no move, size or activation; do not wait for it
   static void Back() {
     var to = before != IntPtr.Zero && IsWindowVisible(before) && !IsIconic(before) ? before : GetShellWindow();
@@ -62,26 +84,26 @@ public static class Behind {
     var none = new Input(); SendInput(1, ref none, Marshal.SizeOf(typeof(Input))); SetForegroundWindow(to);
   }
   static void Front(IntPtr w) {
-    if (!Ours(w)) { if (!Switcher(w)) before = w; front = w; chosen = 0; return; }
-    if (chosen != Of(w)) { if (Picked(w)) { chosen = Of(w); Say("picked"); } else { front = w; Down(w); Back(); Say("back"); return; } }
+    if (!Ours(w)) { var k = Kind(w); if (!Switcher(w)) { before = w; switching = false; } else if (k.StartsWith("Xaml") || k == "MultitaskingViewFrame" || k == "TaskListThumbnailWnd") { switching = true; switched = Environment.TickCount; } front = w; chosen = 0; return; }
+    if (chosen != Of(w)) { if (Picked(w)) { chosen = Of(w); kept.Add(chosen); Say("picked"); } else { front = w; Down(w); Back(); Say("back"); return; } }
     front = before = w;
   }
   static void On(IntPtr hook, uint ev, IntPtr w, int obj, int child, uint thread, uint time) {
     if (obj != 0 || child != 0 || w == IntPtr.Zero) return;
     if (ev == 3) { Clicks(); Front(w); return; }
-    if (ours.Count == 0 || GetAncestor(w, 2) != w || !Ours(w) || chosen == Of(w) || !seen.Add(w)) return; Down(w);
+    if (ours.Count == 0 || GetAncestor(w, 2) != w || !Ours(w) || chosen == Of(w)) return; if (seen.Add(w) || !kept.Contains(Of(w))) Down(w);
   }
   static void Say(string s) { Console.Out.WriteLine(s); Console.Out.Flush(); }
   public static void Run() {
     keep = On; front = GetForegroundWindow(); before = front;
     var box = new Box(); var h = box.Handle; look = new System.Windows.Forms.Timer(); look.Interval = 50;
     // Windows does not tell of every change, and may refuse to give the front back at the first try.
-    look.Tick += (o, e) => { Clicks(); var w = GetForegroundWindow(); if (w != IntPtr.Zero && (Ours(w) ? chosen != Of(w) : w != front)) Front(w); };
+    look.Tick += (o, e) => { Clicks(); var w = GetForegroundWindow(); if (w != IntPtr.Zero && (Ours(w) ? chosen != Of(w) : w != front)) Front(w); if (switching && w == front && Switcher(w)) switched = Environment.TickCount; if (++turn % 3 == 0) Sink(); };
     SetWinEventHook(3, 3, IntPtr.Zero, keep, 0, 0, 2);
     var t = new Thread(() => {
       string s; while ((s = Console.In.ReadLine()) != null) { uint pid; bool off = s.StartsWith("-"); if (!uint.TryParse(s.TrimStart('-'), out pid)) continue;
         box.BeginInvoke((Action)(() => {
-          if (off) { ours.Remove(pid); if (ours.Count == 0) { look.Stop(); Listen(h, false); } return; } ours.Add(pid); look.Start(); Listen(h, true); SetWinEventHook(0x8002, 0x8002, IntPtr.Zero, keep, pid, 0, 2);
+          if (off) { ours.Remove(pid); kept.Remove(pid); if (ours.Count == 0) { look.Stop(); Listen(h, false); } return; } ours.Add(pid); look.Start(); Listen(h, true); SetWinEventHook(0x8002, 0x8002, IntPtr.Zero, keep, pid, 0, 2);
           EnumWindows((w, l) => { if (Of(w) == pid && IsWindowVisible(w) && seen.Add(w)) Down(w); return true; }, IntPtr.Zero); })); }
       Environment.Exit(0); }); t.IsBackground = true; t.Start();
     Say("ready"); Application.Run();

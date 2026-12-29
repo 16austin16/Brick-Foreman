@@ -16,8 +16,8 @@ import { placementsIn, type Placement } from './placing.ts';
 export const STUDIO_PORT = 4879;
 const FILE = 'BrickForeman.lua', OLD_FILE = 'RobloxGameMaker.lua'; // the app's name until 28 December 2026
 interface Version { rev: string; items: Item[]; skipped: string[]; models: { name: string; key: string; path: string; /** It was in the game before it was imported. */ old?: boolean }[]; /** Left out when the file cannot be read: then nothing is moved. */ placed?: Placement[]; problems: string[] }
-interface Seen { at: number; edited: string[]; models: number; note: string }
-export interface StudioState { /** Games that saved something while a version was tried. */ testData: number[]; installed: boolean; problem: string; connected: { game: number; edited: string[]; models: number; note: string }[] }
+interface Seen { at: number; edited: string[]; models: number; /** Which ones; an older plugin only says how many. */ waiting: string[]; note: string }
+export interface StudioState { /** Games that saved something while a version was tried. */ testData: number[]; installed: boolean; problem: string; connected: { game: number; edited: string[]; models: number; waiting: string[]; /** The owner said the game does not need these. */ unneeded: string[]; note: string }[] }
 
 /** A place file that says nothing about its lighting counts as an old "Compatibility" one, and Studio shows a message about that each time.
  *  So places get Roblox's current lighting, unless the game chose its own. Syncing leaves this out: plugins may not set it. */
@@ -123,6 +123,13 @@ export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; p
     })().finally(() => making.delete(x.id)));
     return making.get(x.id)!;
   }
+  /** Models the owner does not want in the place, by name with what is in them: a changed one is asked about again. */
+  const unneeded = (id: number): Record<string, string> => { const r = db.get<{ value: string }>('SELECT value FROM settings WHERE key=?', `unneeded-${id}`); return r ? JSON.parse(r.value) : {}; };
+  /** What Studio gets to hear about. A model that stands in the world is always needed. */
+  function offered(id: number, v: Version) {
+    const no = unneeded(id), stands = new Set(v.placed?.map((p) => p.model)), out = v.models.filter((m) => no[m.name] === m.key && !stands.has(m.name));
+    return { rev: out.length ? `${v.rev}-${createHash('sha1').update(out.map((m) => m.name + m.key).join()).digest('hex').slice(0, 12)}` : v.rev, models: v.models.filter((m) => !out.includes(m)), out: out.map((m) => m.name) };
+  }
   let opened: { key: string; model: Model } | undefined;
   async function model(x: Game, key: string) {
     if (opened?.key === key) return opened.model;
@@ -143,10 +150,10 @@ export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; p
       if (url.pathname === '/games') return json(res, 200, { games: db.all<Game>('SELECT * FROM games ORDER BY id DESC').map((x) => ({ id: mark(x.id), name: x.name })) });
       const x = game(q.get('game')); if (!x) return json(res, 404, { error: 'This place belongs to a game that is not in this copy of Brick Foreman', unknown: true });
       if (url.pathname === '/sync') {
-        const v = await version(x), old = seen.get(x.id);
-        const now: Seen = { at: Date.now(), edited: (q.get('edited') ?? '').split('\n').filter(Boolean).slice(0, 50), models: Math.max(0, Number(q.get('models')) || 0), note: (q.get('note') ?? '').slice(0, 300) };
+        const v = await version(x), old = seen.get(x.id), give = offered(x.id, v);
+        const now: Seen = { at: Date.now(), edited: (q.get('edited') ?? '').split('\n').filter(Boolean).slice(0, 50), models: Math.max(0, Number(q.get('models')) || 0), waiting: (q.get('waiting') ?? '').split('\n').filter((n) => give.models.some((m) => m.name === n)), note: (q.get('note') ?? '').slice(0, 300) };
         seen.set(x.id, now); if (!old || JSON.stringify({ ...old, at: 0 }) !== JSON.stringify({ ...now, at: 0 })) d.onChange();
-        return json(res, 200, q.get('rev') === v.rev ? { rev: v.rev } : { rev: v.rev, name: x.name, items: v.items, skipped: v.skipped, problems: v.problems, models: v.models.map(({ name, key, old }) => ({ name, key, ...(old ? { old } : {}) })), placed: v.placed });
+        return json(res, 200, q.get('rev') === give.rev ? { rev: give.rev } : { rev: give.rev, name: x.name, items: v.items, skipped: v.skipped, problems: v.problems, models: give.models.map(({ name, key, old }) => ({ name, key, ...(old ? { old } : {}) })), placed: v.placed });
       }
       const key = q.get('key') ?? '', part = q.get('part') ?? '';
       if (url.pathname === '/model') return json(res, 200, { pieces: (await model(x, key)).pieces });
@@ -168,7 +175,18 @@ export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; p
       return new Promise<void>((ok) => { server.once('listening', ok); server.once('error', () => ok()); server.listen(port, '127.0.0.1'); });
     },
     stop() { clearInterval(watch); server.close(); server.closeAllConnections(); },
-    state: (): StudioState => ({ installed: installed(), problem, testData: saves.games(), connected: [...seen].map(([id, { at: _, ...s }]) => ({ game: id, ...s })) }),
+    state: (): StudioState => ({ installed: installed(), problem, testData: saves.games(), connected: [...seen].map(([id, { at: _, ...s }]) => { const v = versions.get(id); return { game: id, ...s, unneeded: v ? offered(id, v).out : [] }; }) }),
+    /** Says which models the game needs in its place, or takes that back. Nothing is removed from Studio or from the game's files. */
+    async need(x: Game, names: string[], needed: boolean) {
+      const v = await version(x), no = unneeded(x.id), stands = new Set(v.placed?.map((p) => p.model));
+      for (const name of names) {
+        const m = v.models.find((y) => y.name === name); if (!m) throw new Error(`There is no model ${name} any more`);
+        if (needed) delete no[name]; else if (stands.has(name)) throw new Error(`${name} is placed in the world, so the game needs it`); else no[name] = m.key;
+      }
+      for (const k of Object.keys(no)) if (!v.models.some((m) => m.name === k)) delete no[k];
+      db.run('INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', `unneeded-${x.id}`, JSON.stringify(no));
+      const s = seen.get(x.id); if (s && !needed) { s.waiting = s.waiting.filter((n) => !names.includes(n)); s.models = s.waiting.length; } d.onChange();
+    },
     install() {
       if (!rojo) throw new Error('Syncing needs Rojo, which is not installed on this PC');
       if (!d.pluginsDir && !process.env.GAME_MAKER_PLUGINS && !existsSync(join(process.env.LOCALAPPDATA ?? '', 'Roblox'))) throw new Error('Roblox Studio is not installed for this Windows user');

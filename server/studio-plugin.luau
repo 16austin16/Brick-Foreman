@@ -587,7 +587,7 @@ render = function()
 		local names = {}
 		for _, m in waiting do table.insert(names, m.name) end
 		row("TextLabel", "New models: " .. table.concat(names, ", "), true)
-		row("TextLabel", "They go into ReplicatedStorage, Models. Their meshes and pictures are uploaded to your Roblox account.")
+		row("TextLabel", "They go into ReplicatedStorage, Models. Their meshes and pictures are uploaded to your Roblox account. If the game does not need some of them, say so in Brick Foreman, under Open game in Studio.")
 		if not busy then row("TextButton", if #waiting == 1 then "Add 1 model" else "Add " .. #waiting .. " models").Activated:Connect(addModels) end
 	end
 	if assumed > 0 then
@@ -635,7 +635,9 @@ tick = function()
 	if type(mark) ~= "string" or busy or asking then return end
 	asking = true
 	local before = rev .. note .. assumed .. "/" .. #waiting .. #edited .. "/" .. #missing
-	local v, err = get("/sync", { game = mark, rev = rev, edited = table.concat(edited, "\n"), models = tostring(#waiting), note = note })
+	local names = {}
+	for i = 1, math.min(#waiting, 150) do names[i] = waiting[i].name end
+	local v, err = get("/sync", { game = mark, rev = rev, edited = table.concat(edited, "\n"), models = tostring(#waiting), waiting = table.concat(names, "\n"), note = note })
 	asking = false
 	if ServerStorage:GetAttribute(MARK) ~= mark or busy then return end
 	if not v then
