@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, w
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import type { Item } from './place.ts';
+import { capture, playerStores, type Entry, type Stores, type TestPlayer } from './testplayers.ts';
 
 const NAME = 'BrickForemanTestData', MAX = 40e6;
 /** What a script says instead of game:GetService("DataStoreService"). On one line, so line numbers stay the same. */
@@ -32,24 +33,31 @@ export function placeScript(name: string, items: Item[], approved: Item[], saves
   return file('./test-place.luau').replace('__WORK__', () => `[${eq}[${json}]${eq}]`);
 }
 
-type Entry = Record<string, unknown>;
-/** What games saved while they were tried, one file for each game. Only a place made for a test knows the key to it. */
+/** One set of saves: the owner's own progress in a game, the test player they picked, or what one agent's test saved. */
+export const slotOf = (game: number, of?: 'player' | { task: number }) => !of ? `${game}` : of === 'player' ? `${game}-player` : `${game}-task${of.task}`;
+/** What games saved while they were tried, one file for each set of saves. Only a place made for a test knows the key to it. */
 export function testSaves(dataDir: string, secret: string, changed: () => void = () => {}) {
-  const dir = join(dataDir, 'test-data'), path = (id: number) => join(dir, `${id}.json`), key = (id: number) => `${id}.${createHmac('sha256', secret).update(`test-data ${id}`).digest('hex')}`;
-  const read = (id: number): Record<string, Record<string, Entry>> => { try { return JSON.parse(readFileSync(path(id), 'utf8')); } catch { return {}; } };
+  const dir = join(dataDir, 'test-data'), path = (id: string) => join(dir, `${id}.json`), key = (id: string) => `${id}.${createHmac('sha256', secret).update(`test-data ${id}`).digest('hex')}`;
+  const who = new Map<string, { id: number; name: string }>();
+  const write = (id: string, all: Stores) => { mkdirSync(dir, { recursive: true }); writeFileSync(`${path(id)}.new`, JSON.stringify(all)); renameSync(`${path(id)}.new`, path(id)); };
+  const read = (id: string): Stores => { try { return JSON.parse(readFileSync(path(id), 'utf8')); } catch { return {}; } };
   return {
     key, /** Games that have some. */ games: () => { try { return readdirSync(dir).flatMap((f) => /^\d+\.json$/.test(f) ? [parseInt(f)] : []); } catch { return []; } },
-    clear(id: number) { rmSync(path(id), { force: true }); changed(); },
+    /** Starts a set of saves over, empty or as this test player. */ start(id: string, p?: TestPlayer) { who.delete(id); if (p) write(id, playerStores(p)); else rmSync(path(id), { force: true }); },
+    /** What was saved, as a test player anyone can be. */
+    capture(id: string, about: string) { const w = who.get(id), all = read(id); if (!w || !Object.values(all).some((x) => Object.keys(x).length)) throw new Error('The game has not saved anything for the player yet. Play until it does, or stop playing: many games save when the player leaves.'); return capture(all, w, about); },
+    clear(id: string) { rmSync(path(id), { force: true }); changed(); },
     async answer(req: IncomingMessage, res: ServerResponse) {
       const say = (code: number, v: unknown) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(v)); };
-      const given = String(req.headers['x-test-data'] ?? ''), id = Number(given.split('.')[0]), right = key(id); if (!Number.isInteger(id) || given.length !== right.length || !timingSafeEqual(Buffer.from(given), Buffer.from(right))) return say(403, { error: 'Unknown test' });
+      const given = String(req.headers['x-test-data'] ?? ''), id = given.split('.')[0], right = key(id); if (!/^\d+(-player|-task\d+)?$/.test(id) || given.length !== right.length || !timingSafeEqual(Buffer.from(given), Buffer.from(right))) return say(403, { error: 'Unknown test' });
       // Luau writes an empty table as a list, and so does the game when it has nothing saved yet.
       if (req.method === 'GET') return say(200, { stores: read(id) }); if (req.method !== 'POST') return say(405, { error: 'Unknown request' });
       const parts: Buffer[] = []; let size = 0; for await (const c of req) { size += c.length; if (size > MAX) return say(413, { error: 'Too much at once' }); parts.push(c); }
-      let changes: any; try { changes = JSON.parse(Buffer.concat(parts).toString()).changes; } catch { /* said below */ } if (!Array.isArray(changes) || !changes.every((c) => typeof c?.store === 'string' && typeof c.key === 'string')) return say(400, { error: 'Unknown changes' });
+      let changes: any, by: any; try { ({ changes, player: by } = JSON.parse(Buffer.concat(parts).toString())); } catch { /* said below */ } if (!Array.isArray(changes) || !changes.every((c) => typeof c?.store === 'string' && typeof c.key === 'string')) return say(400, { error: 'Unknown changes' });
       const all = new Map(Object.entries(read(id)).map(([k, v]) => [k, new Map(Object.entries(v))]));
       for (const c of changes) { const s = all.get(c.store) ?? new Map<string, Entry>(); all.set(c.store, s); if (c.entry) s.set(c.key, c.entry); else s.delete(c.key); }
-      const first = !existsSync(path(id)); mkdirSync(dir, { recursive: true }); writeFileSync(`${path(id)}.new`, JSON.stringify(Object.fromEntries([...all].map(([k, v]) => [k, Object.fromEntries(v)])))); renameSync(`${path(id)}.new`, path(id)); say(200, { ok: true }); if (first) changed();
+      if (Number.isInteger(by?.id) && typeof by.name === 'string') who.set(id, { id: by.id, name: by.name });
+      const first = !existsSync(path(id)); write(id, Object.fromEntries([...all].map(([k, v]) => [k, Object.fromEntries(v)]))); say(200, { ok: true }); if (first) changed();
     },
   };
 }

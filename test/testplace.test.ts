@@ -12,10 +12,36 @@ import { commitAll } from '../server/git.ts';
 import { readPlace, type Item } from '../server/place.ts';
 import { findRojo } from '../server/rojo.ts';
 import { studio } from '../server/studio.ts';
-import { SAVES, withTestSaves } from '../server/testplace.ts';
+import { SAVES, slotOf, withTestSaves } from '../server/testplace.ts';
+import { readPlayer } from '../server/testplayers.ts';
 
 const cleanup: (() => unknown)[] = []; after(async () => { for (const f of cleanup.reverse()) await f(); });
 const json = readFileSync(new URL('./json.luau', import.meta.url), 'utf8');
+const app = { ask: async (url: string, method: string, key: string, body: string) => { try { const q = await fetch(url, { method, headers: { 'X-Test-Data': key }, ...(body && { body }) }); return `${q.status}\n${await q.text()}`; } catch { return ''; } }, now: () => Date.now() };
+/** Presses Play: the module starts from nothing, as on a new server. The script calls join() when the player arrives. */
+const playWith = async (code: string, script: string, { client = false, id = 1234567, name = 'Bob_1' } = {}) => {
+    const lua = await LuauState.createAsync({ app_ask: app.ask, app_now: app.now });
+    const run = lua.loadstring(`${json}
+local typeof = typeof or type
+local http = { JSONEncode = function(_, v) return json.encode(v) end, JSONDecode = function(_, s) return json.decode(s) end,
+  RequestAsync = function(_, o) local r = app_ask(o.Url, o.Method, o.Headers["X-Test-Data"], o.Body or "") if r == "" then error("no connection") end local at = string.find(r, "\\n", 1, true) local code = tonumber(string.sub(r, 1, at - 1)) return { Success = code == 200, Body = string.sub(r, at + 1) } end }
+local real = { real = true }
+local here, joined = {}, {}
+local players = { GetPlayers = function() return here end, PlayerAdded = { Connect = function(_, f) table.insert(joined, f) end } }
+local function join() local p = { UserId = ${id}, Name = "${name}" } table.insert(here, p) for _, f in joined do f(p) end end
+local function leave() table.clear(here) end
+local game = { GetService = function(_, n) return ({ HttpService = http, Players = players, RunService = { IsServer = function() return ${!client} end }, DataStoreService = real })[n] end }
+local task = { wait = function() end }
+local DateTime = { now = function() return { UnixTimestampMillis = app_now() } end }
+local warned = 0
+local warn = function() warned += 1 end
+local print = function() end
+local ds = (function() ${code}
+end)()
+local ok, e = xpcall(function() ${script}
+end, function(e) return tostring(e) .. "\\n" .. debug.traceback() end)
+return ok and "ok" or e`, 'play', true); const out = await (run as any)(); assert.equal(String(Array.isArray(out) ? out[0] : out), 'ok');
+  };
 async function setup(port: number, submit: Record<string, string>) {
   const root = mkdtempSync(join(tmpdir(), 'rgm-')), cfg = loadConfig({ dataDir: join(root, 'data'), libraryDir: join(root, 'library'), gamesDir: join(root, 'games') }), db = openDb(join(cfg.dataDir, 't.db'));
   const s = studio({ cfg, db, rojo: findRojo(), port, pluginsDir: join(root, 'plugins'), onChange: () => {} }); await s.start();
@@ -40,29 +66,9 @@ test('every way to ask for datastores is replaced on the same line, and other ga
 
 test('a version is tried with datastores that work and keep what was saved', { timeout: 60_000 }, async () => {
   const x = await setup(47_895, { 'src/server/Save.luau': 'local D = game:GetService("DataStoreService")\nreturn D' }), r = await x.task(), t = await x.engine.tryVersion(r.id);
-  assert.deepEqual([t.saves, t.map, t.script], [true, 'files', undefined]); const all = sources(readPlace(readFileSync(t.path, 'utf8')).items), code = all['ReplicatedStorage.BrickForemanTestData'];
+  assert.deepEqual([t.saves, t.map, t.script], [true, 'files', undefined]); const all = sources(readPlace(readFileSync(t.path, 'utf8')).items);
   assert.equal(all['ServerScriptService.Server.Save'].split('\n')[0], `local D = ${SAVES}`); assert.ok(!readFileSync(join(x.engine.dir(r.task_id), 'src/server/Save.luau'), 'utf8').includes('BrickForeman'), 'the work itself is not changed');
-  const app = { ask: async (url: string, method: string, key: string, body: string) => { try { const q = await fetch(url, { method, headers: { 'X-Test-Data': key }, ...(body && { body }) }); return `${q.status}\n${await q.text()}`; } catch { return ''; } }, now: () => Date.now() };
-  /** Presses Play: the module starts from nothing, as on a new server. */
-  const play = async (script: string, client = false) => {
-    const lua = await LuauState.createAsync({ app_ask: app.ask, app_now: app.now });
-    const run = lua.loadstring(`${json}
-local typeof = typeof or type
-local http = { JSONEncode = function(_, v) return json.encode(v) end, JSONDecode = function(_, s) return json.decode(s) end,
-  RequestAsync = function(_, o) local r = app_ask(o.Url, o.Method, o.Headers["X-Test-Data"], o.Body or "") if r == "" then error("no connection") end local at = string.find(r, "\\n", 1, true) local code = tonumber(string.sub(r, 1, at - 1)) return { Success = code == 200, Body = string.sub(r, at + 1) } end }
-local real = { real = true }
-local game = { GetService = function(_, n) return ({ HttpService = http, RunService = { IsServer = function() return ${!client} end }, DataStoreService = real })[n] end }
-local task = { wait = function() end }
-local DateTime = { now = function() return { UnixTimestampMillis = app_now() } end }
-local warned = 0
-local warn = function() warned += 1 end
-local print = function() end
-local ds = (function() ${code}
-end)()
-local ok, e = xpcall(function() ${script}
-end, function(e) return tostring(e) .. "\\n" .. debug.traceback() end)
-return ok and "ok" or e`, 'play', true); const out = await (run as any)(); assert.equal(String(Array.isArray(out) ? out[0] : out), 'ok');
-  };
+  const play = (script: string, client = false) => playWith(all['ReplicatedStorage.BrickForemanTestData'], script, { client });
   await play(`
     local s = ds:GetDataStore("Players")
     assert(s:GetAsync("1") == nil)
@@ -85,8 +91,8 @@ return ok and "ok" or e`, 'play', true); const out = await (run as any)(); asser
     assert(ds:GetOrderedDataStore("Top"):GetSortedAsync(true, 10, 4):GetCurrentPage()[1].key == "c")
     assert(#s:ListKeysAsync():GetCurrentPage() == 2)`);
   await play('assert(ds.real, "players get the real service")', true);
-  assert.equal((await fetch(x.s.tests.url)).status, 403); assert.equal((await fetch(x.s.tests.url, { headers: { 'X-Test-Data': x.s.tests.saves.key(99).replace('99.', `${x.game.id}.`) } })).status, 403); assert.equal((await fetch(x.s.tests.url, { headers: { 'X-Test-Data': x.s.tests.saves.key(x.game.id), Origin: 'https://example.com' } })).status, 403);
-  x.s.tests.saves.clear(x.game.id); assert.deepEqual(x.s.state().testData, []); await play('assert(ds:GetDataStore("Players"):GetAsync("1") == nil)');
+  assert.equal((await fetch(x.s.tests.url)).status, 403); assert.equal((await fetch(x.s.tests.url, { headers: { 'X-Test-Data': x.s.tests.saves.key('99').replace('99.', `${x.game.id}.`) } })).status, 403); assert.equal((await fetch(x.s.tests.url, { headers: { 'X-Test-Data': x.s.tests.saves.key(String(x.game.id)), Origin: 'https://example.com' } })).status, 403);
+  x.s.tests.saves.clear(String(x.game.id)); assert.deepEqual(x.s.state().testData, []); await play('assert(ds:GetDataStore("Players"):GetAsync("1") == nil)');
   x.s.stop(); await play('local s = ds:GetDataStore("A") s:SetAsync("k", 1) assert(s:GetAsync("k") == 1 and warned == 1, "without the app it lasts until Stop")');
 });
 
@@ -98,4 +104,30 @@ test('a game whose map is not in its files is tried in a copy of the place saved
   const code = readFileSync(t.script!, 'utf8'), eq = /JSONDecode\(\[(=+)\[/.exec(code)![1], work = JSON.parse(code.slice(code.indexOf(`[${eq}[`) + eq.length + 2, code.indexOf(`]${eq}]`)));
   assert.deepEqual(work.gone, [['ServerScriptService', 'Server', 'Old']]); assert.equal(work.saves, SAVES); const s = sources(work.items); assert.equal(s['ServerScriptService.Server.Main'], `print(${SAVES}, "]] ]=]")`); assert.ok(s['ReplicatedStorage.BrickForemanTestData']);
   writeFileSync(`${t.path}.lock`, ''); await assert.rejects(x.engine.tryVersion(r.id), /still open in Studio/);
+});
+
+test('an agent keeps what its test saved as a test player, and the owner starts a version as that player', { timeout: 60_000 }, async () => {
+  const x = await setup(47_897, { 'src/server/Save.luau': 'return game:GetService("DataStoreService")', 'Assets/TestPlayers/Old.json': JSON.stringify({ about: 'Just started.', saves: [{ store: 'P', key: 'Player_{player}', value: { cash: 5, owner: '{player:number}', tag: 'by {playerName}' } }, { store: 'Top', ordered: true, key: '{player}', value: 5 }, { store: 'P', key: 'news', value: 'hello' }] }) });
+  const r = await x.task(), { saves } = x.s.tests, slot = slotOf(x.game.id, { task: 9 }), code = async (player?: string) => sources(readPlace(readFileSync((await x.engine.tryVersion(r.id, player)).path, 'utf8')).items)['ReplicatedStorage.BrickForemanTestData'];
+  assert.match(r.checks, /1 test player to try it as: Old/); assert.deepEqual(await x.engine.testPlayers(r.id), [{ name: 'Old', about: 'Just started.', fresh: true }]);
+  await playWith(await code(), `join() ds:GetDataStore("P"):SetAsync("mine", 1)`);
+  // As the test player: the saves belong to whoever plays, and only once they are there.
+  const as = await code('Old'); await playWith(as, `
+    local s, top = ds:GetDataStore("P"), ds:GetOrderedDataStore("Top")
+    assert(s:GetAsync("news") == "hello" and #top:GetSortedAsync(false, 5):GetCurrentPage() == 0 and #s:ListKeysAsync():GetCurrentPage() == 1 and s:GetAsync("mine") == nil)
+    join() local v, info = s:GetAsync("Player_1234567") assert(v.cash == 5 and v.owner == 1234567 and v.tag == "by Bob_1" and info:GetUserIds()[1] == 1234567)
+    assert(top:GetSortedAsync(false, 5):GetCurrentPage()[1].key == "1234567") leave()
+    s:SetAsync("Player_1234567", { cash = 9, owner = 1234567, friends = { ["1234567"] = true, ["91234567"] = "Bob_12" }, tag = "Bob_1's lot" })`);
+  await playWith(as, 'join() assert(ds:GetDataStore("P"):GetAsync("Player_1234567").cash == 9, "goes on after Stop")');
+  await playWith(await code('Old'), 'join() assert(ds:GetDataStore("P"):GetAsync("Player_1234567").cash == 5, "starts over when opened again")');
+  await playWith(await code(), 'assert(ds:GetDataStore("P"):GetAsync("mine") == 1, "the own progress is still there")');
+  await assert.rejects(x.engine.tryVersion(r.id, '../Old'), /no test player/);
+  // What an agent's test saved, without the account that played it.
+  const own = withTestSaves('<roblox version="4">\n  <Item class="Script" referent="1">\n    <Properties>\n      <string name="Source">game:GetService("DataStoreService")</string>\n    </Properties>\n  </Item>\n</roblox>', { url: x.s.tests.url, key: saves.key(slot) }).xml, mod = sources(readPlace(own).items)['ReplicatedStorage.BrickForemanTestData'];
+  saves.start(slot); assert.throws(() => saves.capture(slot, 'x'), /not saved anything/);
+  await playWith(mod, `join() local s = ds:GetDataStore("P", "v2") leave() s:SetAsync("Player_1234567", { cash = 9, owner = 1234567, friends = { ["1234567"] = true, ["91234567"] = "Bob_12" }, tag = "Bob_1's lot" }) ds:GetOrderedDataStore("Top"):SetAsync("1234567", 9)`);
+  const got = saves.capture(slot, 'Has 9 cash'); assert.deepEqual(got, { about: 'Has 9 cash', saves: [{ store: 'P', scope: 'v2', key: 'Player_{player}', value: { cash: 9, friends: { '{player}': true, 91234567: 'Bob_12' }, owner: '{player:number}', tag: "{playerName}'s lot" } }, { store: 'Top', ordered: true, key: '{player}', value: 9 }] });
+  saves.start(slot, readPlayer(JSON.stringify(got), 'Rich')); await playWith(mod, `join() local v = ds:GetDataStore("P", "v2"):GetAsync("Player_42") assert(v.owner == 42 and v.friends["42"] and v.tag == "Ann's lot")`, { id: 42, name: 'Ann' });
+  assert.deepEqual(x.s.state().testData, [x.game.id], 'only the own progress counts as test data of the game'); saves.start(slot);
+  for (const [bad, why] of [['{', /not valid JSON/], ['{"saves":[]}', /"about"/], ['{"about":"a","saves":[]}', /"saves"/], ['{"about":"a","saves":[{"store":"P","value":1}]}', /"key"/], ['{"about":"a","saves":[{"store":"P","key":"k"}]}', /"value"/], ['{"about":"a","saves":[{"store":"P","key":"k","ordered":true,"value":1.5}]}', /whole numbers/], ['{"about":"a","saves":[{"store":"P","key":"k","value":1},{"store":"P","key":"k","value":2}]}', /same store and key/]] as const) assert.throws(() => readPlayer(bad, 'A'), why);
 });

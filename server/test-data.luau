@@ -3,6 +3,7 @@
 -- a file of the app, so it is still there the next time you press Play. Real players' data is never read or changed.
 local HttpService = game:GetService("HttpService")
 local RunService = game:GetService("RunService")
+local Players = game:GetService("Players")
 local REAL = game:GetService("DataStoreService" :: any)
 if not RunService:IsServer() then return REAL end
 
@@ -12,6 +13,16 @@ type Entry = { j: string, u: { number }?, m: any?, c: number, t: number, n: numb
 local stores: { [string]: { [string]: Entry } } = {}
 local unsent: { any } = {}
 local warned = false
+-- who plays this test: the first player to join
+local me: { id: number, name: string }? = nil
+local function player(): { id: number, name: string }?
+	if not me then
+		local p = Players:GetPlayers()[1]
+		if p then me = { id = p.UserId, name = p.Name } end
+	end
+	return me
+end
+Players.PlayerAdded:Connect(player)
 
 local function ask(method: string, body: any?): any?
 	local ok, r = pcall(function()
@@ -37,6 +48,38 @@ if before then
 	stores = before.stores
 	print("[Brick Foreman] This test uses test data instead of real datastores. It is kept between tests.")
 end
+-- saves of a prepared test player. They become the real player's once there is one; until then nobody sees them.
+local waiting: { { store: string, key: string, entry: Entry } } = {}
+for store, data in stores do
+	for key, e in data do
+		if string.find(key, "{player", 1, true) or string.find(e.j, "{player", 1, true) then table.insert(waiting, { store = store, key = key, entry = e }) end
+	end
+end
+for _, w in waiting do stores[w.store][w.key] = nil end
+local function settle()
+	local p = if #waiting > 0 then player() else nil
+	if not p then return end
+	local list, id = waiting, tostring(p.id)
+	waiting = {}
+	local function fill(s: string): string
+		s = string.gsub(s, '"{player:number}"', id)
+		s = string.gsub(s, "{playerName}", p.name)
+		return (string.gsub(s, "{player}", id))
+	end
+	for _, w in list do
+		local key, e = fill(w.key), w.entry
+		e.j = fill(e.j)
+		if key ~= w.key then
+			e.u = { p.id }
+			table.insert(unsent, { store = w.store, key = w.key })
+		end
+		if not stores[w.store][key] then
+			stores[w.store][key] = e
+			table.insert(unsent, { store = w.store, key = key, entry = e })
+		end
+	end
+	print("[Brick Foreman] You play as the test player that was picked.")
+end
 
 -- what a real datastore refuses, so a mistake shows up here too
 local function check(v: any, path: string)
@@ -53,6 +96,7 @@ local function check(v: any, path: string)
 	end
 end
 local function keyOk(key: any): string
+	settle()
 	if type(key) == "number" then key = tostring(key) end
 	if type(key) ~= "string" then error("Argument 1 missing or nil", 0) end
 	if key == "" then error("101: Key name can't be empty.", 0) end
@@ -89,6 +133,7 @@ local function open(kind: string, name: any, scope: any, allScopes: boolean?): a
 	stores[id] = stores[id] or {}
 	local data = stores[id]
 	local store: any = { Name = name }
+	settle()
 
 	local function put(key: string, v: any, users: any, meta: any): Entry
 		if kind == "ordered" then
@@ -107,7 +152,7 @@ local function open(kind: string, name: any, scope: any, allScopes: boolean?): a
 		table.insert(unsent, { store = id, key = key, entry = data[key] })
 		local list = unsent
 		unsent = {}
-		if not ask("POST", { changes = list }) then
+		if not ask("POST", { changes = list, player = player() }) then
 			for _, x in unsent do table.insert(list, x) end
 			unsent = list
 		end
@@ -152,6 +197,7 @@ local function open(kind: string, name: any, scope: any, allScopes: boolean?): a
 	end
 	if kind == "ordered" then
 		function store:GetSortedAsync(up: boolean, size: number, low: number?, high: number?): any
+			settle()
 			task.wait()
 			local all = {}
 			for key, e in data do
@@ -166,6 +212,7 @@ local function open(kind: string, name: any, scope: any, allScopes: boolean?): a
 		end
 	else
 		function store:ListKeysAsync(prefix: string?, size: number?): any
+			settle()
 			task.wait()
 			local all = {}
 			for key in data do if not prefix or string.sub(key, 1, #prefix) == prefix then table.insert(all, { KeyName = key }) end end

@@ -709,12 +709,15 @@ function Undo({ t }: { t: LiveTask }) {
 /** Opens one version in Studio before it is approved. */
 function TryIt({ game, r, placed }: { game: Game; r: Review; placed: boolean }) {
   const a = useAct(), clear = useAct(), [got, setGot] = useState<{ saves: boolean; map: 'files' | 'copy' | 'none'; saved?: number; file: string } | null>(null), st = useLoad<StudioState>(() => api('/studio'), 'studio');
+  const players = useLoad<{ name: string; about: string; fresh: boolean }[]>(() => api(`/reviews/${r.id}/test-players`), `${r.id}`), [as, setAs] = useState(''), who = players.data?.find((p) => p.name === as);
   useStream((k) => { if (k === 'studio' || k === 'open') st.reload(); });
-  return <div><button disabled={a.busy} onClick={() => a.act(async () => { setGot(null); setGot(await api(`/games/${game.id}/place`, { reviewId: r.id })); })}>{a.busy ? 'Building…' : 'Try this version in Studio'}</button>
+  return <div>{!!players.data?.length && <div className="try-as"><label htmlFor="try-as">Play as</label><select id="try-as" value={who ? as : ''} onChange={(e) => setAs(e.target.value)}><option value="">Your own test progress</option>{players.data.map((p) => <option key={p.name} value={p.name}>{p.name}{p.fresh ? ' (made for this)' : ''}</option>)}</select>
+      <p className="muted small">{who ? `${who.about.replace(/[.\s]+$/, '')}. Starts like this each time you press the button below.` : 'Goes on where your last test stopped. The first time, you are a new player.'}</p></div>}
+    <button disabled={a.busy} onClick={() => a.act(async () => { setGot(null); setGot(await api(`/games/${game.id}/place`, { reviewId: r.id, player: who?.name })); })}>{a.busy ? 'Building…' : 'Try this version in Studio'}</button>
     <p className="muted small">Press Play (F5) in Studio. Things made by a script only appear while the game runs. Datastores are replaced by test data, so saving and loading work and real players' data is never touched.{placed && !game.imported && ' Placed models are plain grey blocks in this test; the Placement tab shows the real ones.'}</p>{a.note}
     {got?.map === 'copy' && <p className="small" role="status">Opens a copy of your place, saved {when(got.saved!)}, with this version's scripts in it. Wait until Studio's Output says "Ready". For a newer map, download a copy of your place over that file again.</p>}
     {got?.map === 'none' && <p className="small" role="status">The map is not in this game's files, so this test has none. To try it in your real map, open your place in Studio, choose <strong>File</strong>, <strong>Download a Copy</strong>, and save it as <span className="path">{got.file}</span>. Then try again.</p>}
-    {st.data?.testData.includes(game.id) && <p className="small">This game has test data from earlier tests. <button className="link" disabled={clear.busy} onClick={() => clear.act(() => api(`/games/${game.id}/test-data/clear`, {}))}>Start with empty data</button></p>}{clear.note}</div>;
+    {!who && st.data?.testData.includes(game.id) && <p className="small">This game has test data from earlier tests. <button className="link" disabled={clear.busy} onClick={() => clear.act(() => api(`/games/${game.id}/test-data/clear`, {}))}>Start with empty data</button></p>}{clear.note}</div>;
 }
 function Drawer({ s, t, asks }: { s: State; t: LiveTask; asks: Question[] }) {
   const ev = useLoad<AgentEvent[]>(() => api(`/tasks/${t.id}/events`), t.id), [text, setText] = useState(''), a = useAct(), log = useRef<HTMLDivElement>(null), stick = useRef(true);

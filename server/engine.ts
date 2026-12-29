@@ -11,6 +11,7 @@ import { hiddenVfTools, inside, makeGate, VF_LOOK } from './gate.ts';
 import type { Content } from './filetools.ts';
 import * as g from './git.ts';
 import { drawing, IMAGES, type Drawing } from './images.ts';
+import { PLAYERS, PLAYER_NAME, openPlayer, playerNames, readPlayer } from './testplayers.ts';
 import { deskFile, type Desk } from './desk.ts';
 import { IMAGE_MAKER, MODELING, NO_STUDIO, ORCHESTRATOR, REVIEWER, ROLE_NAMES, STUDY, WITH_STUDIO, WORKER } from './prompts.ts';
 import { SIGNED_OUT, SIGNED_OUT_CODEX, type AgentEvent, type AppTool, type RunHandle, type Runner } from './runner.ts';
@@ -18,7 +19,7 @@ import { atLeastXhigh, EFFORTS, MAX_AGENTS, openSettings, PROVIDER_NAMES, type A
 import { record, usage, type Used } from './usage.ts';
 import { slug } from './slug.ts';
 import { readPlace } from './place.ts';
-import { placeScript, withTestSaves, type TestSaves } from './testplace.ts';
+import { placeScript, slotOf, withTestSaves, type TestSaves } from './testplace.ts';
 import { keepUp } from './importing.ts';
 import { starterFiles } from './starter.ts';
 import { PLACEMENTS, checkPlacements, describe as describeWorld, placeable, placementsIn, withStandIns, world } from './placing.ts';
@@ -467,7 +468,7 @@ export class Engine extends EventEmitter {
     });
     this.live.set(t.id, { handle, since: run.startedAt }); this.changed(game.id);
     handle.done.then(async (r) => {
-      await this.d.desk?.leave(t.id); await blender?.close();
+      await this.d.desk?.leave(t.id); this.d.tests?.saves.start(slotOf(t.game_id, { task: t.id })); await blender?.close();
       if (tab) await this.d.vf.closeTab(tab, this.sourceFile(t.id)).catch((e) => this.event(t, 'problem', `Could not put its Vertex Forge tab away: ${e.message}`));
       const now = this.task(t.id), waiting = db.get(`SELECT id FROM questions WHERE task_id=? AND answer IS NULL`, t.id);
       const unread = !!r.error && !run.didAnything; // it failed before reading anything, so it gets the same messages again
@@ -520,10 +521,19 @@ export class Engine extends EventEmitter {
     const side = z.enum(['Edit', 'Client', 'Server']).default('Edit').describe('Edit when not playing; Client or Server while playing'), n = z.number(), point = z.tuple([n, n, n]);
     const line = (text: string) => this.setTask(id, { line: text });
     return [
-      { name: 'open_studio', description: 'Open your version of the game in Roblox Studio. It is a window of your own; only when this PC is short of memory do you wait for another agent. Call it again after changing files to load them.', schema: {}, run: async () => {
-        await desk.open(seat, async () => { line('Opening Studio'); const out = deskFile(cfg.dataDir, id); return this.buildLit(this.dir(id), out, this.game(this.task(id).game_id).path); }, (why) => { line(`Waiting for Studio: ${why}`); this.event(t, 'step', `Waiting for Studio: ${why}`); });
-        line('Using Studio'); return 'Your version is open. Start with studio_play. Call close_studio as soon as you are done.';
+      { name: 'open_studio', description: 'Open your version of the game in Roblox Studio. It is a window of your own; only when this PC is short of memory do you wait for another agent. Call it again after changing files to load them. Datastores are replaced by test data of your own, which starts empty each time you call this.', schema: {
+        test_player: z.string().optional().describe(`Start with the saves of this test player from ${PLAYERS}`), no_datastores: z.boolean().optional().describe('Leave the datastores as they are in an unpublished place, where they fail, to check that the game still starts') }, run: async ({ test_player, no_datastores }) => {
+        const { tests } = this.d, slot = slotOf(t.game_id, { task: id }), as = test_player ? openPlayer(this.dir(id), test_player) : undefined; let saves = false;
+        await desk.open(seat, async () => { line('Opening Studio'); const out = deskFile(cfg.dataDir, id); await this.buildLit(this.dir(id), out, this.game(this.task(id).game_id).path);
+          if (tests && !no_datastores) { tests.saves.start(slot, as); const { xml, found } = withTestSaves(readFileSync(out, 'utf8'), { url: tests.url, key: tests.saves.key(slot) }); saves = found; if (found) writeFileSync(out, xml); }
+          return out; }, (why) => { line(`Waiting for Studio: ${why}`); this.event(t, 'step', `Waiting for Studio: ${why}`); });
+        line('Using Studio'); return `Your version is open. ${saves ? `Datastores work here with test data${as ? `, as the test player ${test_player}` : ', which is empty'}. ` : ''}Start with studio_play. Call close_studio as soon as you are done.`;
       } },
+      ...(this.d.tests ? [{ name: 'save_test_player', description: `Stop playing and keep what the game saved in your Studio test as a test player: ${PLAYERS}/<name>.json. The account that played is replaced by {player}, so it fits whoever tests with it.`, schema: { name: z.string().regex(PLAYER_NAME).describe('Short and clear, like Rich player'), about: z.string().min(1).max(200).describe('One short sentence for the owner: how far this player is') }, run: async ({ name, about }) => {
+        await use('start_stop_play', { is_start: false }, 90_000).catch(() => {}); await new Promise((r) => setTimeout(r, 1500)); // what is saved on leaving arrives a moment later
+        const p = this.d.tests!.saves.capture(slotOf(t.game_id, { task: id }), about), f = `${PLAYERS}/${name}.json`, full = inside(this.dir(id), join(this.dir(id), f)); if (!full) throw new Error('That name cannot be used.');
+        mkdirSync(join(this.dir(id), PLAYERS), { recursive: true }); writeFileSync(full, `${JSON.stringify(p, null, 2)}\n`); return `Saved as ${f}, with ${p.saves.length} ${p.saves.length === 1 ? 'thing' : 'things'} the game stored. You can read it and change its values, keeping the layout.`;
+      } } satisfies AppTool] : []),
       { name: 'studio_play', description: 'Start or stop playing the game in Studio.', schema: { on: z.boolean() }, run: ({ on }) => use('start_stop_play', { is_start: on }, 90_000) },
       { name: 'studio_output', description: 'What scripts printed, with warnings and errors.', schema: {}, run: async () => tidy(await use('get_console_output', {})) },
       { name: 'studio_look', description: 'A picture of what Studio shows: Client while playing, otherwise Edit. Give both from and at to look from another place.', schema: { side: z.enum(['Edit', 'Client']), from: point.optional(), at: point.optional() }, run: ({ side, from, at }) => use('screen_capture', { capture_id: `look_${Date.now()}`, datamodel_type: side, ...(from && at ? { camera_position: from, look_at_position: at } : {}) }) },
@@ -640,6 +650,9 @@ export class Engine extends EventEmitter {
       const list = placementsIn(dir); checkPlacements(list, placeable(dir, this.game(t.game_id).path)); const kinds = new Set(list.map((p) => p.model)).size;
       checks.push(`${list.length} model${list.length === 1 ? '' : 's'} placed in the world, of ${kinds} kind${kinds === 1 ? '' : 's'}; all of them exist`);
     }
+    const players = files.filter((x) => x.path.startsWith(`${PLAYERS}/`) && x.status !== 'D').map((x) => x.path.slice(PLAYERS.length + 1));
+    for (const f of players) { if (!/^[^/]+\.json$/.test(f)) throw new Error(`${PLAYERS} is only for test players, one .json file each. Remove ${f}.`); openPlayer(dir, f.slice(0, -5)); }
+    if (players.length) checks.push(`${players.length} test player${players.length === 1 ? '' : 's'} to try it as: ${players.map((f) => f.slice(0, -5)).join(', ')}`);
     if (files.some((x) => /\.(luau?|json)$/i.test(x.path)) && this.d.rojo) { await this.buildPlace(dir, join(this.d.cfg.dataDir, 'builds', `check-${taskId}.rbxl`)); checks.push('The project builds into a Roblox place file'); }
     if (last?.status === 'pending') db.update('reviews', last.id, { status: 'replaced' });
     db.run('INSERT INTO reviews(task_id, version, sha, base, summary, how_to_check, checks, method, created) VALUES(?,?,?,?,?,?,?,?,?)', taskId, version, sha, t.base, summary, howToCheck, JSON.stringify(checks), method, Date.now());
@@ -800,13 +813,20 @@ export class Engine extends EventEmitter {
     try { return await this.buildLit(game.path, join(this.d.cfg.dataDir, 'builds', `${basename(game.path)}.rbxl`)); } catch (e: any) { throw this.stillOpen(e); }
   }
   private stillOpen(e: any) { return e instanceof UserError ? e : new UserError(/being used|denied|os error (5|32)|EBUSY|EPERM/i.test(e.message) ? 'That place is still open in Studio. Close it there first.' : e.message); }
+  /** The saves the owner can try a version with. fresh: made or changed by this work. */
+  async testPlayers(reviewId: number): Promise<{ name: string; about: string; fresh: boolean }[]> {
+    const r = this.review(reviewId), dir = this.dir(r.task_id), names = playerNames(dir); if (!names.length) return [];
+    const mine = new Set((await g.changes(this.game(this.task(r.task_id).game_id).path, r.base, r.sha)).map((f) => f.path));
+    return names.flatMap((name) => { try { return [{ name, about: openPlayer(dir, name).about, fresh: mine.has(`${PLAYERS}/${name}.json`) }]; } catch { return []; } }).sort((a, b) => Number(b.fresh) - Number(a.fresh));
+  }
   /** One version to try in Studio, with test data where the game uses datastores. A game whose map is not in its files is tried in a copy of the place saved next to them, which `script` turns into this version. */
-  async tryVersion(reviewId: number): Promise<{ path: string; script?: string; saves: boolean; map: 'files' | 'copy' | 'none'; saved?: number; file: string }> {
+  async tryVersion(reviewId: number, player?: string): Promise<{ path: string; script?: string; saves: boolean; map: 'files' | 'copy' | 'none'; saved?: number; file: string }> {
     if (!this.d.rojo) throw new UserError('Rojo is not installed, so a place file cannot be built');
-    const { t, r, game } = this.reviewable(reviewId), out = join(this.d.cfg.dataDir, 'builds', `${basename(game.path)}-task${t.id}-v${r.version}`), own = join(game.path, `${basename(game.path)}.rbxl`), map = !game.imported ? 'files' : existsSync(own) ? 'copy' : 'none', { tests } = this.d;
+    const { t, r, game } = this.reviewable(reviewId), out = join(this.d.cfg.dataDir, 'builds', `${basename(game.path)}-task${t.id}-v${r.version}`), own = join(game.path, `${basename(game.path)}.rbxl`), map = !game.imported ? 'files' : existsSync(own) ? 'copy' : 'none', { tests } = this.d, slot = slotOf(game.id, player ? 'player' : undefined);
     try {
       for (const f of ['.rbxl', '.rbxlx']) if (existsSync(`${out}${f}.lock`)) throw new UserError('That version is still open in Studio. Close it there first.');
-      await this.buildLit(this.dir(t.id), `${out}.rbxlx`, game.path); const raw = readFileSync(`${out}.rbxlx`, 'utf8'), { xml, found } = tests ? withTestSaves(raw, { url: tests.url, key: tests.saves.key(game.id) }) : { xml: raw, found: false };
+      if (player && tests) tests.saves.start(slot, openPlayer(this.dir(t.id), player));
+      await this.buildLit(this.dir(t.id), `${out}.rbxlx`, game.path); const raw = readFileSync(`${out}.rbxlx`, 'utf8'), { xml, found } = tests ? withTestSaves(raw, { url: tests.url, key: tests.saves.key(slot) }) : { xml: raw, found: false };
       if (map !== 'copy') { if (found) writeFileSync(`${out}.rbxlx`, xml); return { path: `${out}.rbxlx`, saves: found, map, file: own }; }
       await this.buildLit(game.path, `${out}-before.rbxlx`); const before = readPlace(readFileSync(`${out}-before.rbxlx`, 'utf8')).items; for (const f of [`${out}-before.rbxlx`, `${out}.rbxlx`]) rmSync(f, { force: true });
       copyFileSync(own, `${out}.rbxl`); writeFileSync(`${out}.luau`, placeScript(`${t.title}, version ${r.version}`, readPlace(xml).items, before, found));

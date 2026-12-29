@@ -193,11 +193,11 @@ const routes: [string, RegExp, Handler][] = [
       opening.set(id, Date.now()); await openOnline(there).catch((e) => { opening.delete(id); throw new UserError(e.message); }); return { online: true };
     }
     if (b.reviewId !== undefined) {
-      const v = await engine.tryVersion(Number(b.reviewId)); if (v.script) await openPrepared(v.path, v.script).catch((e) => { throw new UserError(e.message); }); else execFile('explorer.exe', [v.path]);
+      const v = await engine.tryVersion(Number(b.reviewId), typeof b.player === 'string' && b.player ? b.player : undefined); if (v.script) await openPrepared(v.path, v.script).catch((e) => { throw new UserError(e.message); }); else execFile('explorer.exe', [v.path]);
       return { saves: v.saves, map: v.map, saved: v.saved, file: v.file };
     }
     const p = studioSync.installed() ? await studioSync.place(engine.game(id)).catch((e) => { throw new UserError(e.message); }) : await engine.testPlace(id); execFile('explorer.exe', [p]); return { path: p }; }],
-  ['POST', /^\/api\/games\/(\d+)\/test-data\/clear$/, async (q, _r, id) => { await body(q); engine.game(id); studioSync.tests.saves.clear(id); return {}; }],
+  ['POST', /^\/api\/games\/(\d+)\/test-data\/clear$/, async (q, _r, id) => { await body(q); engine.game(id); studioSync.tests.saves.clear(String(id)); return {}; }],
   ['GET', /^\/api\/tasks\/(\d+)\/undo$/, (_q, _r, id) => engine.undoInfo(id)],
   ['POST', /^\/api\/tasks\/(\d+)\/(undo|put-back)$/, async (q, _r, id, url) => { const b = await body(q); return engine.undo(id, url.pathname.endsWith('put-back'), String(b.note ?? '').slice(0, 2000)); }],
   ['POST', /^\/api\/questions\/(\d+)\/close$/, async (q, _r, id) => { await body(q); engine.dismiss(id); return {}; }],
@@ -207,6 +207,7 @@ const routes: [string, RegExp, Handler][] = [
   ['POST', /^\/api\/tasks\/(\d+)\/stop$/, async (q, _r, id) => { await body(q); engine.stop(id); return {}; }],
   ['POST', /^\/api\/tasks\/(\d+)\/resume$/, async (q, _r, id) => { await body(q); engine.resume(id); return {}; }],
   ['GET', /^\/api\/reviews\/(\d+)\/files$/, (_q, _r, id) => engine.reviewFiles(id)],
+  ['GET', /^\/api\/reviews\/(\d+)\/test-players$/, (_q, _r, id) => engine.testPlayers(id)],
   ['GET', /^\/api\/reviews\/(\d+)\/world$/, (_q, _r, id) => engine.reviewWorld(id)],
   ['GET', /^\/api\/reviews\/(\d+)\/blob$/, (_q, res, id, url) => {
     const path = url.searchParams.get('path') ?? '', type = TYPES[extname(path).toLowerCase()];

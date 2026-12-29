@@ -118,4 +118,4 @@ const openWith = (args: string[], instead = '') => new Promise<void>((ok, no) =>
   const folder = studioFolder(); if (!folder) return no(new Error(`Roblox Studio was not found on this PC. ${instead}`.trim()));
   const s = spawn(join(folder, 'RobloxStudioBeta.exe'), args, { detached: true, stdio: 'ignore', env: cleanEnv() as NodeJS.ProcessEnv }); s.once('error', () => no(new Error('Studio could not be started'))); s.once('spawn', () => { s.unref(); ok(); });
 });
-export const deskFile = (dataDir: string, task: number) => join(dataDir, 'builds', `agent-test-${task}-${Math.random().toString(36).slice(2, 8)}.rbxl`);
+export const deskFile = (dataDir: string, task: number) => join(dataDir, 'builds', `agent-test-${task}-${Math.random().toString(36).slice(2, 8)}.rbxlx`);
