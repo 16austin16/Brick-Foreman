@@ -30,11 +30,16 @@ export function gameModels(game: string): GameModel[] {
 /** Goes into the game in parts, so it cannot stand in the world as one model. */
 export const inParts = (m: GameModel) => { try { return goesTo(m.path) !== null; } catch { return true; } };
 
-/** Models an imported game had already. Its place has them too, wherever its own code looks for them, so Studio is not asked to add them. Worked out once: later changes make a model new. */
-export function modelsBefore(db: Db, game: { id: number; path: string }): Set<string> {
-  const row = db.get<{ imported: string | null }>('SELECT imported FROM games WHERE id=?', game.id), i = row?.imported ? JSON.parse(row.imported) as { at: number; models?: string[] } : null; if (!i) return new Set();
-  if (!i.models) { i.models = gameModels(game.path).filter((m) => statSync(m.path).mtimeMs < i.at).map((m) => m.key); db.update('games', game.id, { imported: JSON.stringify(i) }); }
-  return new Set(i.models);
+/** Models an imported game had already. Its place has them too, wherever its own code looks for them, so Studio is not asked to add them. Worked out once. By what is in them, and by name: one whose file changed later is still known as a model the game has. */
+export function modelsBefore(db: Db, game: { id: number; path: string }): { keys: Set<string>; names: Set<string> } {
+  const row = db.get<{ imported: string | null }>('SELECT imported FROM games WHERE id=?', game.id), i = row?.imported ? JSON.parse(row.imported) as { at: number; backup?: string; models?: string[]; names?: string[] } : null; if (!i) return { keys: new Set(), names: new Set() };
+  if (!i.models || !i.names) {
+    const now = gameModels(game.path); i.models ??= now.filter((m) => statSync(m.path).mtimeMs < i.at).map((m) => m.key);
+    // Imported before names were written down: the list of its backup has them, also of files that changed since.
+    let saved: string[] = []; try { saved = Object.keys(JSON.parse(readFileSync(`${i.backup}.json`, 'utf8')).sha256).filter((f) => /^Assets\/Models\/.*\.glb$/i.test(f)).map((f) => basename(f).replace(/\.glb$/i, '')); } catch { /* no backup any more */ }
+    i.names = [...new Set([...saved, ...now.filter((m) => i.models!.includes(m.key)).map((m) => m.name)])]; db.update('games', game.id, { imported: JSON.stringify(i) });
+  }
+  return { keys: new Set(i.models), names: new Set(i.names) };
 }
 
 export function openModels(root: string) {

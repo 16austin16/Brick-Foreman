@@ -19,7 +19,7 @@ import { withAnimations } from './animation.ts';
 
 export const STUDIO_PORT = 4879;
 const FILE = 'BrickForeman.lua', OLD_FILE = 'RobloxGameMaker.lua'; // the app's name until 28 December 2026
-interface Version { rev: string; /** What changed scripts were before, see earlier(). */ before: string[]; items: Item[]; skipped: string[]; models: { name: string; key: string; path: string; /** It was in the game before it was imported. */ old?: boolean; /** It goes in as parts: where each one goes. */ to?: string[][] }[]; /** Left out when the file cannot be read: then nothing is moved. */ placed?: Placement[]; maps: MapChange[]; problems: string[] }
+interface Version { rev: string; /** What changed scripts were before, see earlier(). */ before: string[]; items: Item[]; skipped: string[]; models: { name: string; key: string; path: string; /** It was in the game before it was imported. */ old?: boolean; /** So was it, but its file changed since. */ changed?: boolean; /** It goes in as parts: where each one goes. */ to?: string[][] }[]; /** Left out when the file cannot be read: then nothing is moved. */ placed?: Placement[]; maps: MapChange[]; problems: string[] }
 interface Seen { at: number; edited: string[]; models: number; /** Which ones; an older plugin only says how many. */ waiting: string[]; /** Approved map changes that are not in the place yet. */ maps: string[]; note: string }
 export interface StudioState { /** Games that saved something while a version was tried. */ testData: number[]; installed: boolean; problem: string; connected: { game: number; edited: string[]; models: number; waiting: string[]; maps: string[]; /** The owner said the game does not need these. */ unneeded: string[]; note: string }[] }
 
@@ -142,7 +142,7 @@ export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; p
         let placed: Placement[] | undefined; try { placed = placementsIn(x.path); } catch (e: any) { m.problems.push(e.message); }
         let maps: MapChange[] = []; try { maps = await mapChanges(x.path); } catch (e: any) { m.problems.push(e.message); }
         const own = modelsBefore(db, x);
-        const v = { rev: before, before: await earlier(x), ...read, models: m.found.map((y) => ({ ...y, old: own.has(y.key) })), placed, maps, problems: m.problems }; versions.set(x.id, v); return v;
+        const v = { rev: before, before: await earlier(x), ...read, models: m.found.map((y) => ({ ...y, old: own.keys.has(y.key), changed: !own.keys.has(y.key) && own.names.has(y.name) })), placed, maps, problems: m.problems }; versions.set(x.id, v); return v;
       }
     })().finally(() => making.delete(x.id)));
     return making.get(x.id)!;
@@ -177,7 +177,7 @@ export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; p
         const v = await version(x), old = seen.get(x.id), give = offered(x.id, v);
         const now: Seen = { at: Date.now(), edited: (q.get('edited') ?? '').split('\n').filter(Boolean).slice(0, 50), models: Math.max(0, Number(q.get('models')) || 0), waiting: (q.get('waiting') ?? '').split('\n').filter((n) => give.models.some((m) => m.name === n)), maps: (q.get('maps') ?? '').split('\n').filter((n) => v.maps.some((m) => m.name === n)), note: (q.get('note') ?? '').slice(0, 300) };
         seen.set(x.id, now); if (!old || JSON.stringify({ ...old, at: 0 }) !== JSON.stringify({ ...now, at: 0 })) d.onChange();
-        return json(res, 200, q.get('rev') === give.rev ? { rev: give.rev } : { rev: give.rev, name: x.name, before: v.before, items: v.items, skipped: v.skipped, problems: v.problems, models: give.models.map(({ name, key, old, to }) => ({ name, key, ...(old ? { old } : {}), ...(to ? { to } : {}) })), placed: v.placed, maps: v.maps.map(({ name, key, about, says }) => ({ name, key, about, says })) });
+        return json(res, 200, q.get('rev') === give.rev ? { rev: give.rev } : { rev: give.rev, name: x.name, before: v.before, items: v.items, skipped: v.skipped, problems: v.problems, models: give.models.map(({ name, key, old, changed, to }) => ({ name, key, ...(old ? { old } : {}), ...(changed ? { changed } : {}), ...(to ? { to } : {}) })), placed: v.placed, maps: v.maps.map(({ name, key, about, says }) => ({ name, key, about, says })) });
       }
       const key = q.get('key') ?? '', part = q.get('part') ?? '';
       if (url.pathname === '/map') { const m = (await version(x)).maps.find((y) => y.name === q.get('name') && y.key === key); return m ? json(res, 200, { name: m.name, key: m.key, changes: m.changes }) : json(res, 404, { error: 'That map change is no longer the same. Try again.' }); }

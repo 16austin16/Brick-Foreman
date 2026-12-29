@@ -36,6 +36,8 @@ local rev = ""
 local latest: any = nil -- the newest version of the game the app sent
 local edited: { string } = {} -- scripts changed here, not overwritten
 local waiting: { any } = {} -- models that are not in the place yet
+local changed: { any } = {} -- models from before the import whose file changed since; what the place has stays until the owner says otherwise
+local KEPT = "GameMakerModelsKept" -- on ServerStorage: changed ones the owner left as they are here, with what was in the file then
 local assumed = 0 -- models from before the import, taken as already in this place
 local maps: { any } = {} -- approved changes to the map that are not in this place yet
 local sureMap = "" -- the one the owner clicked once
@@ -382,8 +384,13 @@ local function shelf(): Instance
 	end
 	return f :: Instance
 end
+local function keptModels(): any
+	local ok, kept = pcall(function() return HttpService:JSONDecode(ServerStorage:GetAttribute(KEPT) or "{}") end)
+	return if ok and type(kept) == "table" then kept else {}
+end
 local function findModels()
-	waiting, assumed = {}, 0
+	waiting, changed, assumed = {}, {}, 0
+	local kept = keptModels()
 	local f = ReplicatedStorage:FindFirstChild("Models")
 	local stands = {} -- put in the world by the app, which needs the model on the shelf
 	for _, p in if latest and latest.placed then latest.placed else {} do stands[p.model] = true end
@@ -397,6 +404,8 @@ local function findModels()
 		local have = f and f:FindFirstChild(m.name)
 		if m.old and (have or not stands[m.name]) and not (have and have:GetAttribute(MODEL)) and not ServerStorage:GetAttribute(NOT_HERE) then
 			assumed += 1
+		elseif m.changed and not stands[m.name] and not (have and have:GetAttribute(MODEL)) and not ServerStorage:GetAttribute(NOT_HERE) then
+			if kept[m.name] == m.key then assumed += 1 else table.insert(changed, m) end
 		elseif not have or have:GetAttribute(MODEL) ~= m.key then
 			table.insert(waiting, m)
 		end
@@ -537,10 +546,10 @@ local function buildModel(m: any): any
 	model:SetAttribute(MODEL, m.key)
 	return model
 end
-local function addModels()
+local function addModels(list: { any })
 	if busy then return end
 	busy = true
-	local todo, failed = table.clone(waiting), nil
+	local todo, failed = table.clone(list), nil
 	for _, m in todo do
 		local ok, made = pcall(buildModel, m)
 		if ok then
@@ -664,7 +673,26 @@ render = function()
 		end
 		row("TextLabel", "New models: " .. table.concat(names, ", "), true)
 		row("TextLabel", (if whole == #waiting then "They go into ReplicatedStorage, Models." elseif whole == 0 then "Their parts go where your game's code looks for them." else "They go into ReplicatedStorage, Models, and the ones with parts go where your game's code looks for them.") .. (if others > 0 then " " .. others .. (if others == 1 then " model that is there already is" else " models that are there already are") .. " replaced. It is one step in Undo until you close Studio." else "") .. " Their meshes and pictures are uploaded to your Roblox account. If the game does not need some of them, say so in Brick Foreman, under Open game in Studio.")
-		if not busy then row("TextButton", if #waiting == 1 then "Add 1 model" else "Add " .. #waiting .. " models").Activated:Connect(addModels) end
+		if not busy then row("TextButton", if #waiting == 1 then "Add 1 model" else "Add " .. #waiting .. " models").Activated:Connect(function() addModels(waiting) end) end
+	end
+	if #changed > 0 then
+		local names = {}
+		for _, m in changed do table.insert(names, m.name) end
+		row("TextLabel", "Changed files: " .. table.concat(names, ", "), true)
+		row("TextLabel", "Your game had " .. (if #changed == 1 then "this model when you imported it, and its file" else "these models when you imported it, and their files") .. " changed since. What is in this place stays as it is. Adding puts the changed version into ReplicatedStorage, Models, as an extra copy, and uploads its meshes and pictures to your Roblox account.")
+		if not busy then
+			row("TextButton", "Keep what is here").Activated:Connect(function()
+				record("Keep models", function()
+					local kept = keptModels()
+					for _, m in changed do kept[m.name] = m.key end
+					ServerStorage:SetAttribute(KEPT, HttpService:JSONEncode(kept))
+					return true
+				end)
+				findModels()
+				render()
+			end)
+			row("TextButton", if #changed == 1 then "Add the changed model" else "Add " .. #changed .. " changed models").Activated:Connect(function() addModels(changed) end)
+		end
 	end
 	for _, m in maps do
 		row("TextLabel", "Map change: " .. m.about, true)
@@ -717,7 +745,7 @@ render = function()
 	end
 	row("TextButton", "Disconnect this place").Activated:Connect(function()
 		ServerStorage:SetAttribute(MARK, nil)
-		rev, latest, edited, waiting, maps, missing, due, note = "", nil, {}, {}, {}, {}, false, ""
+		rev, latest, edited, waiting, changed, maps, missing, due, note = "", nil, {}, {}, {}, {}, {}, false, ""
 		render()
 	end)
 end
@@ -733,7 +761,7 @@ tick = function()
 	local mark = ServerStorage:GetAttribute(MARK)
 	if type(mark) ~= "string" or busy or asking then return end
 	asking = true
-	local before = rev .. note .. assumed .. "/" .. #waiting .. #edited .. "/" .. #missing .. "/" .. #maps
+	local before = rev .. note .. assumed .. "/" .. #changed .. "/" .. #waiting .. #edited .. "/" .. #missing .. "/" .. #maps
 	local mapNames = {}
 	for _, m in maps do table.insert(mapNames, m.name) end
 	local names = {}
@@ -766,7 +794,7 @@ tick = function()
 	end
 	findModels()
 	findMaps()
-	if before ~= rev .. note .. assumed .. "/" .. #waiting .. #edited .. "/" .. #missing .. "/" .. #maps then render() end
+	if before ~= rev .. note .. assumed .. "/" .. #changed .. "/" .. #waiting .. #edited .. "/" .. #missing .. "/" .. #maps then render() end
 end
 
 local alive = true

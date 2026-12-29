@@ -9,6 +9,7 @@ import { openDb, type Game } from '../server/db.ts';
 import { git, gitAddAll } from '../server/git.ts';
 import { importing, keepUp } from '../server/importing.ts';
 import { bigFiles, leftOut, lostWork } from '../server/leftout.ts';
+import { modelsBefore } from '../server/models.ts';
 import { findRojo } from '../server/rojo.ts';
 import { studio } from '../server/studio.ts';
 import { lastSaid } from '../server/sessions.ts';
@@ -43,6 +44,9 @@ test('a folder of Studio scripts and a session: backed up first, nothing in it c
   assert.match(await (list.run as any)({ find: 'car.GLB' }), /Car\.glb \(21\.0 MB\)$/); assert.match(await use(['.env', '../cars/CLAUDE.md', 'Place1.rbxl', '']), /^Not among/); assert.ok(!existsSync(join(copy, '.env')));
   assert.match(await use(['Assets\\Models\\Car']), /In your folder now:\nAssets\/Models\/Car\/Car\.glb/); assert.ok(readFileSync(join(copy, car)).equals(readFileSync(join(at, car)))); assert.equal((await git(copy, 'status', '--porcelain')).trim(), ''); assert.deepEqual(await lostWork(game, copy), []);
   writeFileSync(join(copy, car), 'changed'); assert.deepEqual(await lostWork(game, copy), [car]); assert.equal(readFileSync(join(at, car)).length, 21 * 1024 * 1024); await git(at, 'worktree', 'remove', '--force', copy);
+  // Models are known by name too, also in games imported before names were written down: then the backup's list has them.
+  const first = modelsBefore(db, game), row = () => JSON.parse(db.get<Game>('SELECT * FROM games WHERE id=?', game.id)!.imported!), had = readFileSync(join(at, car)); assert.ok(first.names.has('Car') && first.names.has('Odd'));
+  writeFileSync(join(at, car), 'another'); const { names: _n, ...older } = row(); db.update('games', game.id, { imported: JSON.stringify(older) }); const again = modelsBefore(db, game); assert.deepEqual([...again.names].sort(), [...first.names].sort()); assert.deepEqual(again.keys, first.keys); assert.ok(row().names.includes('Car')); writeFileSync(join(at, car), had);
   const st = studio({ cfg: { dataDir } as any, db, rojo, pluginsDir: join(root, 'plugins'), onChange: () => {} }), own = join(at, 'cars.rbxl'); await assert.rejects(st.place(game), /map of this game is not in its files/); assert.ok(!existsSync(own));
   writeFileSync(own, 'the real place'); assert.equal(await st.place(game), own); assert.equal(readFileSync(own, 'utf8'), 'the real place', 'a place the owner saved is opened as it is'); rmSync(own);
   await assert.rejects(imp.look(at), /already the game/); await assert.rejects(imp.look(root), /own folder|inside each other/);
