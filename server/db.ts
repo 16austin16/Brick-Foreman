@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 
 export type Role = 'scripter' | 'modeler';
-export type TaskStatus = 'queued' | 'running' | 'checking' | 'waiting' | 'review' | 'approved' | 'undone' | 'denied' | 'stopped' | 'failed';
+export type TaskStatus = 'queued' | 'running' | 'checking' | 'waiting' | 'review' | 'approved' | 'undone' | 'denied' | /** The game already did what was asked. */ 'unneeded' | 'stopped' | 'failed';
 export interface Game { id: number; name: string; path: string; session_id: string | null; provider: string | null; created: number; /** Its page on Roblox, as JSON (server/roblox.ts). */ roblox: string | null; /** Where it came from and its backup, as JSON (server/importing.ts), when it existed before. */ imported?: string | null }
 export interface Task {
   id: number; game_id: number; title: string; role: Role; brief: string; depends_on: string; status: TaskStatus;

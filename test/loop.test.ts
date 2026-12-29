@@ -171,6 +171,17 @@ test('stop, resume, the agent limit, and problems that are reported instead of h
   const m = x.add(game.id, 'Model', [], 'modeler'); await x.until(m, 'failed'); assert.match(x.engine.task(m).error!, /Vertex Forge/);
 });
 
+test('a task whose work is already in the game ends as done, and what needed it can start', async () => {
+  let first = true;
+  const x = setup(async (o, use) => {
+    if (!first) { write(o, 'b.txt', 'x'); await use('submit_for_review', SUB); return; } first = false;
+    await assert.rejects(use('submit_for_review', SUB), /call nothing_to_change/); write(o, 'a.txt', 'x'); await assert.rejects(use('nothing_to_change', { why: 'It is there' }), /Your copy has changes: a\.txt/);
+    rmSync(join(o.cwd, 'a.txt')); await use('nothing_to_change', { why: 'The ID is already in the event.' });
+  });
+  const game = await x.engine.createGame('Already'), a = x.add(game.id, 'A'), b = x.add(game.id, 'B', [a]); await x.until(a, 'unneeded'); assert.equal(x.engine.task(a).line, 'The ID is already in the event.'); assert.equal(x.engine.task(a).error, null);
+  await x.until(b, 'review'); assert.equal(x.pending(a), undefined); assert.throws(() => x.engine.message(a, 'More'), /finished/);
+});
+
 test('work that was handed in just as its agent was stopped still reaches the review', async () => {
   const x = setup(async (o, use, stopped) => { write(o, 'src/shared/A.luau', 'return 1\n'); await use('submit_for_review', SUB); if (x.runs.length === 1) await stopped; });
   const game = await x.engine.createGame('Late'), a = x.add(game.id, 'A'); for (let i = 0; i < 300 && !x.pending(a); i++) await new Promise((r) => setTimeout(r, 20));

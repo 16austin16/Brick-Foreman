@@ -441,7 +441,7 @@ export class Engine extends EventEmitter {
     const left = new Map(this.settings.get().crew.map((k) => [k.id, k.count]));
     const take = (t: Task) => { const n = t.kind ? left.get(t.kind) : undefined; if (n === undefined) return true; left.set(t.kind!, n - 1); return n > 0; };
     for (const id of new Set([...this.live.keys(), ...this.starting])) { const t = this.task(id); if (t.status !== 'checking') take(t); }
-    return this.d.db.all<Task>(`SELECT * FROM tasks WHERE status='queued' ORDER BY id`).filter((t) => !this.starting.has(t.id) && !this.live.has(t.id) && (JSON.parse(t.depends_on) as number[]).every((x) => this.task(x).status === 'approved') && take(t));
+    return this.d.db.all<Task>(`SELECT * FROM tasks WHERE status='queued' ORDER BY id`).filter((t) => !this.starting.has(t.id) && !this.live.has(t.id) && (JSON.parse(t.depends_on) as number[]).every((x) => ['approved', 'unneeded'].includes(this.task(x).status)) && take(t));
   }
   tick() {
     if (this.ticking) return; this.ticking = true;
@@ -495,7 +495,7 @@ export class Engine extends EventEmitter {
     this.setTask(t.id, { status: 'running', inbox: '[]', error: null, line: 'Reading the brief' });
     this.event(t, 'start', `${t.session_id ? 'Picked the work up again' : 'Started'} on ${this.runsOn(who.ai)}`);
 
-    const run = { submitted: false, didAnything: false, startedAt: Date.now() }, brief = t.role === 'scripter' && this.settings.get().brief, studio = t.role === 'scripter' ? this.studioTools(t, who.name) : []; let tooLong = 0;
+    const run = { submitted: false, already: '', didAnything: false, startedAt: Date.now() }, brief = t.role === 'scripter' && this.settings.get().brief, studio = t.role === 'scripter' ? this.studioTools(t, who.name) : []; let tooLong = 0;
     const handle = this.run(provider, {
       cwd: dir, prompt: prompt + moved, resume: resume ?? undefined, system: `${WORKER[t.role]}${t.role === 'modeler' ? MODELING[inBlender ? 'blender' : 'vertex-forge'] : ''}${who.kind ? `\n\nIn this studio you are the ${who.name}.${who.about ? ` What you are for:\n${who.about}` : ''}` : ''}${t.role === 'scripter' ? `${studio.length ? WITH_STUDIO : NO_STUDIO}${brief ? BRIEFLY : ''}` : ''}${this.d.draw ? IMAGE_MAKER(t.role, inBlender) : ''}`, model, maxTurns: cfg.maxTurns, effort,
       files: ['Read', 'Write', 'Edit', 'Glob', 'Grep'], gate: makeGate(dir, { write: true, vfTab: tab, read: this.lookable(t) }), hidden: tab ? hiddenVfTools(this.vfPath()) : undefined,
@@ -517,7 +517,11 @@ export class Engine extends EventEmitter {
         run: async ({ summary, details, how_to_check, method, no_pictures }) => {
           // Sent back twice at most, so an agent that cannot do it does not get stuck.
           if (brief && (summary.trim().length > SHORT || how_to_check.trim().length > SHORT) && tooLong++ < 2) throw new Error(`The owner wants it brief: the summary has ${summary.trim().length} letters and how_to_check ${how_to_check.trim().length}, each may have ${SHORT}. Keep what they get and what they must do or know, move the rest to details, and submit again.`);
-          if (studio.length) await this.pictured(t.id, no_pictures); await this.d.desk?.leave(t.id); const v = await this.submit(t.id, summary, how_to_check, method, studio.length ? no_pictures : '', details); run.submitted = true; return `Submitted as version ${v}. End your turn now with one short sentence.`; },
+          if (studio.length) await this.pictured(t.id, no_pictures); await this.d.desk?.leave(t.id); const v = await this.submit(t.id, summary, how_to_check, method, studio.length ? no_pictures : '', details); run.submitted = true; run.already = ''; return `Submitted as version ${v}. End your turn now with one short sentence.`; },
+      }, {
+        name: 'nothing_to_change', description: 'Ends this task without a version to review, because the game already does everything the brief asks. Only after you checked that in the files, and never because the task is too hard or unclear.',
+        schema: { why: z.string().min(1).max(600).describe('One to three short plain sentences for the owner: what is already there, and anything they still must do or know') },
+        run: async ({ why }) => { await this.unchanged(t.id); run.already = why.trim(); return 'Noted. End your turn now with one short sentence.'; },
       }],
       onEvent: (e) => { if (e.kind === 'text' || e.kind === 'tool') run.didAnything = true; this.onAgentEvent(t, e, dir, provider); },
     });
@@ -536,12 +540,14 @@ export class Engine extends EventEmitter {
         else if (r.error) { Object.assign(f, { status: 'failed', error: r.error, line: r.error.slice(0, 200) }); this.event(t, 'problem', r.error); }
         else if (waiting) Object.assign(f, { status: 'waiting', line: 'Waiting for your answer' });
         else if (box.length) Object.assign(f, { status: 'queued' });
+        else if (run.already) { Object.assign(f, { status: 'unneeded', line: run.already, error: null }); this.event(t, 'submit', 'Nothing had to change'); await this.locked(game.id, () => g.dropWorktree(game.path, dir, t.id)).catch((e) => this.event(t, 'problem', `Its working copy could not be removed: ${e.message}`)); }
         else if (run.submitted) Object.assign(f, this.settings.get().review ? { status: 'checking', line: 'The Reviewer is about to look at it' } : { status: 'review', line: 'Ready for your review' });
         else Object.assign(f, { status: 'failed', error: 'The agent ended without handing anything in. Resume it or send it a message.', line: 'Ended without handing anything in' });
       }
       if (f.status === 'checking') { this.starting.add(t.id); this.check(t.id).catch((e) => this.toOwner(t.id, `The Reviewer could not check this version: ${e.message}`)).finally(() => { this.starting.delete(t.id); this.tick(); }); }
       this.setTask(t.id, f);
       if (signedOutOf(r.error)) this.emit('signed-out', signedOutOf(r.error));
+      else if (f.status === 'unneeded') this.notifyLead(game.id, `[App] Task ${t.id} (${t.title}) ended without a change, because the game already does it: ${run.already} Nothing waits for review, and tasks that needed it can start.`);
       else if (f.status === 'failed') this.notifyLead(game.id, `[App] Task ${t.id} (${t.title}) failed: ${f.error}. The owner can see this and resume it.`);
     }).catch((e) => { this.live.delete(t.id); this.setTask(t.id, { status: 'failed', error: e.message, line: e.message }); }).finally(() => this.tick());
   }
@@ -707,6 +713,12 @@ export class Engine extends EventEmitter {
     if (moved.length && !this.d.desk?.barred(taskId) && !this.blind.has(taskId)) throw new Error(`This changes what stands in the world, so the owner needs a before and an after picture of it. ${how}`);
     if (!why?.trim()) throw new Error(`There is no before and after picture. If the owner can see a difference, ${how[0].toLowerCase()}${how.slice(1)} If not, or Studio does not work, say why in no_pictures.`);
   }
+  /** Stops an agent from ending a task as already done while it holds work that nobody would see. */
+  private async unchanged(taskId: number) {
+    const t = this.task(taskId), dir = this.dir(taskId), lost = await lostWork(this.game(t.game_id), dir);
+    if (this.d.db.get(`SELECT id FROM reviews WHERE task_id=? AND status='pending'`, taskId)) throw new Error('A version of this task is already handed in, so it cannot end this way.');
+    const files = [...(await g.changes(dir, t.base!, await g.commitAll(dir, t.title))).map((f) => f.path), ...lost]; if (files.length) throw new Error(`Your copy has changes: ${files.slice(0, 10).join(', ')}. Hand them in with submit_for_review, or undo them first.`);
+  }
   private async submit(taskId: number, summary: string, howToCheck: string, method = '', noPictures = '', details = '') {
     const t = this.task(taskId), dir = this.dir(taskId), { db } = this.d;
     for (const f of (await g.git(dir, 'diff', '--name-only', '--diff-filter=U')).trim().split('\n').filter(Boolean))
@@ -716,7 +728,7 @@ export class Engine extends EventEmitter {
     const version = (last?.version ?? 0) + 1;
     const sha = await g.commitAll(dir, `${t.title} (version ${version})`);
     const files = await g.changes(dir, t.base!, sha);
-    if (!files.length) throw new Error('Nothing in the project folder changed, so there is nothing to review.');
+    if (!files.length) throw new Error('Nothing in the project folder changed, so there is nothing to review. If the game already does everything the brief asks, call nothing_to_change instead.');
     if (last?.sha === sha && last.status === 'pending') { // handed in just as the agent was stopped, so it never got to the owner
       db.update('reviews', last.id, { summary, details, how_to_check: howToCheck, method, pictures: JSON.stringify(complete(pairs(t))) }); return last.version;
     }
@@ -765,7 +777,7 @@ export class Engine extends EventEmitter {
   }
   message(taskId: number, text: string, from: 'owner' | 'orchestrator' = 'owner') {
     const t = this.task(taskId);
-    if (['approved', 'undone', 'denied'].includes(t.status)) throw new UserError('This task is finished. Ask the orchestrator for a new one.');
+    if (['approved', 'undone', 'denied', 'unneeded'].includes(t.status)) throw new UserError('This task is finished. Ask the orchestrator for a new one.');
     if (t.status === 'review' && !this.live.has(taskId)) throw new UserError('This is waiting for your review. Use "Request change" there.');
     // Writing to an agent that is waiting on a question counts as the answer.
     this.d.db.run(`UPDATE questions SET answer='(answered in a message)' WHERE task_id=? AND answer IS NULL`, taskId);
@@ -821,7 +833,7 @@ export class Engine extends EventEmitter {
       db.update('reviews', reviewId, { status: 'approved', note: note || null });
       this.setTask(t.id, { status: 'approved', line: 'In the game' }); this.event(t, 'owner', `Approved version ${r.version}`);
       await g.dropWorktree(game.path, this.dir(t.id), t.id).catch((e) => this.event(t, 'problem', `Its working copy could not be removed: ${e.message}`));
-      const left = db.all<Task>(`SELECT * FROM tasks WHERE game_id=? AND status NOT IN ('approved','undone','denied')`, game.id).length;
+      const left = db.all<Task>(`SELECT * FROM tasks WHERE game_id=? AND status NOT IN ('approved','undone','denied','unneeded')`, game.id).length;
       this.notifyLead(game.id, `[App] The owner approved task ${t.id} (${t.title}).${note ? ` Note: ${note}` : ''}${left ? '' : ' Nothing else is in progress: suggest the next step to the owner in a sentence or two, and do not create tasks until they agree.'}`, !left || !!note);
       this.tick();
       return { outcome: 'approved' };
@@ -1061,6 +1073,7 @@ export function describe(tool: string, i: any, dir: string): string {
     case 'delete_file': return `Deleting ${file(i.path)}`;
     case 'ask_owner': return `Asking you: ${i.question}`;
     case 'submit_for_review': return 'Handing the work in';
+    case 'nothing_to_change': return 'Reporting that nothing has to change';
     case 'finish_check': return 'Giving its verdict';
     case 'save_style': return `Saving the style ${i.name}`;
     case 'blender_run': return 'Building the model in Blender';

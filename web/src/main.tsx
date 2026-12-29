@@ -754,7 +754,7 @@ function Chat({ s, stream, asks, draft, setDraft, pics, setPics }: { pics: strin
   useEffect(() => { input.current?.focus(); }, []);
   const send = () => { if ((draft.trim() || pics.length) && !a.busy) { stick.current = true; a.act(async () => { await api(`/games/${s.game.id}/chat`, { text: draft, pictures: pics }); setDraft(''); setPics(() => []); }); } };
   const paste = pasting(s.game.id, a, pics, setPics, input);
-  const active = s.tasks.filter((t) => !['approved', 'undone', 'denied'].includes(t.status));
+  const active = s.tasks.filter((t) => !['approved', 'undone', 'denied', 'unneeded'].includes(t.status));
   return <div className="chat-page">
     <section className="chat" aria-label="Chat with the orchestrator">
       <div className="log" ref={log} onScroll={(e) => { const x = e.currentTarget; stick.current = x.scrollHeight - x.scrollTop - x.clientHeight < 60; }}>
@@ -791,7 +791,7 @@ function StudioBar({ s }: { s: State }) {
     {using.length > 1 && <button disabled={a.busy} title="Closes all test windows. The agents finish without testing." onClick={() => close()}>Close all</button>}</section>;
 }
 function Agents({ s, asks, openId }: { s: State; asks: Question[]; openId: number | null }) {
-  const open = s.tasks.find((t) => t.id === openId), active = s.tasks.filter((t) => !['approved', 'undone', 'denied'].includes(t.status)), done = s.tasks.filter((t) => ['approved', 'undone', 'denied'].includes(t.status)).reverse();
+  const open = s.tasks.find((t) => t.id === openId), active = s.tasks.filter((t) => !['approved', 'undone', 'denied', 'unneeded'].includes(t.status)), done = s.tasks.filter((t) => ['approved', 'undone', 'denied', 'unneeded'].includes(t.status)).reverse();
   const lead = s.messages.findLast((m) => m.role === 'assistant');
   const waitsFor = (t: LiveTask) => (JSON.parse(t.depends_on) as number[]).map((d) => s.tasks.find((x) => x.id === d)!).filter((x) => x && x.status !== 'approved');
   return <div className={`agents-page ${open ? 'split' : ''}`}><div className="scroll">
@@ -805,7 +805,7 @@ function Agents({ s, asks, openId }: { s: State; asks: Question[]; openId: numbe
         <p className="line">{t.status === 'queued' ? w.length ? `Starts when ${w.map((x) => `"${x.title}"`).join(' and ')} is approved` : 'Waiting for a free agent' : t.line}</p>
         <p className="meta">{t.agent}{(t.run_ms > 0 || t.since) && <>, <Clock since={t.since} before={t.run_ms} /></>}</p></div></a>; })}</div>
     {s.idle.length > 0 && <section className="idle" aria-labelledby="idle"><h2 id="idle">Idle</h2><ul className="cards">{s.idle.map((x) => <li key={x.key} className="card"><div className="card-body"><p className="status"><span className="dot" />Idle</p><h3>{x.name}</h3>{x.about && <p className="line">{x.about}</p>}<p className="meta">{x.runsOn}</p></div></li>)}</ul></section>}
-    {done.length > 0 && <><h2>Finished</h2><ul className="mini wide">{done.map((t) => <li key={t.id}><a href={`#agents/${t.id}`}><span className={`dot ${t.status}`} /><span><strong>{t.title}</strong><small>{STATUS[t.status]}{t.status === 'denied' && t.line !== 'Denied' ? `: ${t.line}` : ''}</small></span></a></li>)}</ul></>}
+    {done.length > 0 && <><h2>Finished</h2><ul className="mini wide">{done.map((t) => <li key={t.id}><a href={`#agents/${t.id}`}><span className={`dot ${t.status}`} /><span><strong>{t.title}</strong><small>{STATUS[t.status]}{(t.status === 'denied' && t.line !== 'Denied') || t.status === 'unneeded' ? `: ${t.line}` : ''}</small></span></a></li>)}</ul></>}
   </div>{open && <Drawer key={open.id} s={s} t={open} asks={asks.filter((q) => q.task_id === open.id)} />}</div>;
 }
 /** Takes approved work out of the game again, or puts it back. */
@@ -848,7 +848,7 @@ function Drawer({ s, t, asks }: { s: State; t: LiveTask; asks: Question[] }) {
   useStream((k, v) => { if (k === 'open' || (k === 'event' && v.taskId === t.id)) ev.reload(); });
   useEffect(() => { if (stick.current && log.current) log.current.scrollTop = log.current.scrollHeight; }, [ev.data, asks.length]);
   const send = () => { if (text.trim()) a.act(async () => { await api(`/tasks/${t.id}/message`, { text }); setText(''); }); };
-  const finished = ['approved', 'undone', 'denied'].includes(t.status), inReview = t.status === 'review' && !t.busy;
+  const finished = ['approved', 'undone', 'denied', 'unneeded'].includes(t.status), inReview = t.status === 'review' && !t.busy;
   return <aside className="drawer" aria-label={t.title}>
     <header><div><p className="status"><span className={`dot ${deskOf(s, t.id)?.dot ?? t.status}`} />{deskOf(s, t.id)?.text ?? statusOf(t)}, {t.agent}{(t.run_ms > 0 || t.since) && <>, <Clock since={t.since} before={t.run_ms} /></>}</p><h2>{t.title}</h2></div><a className="btn" href="#agents">Close</a></header>
     <div className="log" ref={log} onScroll={(e) => { const x = e.currentTarget; stick.current = x.scrollHeight - x.scrollTop - x.clientHeight < 60; }}>
@@ -859,6 +859,7 @@ function Drawer({ s, t, asks }: { s: State; t: LiveTask; asks: Question[] }) {
     </div>
     <footer>{a.note}
       {inReview && <a className="btn primary" href={`#review/${t.id}`}>Review it</a>}<Undo t={t} />
+      {t.status === 'unneeded' && <p><strong>Already done, nothing to approve.</strong> {t.line}</p>}
       {!finished && !inReview && <><textarea aria-label="Message to this agent" rows={2} placeholder="Message this agent" value={text} onChange={(e) => setText(e.target.value)} onKeyDown={enterSends(send)} /><div className="row"><button disabled={a.busy || !text.trim()} onClick={send}>Send</button>
         {(t.busy || ['queued', 'waiting'].includes(t.status)) && <button disabled={a.busy} onClick={() => a.act(() => api(`/tasks/${t.id}/stop`, {}))}>{t.status === 'checking' ? 'Skip the check' : 'Stop'}</button>}
         {['stopped', 'failed'].includes(t.status) && !t.busy && <button className="primary" disabled={a.busy} onClick={() => a.act(() => api(`/tasks/${t.id}/resume`, {}))}>Resume</button>}</div></>}
