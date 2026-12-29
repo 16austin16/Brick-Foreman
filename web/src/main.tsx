@@ -204,7 +204,7 @@ function Job({ who, name, about, set, accounts, busy, save }: { who: Who; name: 
     <ModelPick now={now} set={set} accounts={accounts} disabled={busy} off={who === 'reviewer' ? off : undefined} by={`j-${who}`} onChange={(x) => save(x ? { ...(who === 'reviewer' ? { review: true } : {}), ai: { [who]: x } } : { review: false })} />
     {!off && model?.about && <p className="muted small">{model.name}: {model.about[0].toLowerCase() + model.about.slice(1)}</p>}</div>;
 }
-interface StudioState { installed: boolean; problem: string; connected: { game: number; edited: string[]; models: number; note: string }[] }
+interface StudioState { installed: boolean; problem: string; /** Games that saved something while a version was tried. */ testData: number[]; connected: { game: number; edited: string[]; models: number; note: string }[] }
 /** Linked to a game its owner already had on Roblox, so that is the place to build in. The same rule as onlinePlace in server/roblox.ts. */
 const builtOnline = (g: Game) => { const r = JSON.parse((g as { roblox?: string | null }).roblox ?? '{}'); return !!(r.universe && r.place && !r.made); };
 /** Under "Open game in Studio": is this game open there, and does it need anything from you? */
@@ -640,7 +640,7 @@ function Chat({ s, stream, asks, draft, setDraft, pics, setPics }: { pics: strin
     const files = [...data.files].filter((f) => f.type.startsWith('image/')); if (!files.length) return; e.preventDefault();
     a.act(async () => { if (pics.length + files.length > 8) throw new Error('Send up to 8 pictures at a time.'); for (const f of files) { const name = await sendPicture(s.game.id, f); setPics((p) => [...p, name]); } }).finally(() => input.current?.focus());
   };
-  const active = s.tasks.filter((t) => !['approved', 'denied'].includes(t.status));
+  const active = s.tasks.filter((t) => !['approved', 'undone', 'denied'].includes(t.status));
   return <div className="chat-page">
     <section className="chat" aria-label="Chat with the orchestrator">
       <div className="log" ref={log} onScroll={(e) => { const x = e.currentTarget; stick.current = x.scrollHeight - x.scrollTop - x.clientHeight < 60; }}>
@@ -677,7 +677,7 @@ function StudioBar({ s }: { s: State }) {
     {using.length > 1 && <button disabled={a.busy} title="Closes all test windows. The agents finish without testing." onClick={() => close()}>Close all</button>}</section>;
 }
 function Agents({ s, asks, openId }: { s: State; asks: Question[]; openId: number | null }) {
-  const open = s.tasks.find((t) => t.id === openId), active = s.tasks.filter((t) => !['approved', 'denied'].includes(t.status)), done = s.tasks.filter((t) => ['approved', 'denied'].includes(t.status)).reverse();
+  const open = s.tasks.find((t) => t.id === openId), active = s.tasks.filter((t) => !['approved', 'undone', 'denied'].includes(t.status)), done = s.tasks.filter((t) => ['approved', 'undone', 'denied'].includes(t.status)).reverse();
   const lead = s.messages.findLast((m) => m.role === 'assistant');
   const waitsFor = (t: LiveTask) => (JSON.parse(t.depends_on) as number[]).map((d) => s.tasks.find((x) => x.id === d)!).filter((x) => x && x.status !== 'approved');
   return <div className={`agents-page ${open ? 'split' : ''}`}><div className="scroll">
@@ -694,12 +694,34 @@ function Agents({ s, asks, openId }: { s: State; asks: Question[]; openId: numbe
     {done.length > 0 && <><h2>Finished</h2><ul className="mini wide">{done.map((t) => <li key={t.id}><a href={`#agents/${t.id}`}><span className={`dot ${t.status}`} /><span><strong>{t.title}</strong><small>{STATUS[t.status]}{t.status === 'denied' && t.line !== 'Denied' ? `: ${t.line}` : ''}</small></span></a></li>)}</ul></>}
   </div>{open && <Drawer key={open.id} s={s} t={open} asks={asks.filter((q) => q.task_id === open.id)} />}</div>;
 }
+/** Takes approved work out of the game again, or puts it back. */
+function Undo({ t }: { t: LiveTask }) {
+  const a = useAct(), [info, setInfo] = useState<{ later: string[]; models: string[]; placed: boolean } | null>(null), [note, setNote] = useState('');
+  if (t.status === 'undone') return <div className="undo"><div className="row"><button disabled={a.busy} onClick={() => a.act(() => api(`/tasks/${t.id}/put-back`, {}))}>{a.busy ? 'Putting it back…' : 'Put it back'}</button></div>{a.note}</div>;
+  if (t.status !== 'approved') return null;
+  if (!info) return <div className="undo"><div className="row"><button disabled={a.busy} onClick={() => a.act(async () => setInfo(await api(`/tasks/${t.id}/undo`)))}>Undo this…</button></div>{a.note}</div>;
+  return <div className="undo"><p><strong>Take "{t.title}" out of the game?</strong> The files go back to how they were without it, and a connected Studio place follows. You can put it back later.</p>
+    {info.later.length > 0 && <p>Newer approved work is in the same files or builds on it, so check {info.later.length === 1 ? 'this' : 'these'} afterwards: {info.later.join(', ')}.</p>}
+    {info.models.length > 0 && <p>Studio keeps models you already added there. Delete {info.models.length > 4 ? `the ${info.models.length} models` : info.models.join(', ')} in Studio yourself if you do not want {info.models.length === 1 ? 'it' : 'them'} any more.</p>}
+    <textarea aria-label="Why you undo this" rows={2} maxLength={2000} placeholder="Why? The orchestrator gets to read this (optional)" value={note} onChange={(e) => setNote(e.target.value)} />
+    <div className="row"><button className="danger" disabled={a.busy} onClick={() => a.act(async () => { await api(`/tasks/${t.id}/undo`, { note }); setInfo(null); setNote(''); })}>{a.busy ? 'Undoing…' : 'Undo it'}</button><button disabled={a.busy} onClick={() => { setInfo(null); }}>Keep it</button></div>{a.note}</div>;
+}
+/** Opens one version in Studio before it is approved. */
+function TryIt({ game, r, placed }: { game: Game; r: Review; placed: boolean }) {
+  const a = useAct(), clear = useAct(), [got, setGot] = useState<{ saves: boolean; map: 'files' | 'copy' | 'none'; saved?: number; file: string } | null>(null), st = useLoad<StudioState>(() => api('/studio'), 'studio');
+  useStream((k) => { if (k === 'studio' || k === 'open') st.reload(); });
+  return <div><button disabled={a.busy} onClick={() => a.act(async () => { setGot(null); setGot(await api(`/games/${game.id}/place`, { reviewId: r.id })); })}>{a.busy ? 'Building…' : 'Try this version in Studio'}</button>
+    <p className="muted small">Press Play (F5) in Studio. Things made by a script only appear while the game runs. Datastores are replaced by test data, so saving and loading work and real players' data is never touched.{placed && !game.imported && ' Placed models are plain grey blocks in this test; the Placement tab shows the real ones.'}</p>{a.note}
+    {got?.map === 'copy' && <p className="small" role="status">Opens a copy of your place, saved {when(got.saved!)}, with this version's scripts in it. Wait until Studio's Output says "Ready". For a newer map, download a copy of your place over that file again.</p>}
+    {got?.map === 'none' && <p className="small" role="status">The map is not in this game's files, so this test has none. To try it in your real map, open your place in Studio, choose <strong>File</strong>, <strong>Download a Copy</strong>, and save it as <span className="path">{got.file}</span>. Then try again.</p>}
+    {st.data?.testData.includes(game.id) && <p className="small">This game has test data from earlier tests. <button className="link" disabled={clear.busy} onClick={() => clear.act(() => api(`/games/${game.id}/test-data/clear`, {}))}>Start with empty data</button></p>}{clear.note}</div>;
+}
 function Drawer({ s, t, asks }: { s: State; t: LiveTask; asks: Question[] }) {
   const ev = useLoad<AgentEvent[]>(() => api(`/tasks/${t.id}/events`), t.id), [text, setText] = useState(''), a = useAct(), log = useRef<HTMLDivElement>(null), stick = useRef(true);
   useStream((k, v) => { if (k === 'open' || (k === 'event' && v.taskId === t.id)) ev.reload(); });
   useEffect(() => { if (stick.current && log.current) log.current.scrollTop = log.current.scrollHeight; }, [ev.data, asks.length]);
   const send = () => { if (text.trim()) a.act(async () => { await api(`/tasks/${t.id}/message`, { text }); setText(''); }); };
-  const finished = ['approved', 'denied'].includes(t.status), inReview = t.status === 'review' && !t.busy;
+  const finished = ['approved', 'undone', 'denied'].includes(t.status), inReview = t.status === 'review' && !t.busy;
   return <aside className="drawer" aria-label={t.title}>
     <header><div><p className="status"><span className={`dot ${deskOf(s, t.id)?.dot ?? t.status}`} />{deskOf(s, t.id)?.text ?? statusOf(t)}, {t.agent}{(t.run_ms > 0 || t.since) && <>, <Clock since={t.since} before={t.run_ms} /></>}</p><h2>{t.title}</h2></div><a className="btn" href="#agents">Close</a></header>
     <div className="log" ref={log} onScroll={(e) => { const x = e.currentTarget; stick.current = x.scrollHeight - x.scrollTop - x.clientHeight < 60; }}>
@@ -709,7 +731,7 @@ function Drawer({ s, t, asks }: { s: State; t: LiveTask; asks: Question[] }) {
       {asks.map((q) => <QuestionCard key={q.id} q={q} from={asker(s, q)} />)}
     </div>
     <footer>{a.note}
-      {inReview && <a className="btn primary" href={`#review/${t.id}`}>Review it</a>}
+      {inReview && <a className="btn primary" href={`#review/${t.id}`}>Review it</a>}<Undo t={t} />
       {!finished && !inReview && <><textarea aria-label="Message to this agent" rows={2} placeholder="Message this agent" value={text} onChange={(e) => setText(e.target.value)} onKeyDown={enterSends(send)} /><div className="row"><button disabled={a.busy || !text.trim()} onClick={send}>Send</button>
         {(t.busy || ['queued', 'waiting'].includes(t.status)) && <button disabled={a.busy} onClick={() => a.act(() => api(`/tasks/${t.id}/stop`, {}))}>{t.status === 'checking' ? 'Skip the check' : 'Stop'}</button>}
         {['stopped', 'failed'].includes(t.status) && !t.busy && <button className="primary" disabled={a.busy} onClick={() => a.act(() => api(`/tasks/${t.id}/resume`, {}))}>Resume</button>}</div></>}
@@ -728,7 +750,7 @@ function ReviewPage({ s, queue, openId }: { s: State; queue: LiveTask[]; openId:
 function ReviewItem({ s, t }: { s: State; t: LiveTask }) {
   const versions = s.reviews.filter((r) => r.task_id === t.id), [picked, setPicked] = useState<number | null>(null);
   const r = versions.find((x) => x.id === picked) ?? versions.at(-1)!, files = useLoad<ReviewFile[]>(() => api(`/reviews/${r.id}/files`), r.id);
-  const [path, setPath] = useState<string | null>(null), [note, setNote] = useState(''), [ask, setAsk] = useState<'' | 'deny'>(''), a = useAct(), place = useAct(), keep = useAct(), noteBox = useRef<HTMLTextAreaElement>(null);
+  const [path, setPath] = useState<string | null>(null), [note, setNote] = useState(''), [ask, setAsk] = useState<'' | 'deny'>(''), a = useAct(), keep = useAct(), noteBox = useRef<HTMLTextAreaElement>(null);
   const [allFiles, setAll] = useState(false), pictures = !!files.data?.length && files.data.every((x) => /\.(png|jpe?g)$/i.test(x.path)), tabbed = t.role === 'scripter' && !pictures, [tab, setTab] = useState<'about' | 'world' | 'code'>('about'), placed = !!files.data?.some((x) => x.path === PLACEMENTS && x.status !== 'D'), tabs = ['about', ...(placed ? ['world'] : []), 'code'] as (typeof tab)[]; // a model or picture is looked at next to its text, code is not
   const open = r.status === 'pending' && t.status === 'review' && !t.busy;
   const rank = (f: ReviewFile) => f.status === 'D' ? 9 : /\.glb$/i.test(f.path) ? 0 : /\.(png|jpe?g)$/i.test(f.path) ? 1 : f.diff !== null ? 2 : 5;
@@ -737,7 +759,7 @@ function ReviewItem({ s, t }: { s: State; t: LiveTask }) {
   const decide = (action: 'approve' | 'deny' | 'change') => a.act(async () => { await api(`/reviews/${r.id}/decide`, { action, note }); setNote(''); setAsk(''); setPicked(null); if (action !== 'change') go('review'); });
   const change = () => { if (note.trim()) decide('change'); else noteBox.current?.focus(); };
   const src = f && `/api/reviews/${r.id}/blob?path=${encodeURIComponent(f.path)}`;
-  const verdict: Record<Review['status'], string> = { pending: t.status === 'checking' ? 'The Reviewer is checking this version. It shows up for you when that is done.' : t.busy ? 'The agent is still working on it.' : '', approved: 'You approved this version.', denied: 'You denied this version.', changes: r.sent_back ? 'The Reviewer sent this version back.' : 'You asked for a change.', replaced: 'A newer version replaced this one.' };
+  const verdict: Record<Review['status'], string> = { pending: t.status === 'checking' ? 'The Reviewer is checking this version. It shows up for you when that is done.' : t.busy ? 'The agent is still working on it.' : '', approved: 'You approved this version.', undone: 'You approved this version and undid it later. It is not in the game.', denied: 'You denied this version.', changes: r.sent_back ? 'The Reviewer sent this version back.' : 'You asked for a change.', replaced: 'A newer version replaced this one.' };
   return <article className="review">
     <header><div><h2>{t.title}</h2><p className="muted">{t.agent}</p></div>{versions.length > 1 && <div className="seg" role="group" aria-label="Version">{versions.map((v) => <button key={v.id} aria-pressed={v.id === r.id} onClick={() => setPicked(v.id)}>Version {v.version}</button>)}</div>}</header>
     {tabbed && <div className="tabs review-tabs" role="tablist" aria-label="What to look at" onKeyDown={(e) => { if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return; const to = tabs[(tabs.indexOf(tab) + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length]; setTab(to); document.getElementById(`tab-${to}`)?.focus(); }}>
@@ -750,9 +772,9 @@ function ReviewItem({ s, t }: { s: State; t: LiveTask }) {
     {tabbed && tab === 'world' && <div className="stage" id="panel-world" role="tabpanel" aria-labelledby="tab-world"><div className="preview"><Suspense fallback={<p className="viewer-msg">Loading…</p>}><World review={r.id} /></Suspense></div></div>}
     {(!tabbed || tab === 'about') && <div className="facts" {...(tabbed && { id: 'panel-about', role: 'tabpanel', 'aria-labelledby': 'tab-about', tabIndex: 0 })}><h3>What you get</h3><Rich text={r.summary} />{r.report && <><h3>What the Reviewer found</h3><Rich text={r.report} /></>}<h3>How to check it</h3><Rich text={r.how_to_check} />
       {JSON.parse(r.checks).length > 0 && <><h3>Checked by the app</h3><ul>{JSON.parse(r.checks).map((c: string) => <li key={c}>{c}</li>)}</ul></>}
-      {tabbed && open && <div><button disabled={place.busy} onClick={() => place.act(() => api(`/games/${s.game.id}/place`, { reviewId: r.id }))}>{place.busy ? 'Building…' : 'Try this version in Studio'}</button><p className="muted small">Press Play (F5) in Studio. Things made by a script only appear while the game runs.{placed && ' Placed models are plain grey blocks in this test; the Placement tab shows the real ones.'}</p>{place.note}</div>}
+      {tabbed && open && <TryIt game={s.game} r={r} placed={placed} />}
       <div><button disabled={keep.busy} onClick={() => keep.act(async () => { const s = await api<Style>(`/reviews/${r.id}/style`, {}); goTo(`library/saved/style-${s.id}`); })}>Save as design choice</button><p className="muted small">Keeps how this was made, so your agents can do it again in any game.</p>{keep.note}</div>
-      {verdict[r.status] && <p className="verdict"><strong>{verdict[r.status]}</strong>{r.note && !r.sent_back && <> {r.note}</>}</p>}{r.sent_back > 0 && r.note && <Rich text={r.note} />}
+      {verdict[r.status] && <p className="verdict"><strong>{verdict[r.status]}</strong>{r.note && !r.sent_back && <> {r.note}</>}</p>}{r.sent_back > 0 && r.note && <Rich text={r.note} />}{r.status === t.status && <Undo t={t} />}
     </div>}</div>
     {open && <footer className="decide">{a.note}
       <textarea ref={noteBox} aria-label="Note for the agent" rows={2} placeholder={ask === 'deny' ? 'Why not? This helps the agents avoid it next time (optional)' : 'What should change? (needed for "Request change")'} value={note} onChange={(e) => setNote(e.target.value)} />

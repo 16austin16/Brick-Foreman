@@ -1,0 +1,56 @@
+// What makes one version of a game playable in Studio before it is approved: datastores that work, and the owner's own map.
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { join } from 'node:path';
+import type { Item } from './place.ts';
+
+const NAME = 'BrickForemanTestData', MAX = 40e6;
+/** What a script says instead of game:GetService("DataStoreService"). On one line, so line numbers stay the same. */
+export const SAVES = `require(game:GetService("ReplicatedStorage"):WaitForChild("${NAME}"))`;
+const Q = `(?:"|'|&quot;|&apos;)DataStoreService(?:"|'|&quot;|&apos;)`, ASKS = new RegExp(`\\bgame\\s*(?::\\s*(?:GetService|FindService)\\s*(?:\\(\\s*${Q}\\s*\\)|${Q})|\\.DataStoreService\\b)`, 'g');
+const file = (f: string) => readFileSync(new URL(f, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+/** Puts something inside a service of a place Rojo wrote, which may not have that service yet. */
+function into(xml: string, service: string, props: string, kids: string) {
+  const at = xml.search(new RegExp(`^  <Item class="${service}" referent="[^"]*">`, 'm'));
+  if (at < 0) return xml.replace(/<\/roblox>\s*$/, () => `  <Item class="${service}" referent="bf-${service}">\n    <Properties>\n      <string name="Name">${service}</string>\n${props}    </Properties>\n${kids}  </Item>\n</roblox>`);
+  const end = xml.indexOf('</Properties>', at); let own = xml.slice(at, end); if (props) own = own.replace(/^.*name="HttpEnabled".*\n/m, '');
+  return `${xml.slice(0, at)}${own}${props}</Properties>\n${kids}${xml.slice(end + '</Properties>'.length)}`;
+}
+/** The place with test data instead of datastores. `found` says whether the game uses datastores at all. */
+export function withTestSaves(xml: string, access: { url: string; key: string }): { xml: string; found: boolean } {
+  let found = false; const out = xml.replace(ASKS, () => { found = true; return SAVES; }); if (!found) return { xml, found };
+  const source = file('./test-data.luau').replace('__URL__', access.url).replace('__KEY__', access.key).replaceAll(']]>', ']]]]><![CDATA[>');
+  return { found, xml: into(into(out, 'ReplicatedStorage', '', `    <Item class="ModuleScript" referent="bf-test-data">\n      <Properties>\n        <string name="Name">${NAME}</string>\n        <string name="Source"><![CDATA[${source}]]></string>\n      </Properties>\n    </Item>\n`), 'HttpService', '      <bool name="HttpEnabled">true</bool>\n', '') };
+}
+/** Scripts that are in one tree and not in the other, as paths. */
+function scripts(items: Item[]) { const out = new Map<string, string[]>(), walk = (l: Item[], at: string[]) => { for (const x of l) { const p = [...at, x.n]; if (x.s !== undefined) out.set(p.join('\0'), p); walk(x.k, p); } }; for (const s of items) walk(s.k, [s.c]); return out; }
+/** What Studio runs in a copy of the owner's place to turn it into this version. */
+export function placeScript(name: string, items: Item[], approved: Item[], saves: boolean) {
+  const now = scripts(items), json = JSON.stringify({ name, items, gone: [...scripts(approved)].filter(([k]) => !now.has(k)).map(([, p]) => p), saves: saves && SAVES });
+  let eq = '='; while (json.includes(`]${eq}]`) || json.endsWith(`]${eq}`)) eq += '=';
+  return file('./test-place.luau').replace('__WORK__', () => `[${eq}[${json}]${eq}]`);
+}
+
+type Entry = Record<string, unknown>;
+/** What games saved while they were tried, one file for each game. Only a place made for a test knows the key to it. */
+export function testSaves(dataDir: string, secret: string, changed: () => void = () => {}) {
+  const dir = join(dataDir, 'test-data'), path = (id: number) => join(dir, `${id}.json`), key = (id: number) => `${id}.${createHmac('sha256', secret).update(`test-data ${id}`).digest('hex')}`;
+  const read = (id: number): Record<string, Record<string, Entry>> => { try { return JSON.parse(readFileSync(path(id), 'utf8')); } catch { return {}; } };
+  return {
+    key, /** Games that have some. */ games: () => { try { return readdirSync(dir).flatMap((f) => /^\d+\.json$/.test(f) ? [parseInt(f)] : []); } catch { return []; } },
+    clear(id: number) { rmSync(path(id), { force: true }); changed(); },
+    async answer(req: IncomingMessage, res: ServerResponse) {
+      const say = (code: number, v: unknown) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(v)); };
+      const given = String(req.headers['x-test-data'] ?? ''), id = Number(given.split('.')[0]), right = key(id); if (!Number.isInteger(id) || given.length !== right.length || !timingSafeEqual(Buffer.from(given), Buffer.from(right))) return say(403, { error: 'Unknown test' });
+      // Luau writes an empty table as a list, and so does the game when it has nothing saved yet.
+      if (req.method === 'GET') return say(200, { stores: read(id) }); if (req.method !== 'POST') return say(405, { error: 'Unknown request' });
+      const parts: Buffer[] = []; let size = 0; for await (const c of req) { size += c.length; if (size > MAX) return say(413, { error: 'Too much at once' }); parts.push(c); }
+      let changes: any; try { changes = JSON.parse(Buffer.concat(parts).toString()).changes; } catch { /* said below */ } if (!Array.isArray(changes) || !changes.every((c) => typeof c?.store === 'string' && typeof c.key === 'string')) return say(400, { error: 'Unknown changes' });
+      const all = new Map(Object.entries(read(id)).map(([k, v]) => [k, new Map(Object.entries(v))]));
+      for (const c of changes) { const s = all.get(c.store) ?? new Map<string, Entry>(); all.set(c.store, s); if (c.entry) s.set(c.key, c.entry); else s.delete(c.key); }
+      const first = !existsSync(path(id)); mkdirSync(dir, { recursive: true }); writeFileSync(`${path(id)}.new`, JSON.stringify(Object.fromEntries([...all].map(([k, v]) => [k, Object.fromEntries(v)])))); renameSync(`${path(id)}.new`, path(id)); say(200, { ok: true }); if (first) changed();
+    },
+  };
+}
+export type TestSaves = ReturnType<typeof testSaves>;

@@ -10,7 +10,7 @@ import { claudeAccount } from './claude.ts';
 import { codexEnv, codexModels, codexProgram, codexRunner, installCodex } from './codex.ts';
 import { loadConfig, ROOT } from './config.ts';
 import { openDb, removedGames } from './db.ts';
-import { openOnline, studioDesk } from './desk.ts';
+import { openOnline, openPrepared, studioDesk } from './desk.ts';
 import { Engine, UserError } from './engine.ts';
 import { gameImages, type Drawing } from './images.ts';
 import { importing } from './importing.ts';
@@ -37,7 +37,7 @@ const desk = studioDesk({ limit: () => engine.settings.get().maxAgents, changed:
 // Drawings are made by the desktop app's own window, so without it agents do not get that tool.
 const drawings = new Map<number, (m: { data?: string; error?: string }) => void>(); let drawn = 0;
 const draw = process.send && ((job: Drawing) => new Promise<Buffer>((ok, no) => { const id = ++drawn, late = setTimeout(() => { drawings.delete(id); no(new Error('The drawing took too long. Try again.')); }, 60_000); drawings.set(id, (m) => { clearTimeout(late); drawings.delete(id); if (m.data) ok(Buffer.from(m.data, 'base64')); else no(new Error(m.error ?? 'It could not be drawn')); }); process.send!({ draw: id, job }); }));
-const engine = new Engine({ cfg, db, desk, draw, runner: claudeRunner(() => accounts.claude.program()), codex: codexRunner(() => codexProgram(cfg.dataDir), () => codexEnv(cfg.dataDir)), trends: charts, vf: vertexForge(cfg.vertexForge.port, () => made3d.mcpServer()), vfServer: () => made3d.mcpServer(), blender: (keep) => { const exe = made3d.blender(); if (!exe) throw new Error('Blender was not found. Get it or choose its folder in Settings, then press Resume.'); return openBlender(exe, join(cfg.dataDir, 'tools'), keep); }, rojo,
+const engine = new Engine({ cfg, db, desk, draw, runner: claudeRunner(() => accounts.claude.program()), codex: codexRunner(() => codexProgram(cfg.dataDir), () => codexEnv(cfg.dataDir)), trends: charts, vf: vertexForge(cfg.vertexForge.port, () => made3d.mcpServer()), vfServer: () => made3d.mcpServer(), get tests() { return studioSync.tests; }, blender: (keep) => { const exe = made3d.blender(); if (!exe) throw new Error('Blender was not found. Get it or choose its folder in Settings, then press Resume.'); return openBlender(exe, join(cfg.dataDir, 'tools'), keep); }, rojo,
   models: () => ({ claude: accounts.claude.info().state === 'in' ? claudeList : [], codex: accounts.codex.info().state === 'in' ? codexList : [] }) });
 
 const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.glb': 'model/gltf-binary' };
@@ -192,7 +192,14 @@ const routes: [string, RegExp, Handler][] = [
       if (Date.now() - (opening.get(id) ?? 0) < 20_000) throw new UserError('Studio is already opening it.');
       opening.set(id, Date.now()); await openOnline(there).catch((e) => { opening.delete(id); throw new UserError(e.message); }); return { online: true };
     }
-    const p = b.reviewId === undefined && studioSync.installed() ? await studioSync.place(engine.game(id)).catch((e) => { throw new UserError(e.message); }) : await engine.testPlace(id, b.reviewId); execFile('explorer.exe', [p]); return { path: p }; }],
+    if (b.reviewId !== undefined) {
+      const v = await engine.tryVersion(Number(b.reviewId)); if (v.script) await openPrepared(v.path, v.script).catch((e) => { throw new UserError(e.message); }); else execFile('explorer.exe', [v.path]);
+      return { saves: v.saves, map: v.map, saved: v.saved, file: v.file };
+    }
+    const p = studioSync.installed() ? await studioSync.place(engine.game(id)).catch((e) => { throw new UserError(e.message); }) : await engine.testPlace(id); execFile('explorer.exe', [p]); return { path: p }; }],
+  ['POST', /^\/api\/games\/(\d+)\/test-data\/clear$/, async (q, _r, id) => { await body(q); engine.game(id); studioSync.tests.saves.clear(id); return {}; }],
+  ['GET', /^\/api\/tasks\/(\d+)\/undo$/, (_q, _r, id) => engine.undoInfo(id)],
+  ['POST', /^\/api\/tasks\/(\d+)\/(undo|put-back)$/, async (q, _r, id, url) => { const b = await body(q); return engine.undo(id, url.pathname.endsWith('put-back'), String(b.note ?? '').slice(0, 2000)); }],
   ['POST', /^\/api\/questions\/(\d+)\/close$/, async (q, _r, id) => { await body(q); engine.dismiss(id); return {}; }],
   ['POST', /^\/api\/questions\/(\d+)$/, async (q, _r, id) => { engine.answer(id, text((await body(q)).answer)); return {}; }],
   ['GET', /^\/api\/tasks\/(\d+)\/events$/, (_q, _r, id) => db.all('SELECT * FROM (SELECT * FROM events WHERE task_id=? ORDER BY id DESC LIMIT 500) ORDER BY id', id)],

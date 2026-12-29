@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 
 export type Role = 'scripter' | 'modeler';
-export type TaskStatus = 'queued' | 'running' | 'checking' | 'waiting' | 'review' | 'approved' | 'denied' | 'stopped' | 'failed';
+export type TaskStatus = 'queued' | 'running' | 'checking' | 'waiting' | 'review' | 'approved' | 'undone' | 'denied' | 'stopped' | 'failed';
 export interface Game { id: number; name: string; path: string; session_id: string | null; provider: string | null; created: number; /** Its page on Roblox, as JSON (server/roblox.ts). */ roblox: string | null; /** Where it came from and its backup, as JSON (server/importing.ts), when it existed before. */ imported?: string | null }
 export interface Task {
   id: number; game_id: number; title: string; role: Role; brief: string; depends_on: string; status: TaskStatus;
@@ -12,7 +12,7 @@ export interface Task {
 }
 export interface Review {
   id: number; task_id: number; version: number; sha: string; base: string; summary: string; how_to_check: string;
-  checks: string; status: 'pending' | 'approved' | 'denied' | 'changes' | 'replaced'; note: string | null; created: number; method: string | null;
+  checks: string; status: 'pending' | 'approved' | 'undone' | 'denied' | 'changes' | 'replaced'; note: string | null; created: number; method: string | null;
   /** What the Reviewer said, and whether it was the Reviewer who sent this version back. */
   report: string | null; sent_back: number;
 }

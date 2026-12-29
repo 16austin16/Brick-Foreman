@@ -55,6 +55,23 @@ export async function changes(dir: string, base: string, sha: string): Promise<F
   for (let i = 0; i + 1 < p.length; i += 2) list.push({ status: p[i], path: p[i + 1] });
   return list;
 }
+/** How an approved task got into the game, or null: its merge, how often it was undone since, and what came after it. */
+export async function approvalOf(repo: string, taskId: number): Promise<{ sha: string; undo: string | null; later: number[] } | null> {
+  const log = (await git(repo, 'log', '--first-parent', '--format=%H%x09%s')).split('\n').filter(Boolean).map((l) => l.split('\t') as [string, string]), of = (s: string) => Number(/\(task (\d+)(?:, version \d+)?\)$/.exec(s)?.[1]);
+  const at = log.findIndex(([, s]) => s.startsWith('Approved: ') && of(s) === taskId); if (at < 0) return null;
+  const undo = log.slice(0, at).find(([, s]) => s.startsWith('Undone: ') && of(s) === taskId);
+  return { sha: log[at][0], undo: undo?.[0] ?? null, later: [...new Set(log.slice(0, at).filter(([, s]) => /^(Approved|Put back): /.test(s)).map(([, s]) => of(s)))].filter((n) => n && n !== taskId) };
+}
+/** Takes one commit back out of the game as a new commit. Everything stays in the history. `good` looks at the result first; when it throws, nothing changed. */
+export async function takeOut(repo: string, sha: string, message: string, merge: boolean, good: () => Promise<unknown>): Promise<{ ok: true } | { ok: false; files: string[] }> {
+  const away = () => git(repo, 'reset', '--merge', 'HEAD');
+  try { await git(repo, 'revert', '--no-commit', ...(merge ? ['-m', '1'] : []), sha); } catch (e) {
+    const files = (await git(repo, 'diff', '--name-only', '--diff-filter=U').catch(() => '')).trim().split('\n').filter(Boolean); if (!files.length) throw e; await away(); return { ok: false, files };
+  }
+  if (!(await git(repo, 'diff', '--cached', '--name-only')).trim()) { await git(repo, 'revert', '--quit').catch(() => {}); return { ok: false, files: [] }; }
+  try { await good(); } catch (e) { await away(); throw e; }
+  await git(repo, 'commit', '-m', message); return { ok: true };
+}
 export type MergeResult = { ok: true } | { ok: false; conflict: boolean; message: string };
 export async function mergeInto(dir: string, sha: string, message: string, keepConflicts = false): Promise<MergeResult> {
   try { await git(dir, 'merge', '--no-ff', '-m', message, sha); return { ok: true }; } catch (e: any) {

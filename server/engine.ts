@@ -2,8 +2,8 @@ import { markedProject, withLighting } from './studio.ts';
 import { execFile } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { homedir } from 'node:os';
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { z } from 'zod';
 import type { Config } from './config.ts';
 import { newGameId, type Db, type Game, type Question, type Review, type Role, type Task } from './db.ts';
@@ -17,6 +17,8 @@ import { SIGNED_OUT, SIGNED_OUT_CODEX, type AgentEvent, type AppTool, type RunHa
 import { atLeastXhigh, EFFORTS, MAX_AGENTS, openSettings, PROVIDER_NAMES, type Ai, type Kind, type Model, type Provider, type Settings } from './settings.ts';
 import { record, usage, type Used } from './usage.ts';
 import { slug } from './slug.ts';
+import { readPlace } from './place.ts';
+import { placeScript, withTestSaves, type TestSaves } from './testplace.ts';
 import { keepUp } from './importing.ts';
 import { starterFiles } from './starter.ts';
 import { PLACEMENTS, checkPlacements, describe as describeWorld, placeable, placementsIn, withStandIns, world } from './placing.ts';
@@ -27,7 +29,7 @@ import type { VertexForge } from './vforge.ts';
 import { blenderTools, type Blender } from './blender.ts';
 
 export class UserError extends Error {}
-export interface Deps { cfg: Config; db: Db; runner: Runner; codex?: Runner; trends: TrendsApi; vf: VertexForge; /** Where agents' connection to Vertex Forge is, or null when it is not installed. */ vfServer?: () => string | null; /** A hidden Blender whose scene stays in this file, or nowhere. */ blender?: (keep: string | null) => Blender; rojo?: string; /** Roblox Studio, for agents to try their work in. */ desk?: Desk; /** Turns a drawing into a PNG. */ draw?: (d: Drawing) => Promise<Buffer>; /** The models of every account that is ready. */ models?: () => Record<Provider, Model[]> }
+export interface Deps { cfg: Config; db: Db; runner: Runner; codex?: Runner; trends: TrendsApi; vf: VertexForge; /** Where agents' connection to Vertex Forge is, or null when it is not installed. */ vfServer?: () => string | null; /** A hidden Blender whose scene stays in this file, or nowhere. */ blender?: (keep: string | null) => Blender; rojo?: string; /** Stands in for datastores when the owner tries a version. */ tests?: { url: string; saves: TestSaves }; /** Roblox Studio, for agents to try their work in. */ desk?: Desk; /** Turns a drawing into a PNG. */ draw?: (d: Drawing) => Promise<Buffer>; /** The models of every account that is ready. */ models?: () => Record<Provider, Model[]> }
 /** Something in one game that can be kept: a model, or how a piece was made. "saved" is its place in the library, once it is there. */
 export interface GameItem { id: string; kind: 'model' | 'style'; name: string; about: string; guide: string; pictures: string[]; roles: Role[]; careful: boolean; saved: string | null }
 export interface Study { id: number; folder: string; about: string; line: string; error: string | null; style: string | null }
@@ -286,7 +288,7 @@ export class Engine extends EventEmitter {
           styles: z.array(z.string()).default([]).describe('Ids of saved styles to follow'), careful: z.boolean().default(false).describe('Think much longer; for complicated models') },
         run: ({ title, agent, brief, depends_on, styles, careful }) => {
           const used = (styles as string[]).map((id) => this.styles.get(id));
-          for (const x of depends_on) if (['denied'].includes(mine(x).status)) throw new Error(`Task ${x} was denied, so nothing can depend on it.`);
+          for (const x of depends_on) if (['denied', 'undone'].includes(mine(x).status)) throw new Error(`Task ${x} was ${mine(x).status}, so nothing can depend on it.`);
           const want = String(agent).trim().toLowerCase(), crew = this.settings.get().crew, kind = crew.find((k) => k.id === want || k.name.toLowerCase() === want), role = kind?.role ?? want;
           if (role !== 'scripter' && role !== 'modeler') throw new Error(`There is no agent "${agent}". There are: ${['scripter', 'modeler', ...crew.map((k) => k.id)].join(', ')}.`);
           const now = Date.now();
@@ -664,7 +666,7 @@ export class Engine extends EventEmitter {
   }
   message(taskId: number, text: string, from: 'owner' | 'orchestrator' = 'owner') {
     const t = this.task(taskId);
-    if (['approved', 'denied'].includes(t.status)) throw new UserError('This task is finished. Ask the orchestrator for a new one.');
+    if (['approved', 'undone', 'denied'].includes(t.status)) throw new UserError('This task is finished. Ask the orchestrator for a new one.');
     if (t.status === 'review' && !this.live.has(taskId)) throw new UserError('This is waiting for your review. Use "Request change" there.');
     // Writing to an agent that is waiting on a question counts as the answer.
     this.d.db.run(`UPDATE questions SET answer='(answered in a message)' WHERE task_id=? AND answer IS NULL`, taskId);
@@ -720,7 +722,7 @@ export class Engine extends EventEmitter {
       db.update('reviews', reviewId, { status: 'approved', note: note || null });
       this.setTask(t.id, { status: 'approved', line: 'In the game' }); this.event(t, 'owner', `Approved version ${r.version}`);
       await g.dropWorktree(game.path, this.dir(t.id), t.id).catch((e) => this.event(t, 'problem', `Its working copy could not be removed: ${e.message}`));
-      const left = db.all<Task>(`SELECT * FROM tasks WHERE game_id=? AND status NOT IN ('approved','denied')`, game.id).length;
+      const left = db.all<Task>(`SELECT * FROM tasks WHERE game_id=? AND status NOT IN ('approved','undone','denied')`, game.id).length;
       this.notifyLead(game.id, `[App] The owner approved task ${t.id} (${t.title}).${note ? ` Note: ${note}` : ''}${left ? '' : ' Nothing else is in progress: suggest the next step to the owner in a sentence or two, and do not create tasks until they agree.'}`, !left || !!note);
       this.tick();
       return { outcome: 'approved' };
@@ -735,9 +737,42 @@ export class Engine extends EventEmitter {
     if (l) { l.handle.stop(); await l.handle.done; }
     const game = this.game(t.game_id), dir = this.dir(t.id);
     if (existsSync(dir)) await this.locked(game.id, async () => g.dropWorktree(game.path, dir, t.id, await g.commitAll(dir, `Denied: ${t.title}`)));
-    // Tasks that needed this one can no longer start.
+    this.holdBack(t, 'was denied');
+  }
+  /** Tasks that needed this one can no longer start. */
+  private holdBack(t: Task, why: string) {
     for (const x of this.d.db.all<Task>(`SELECT * FROM tasks WHERE game_id=? AND status='queued'`, t.game_id))
-      if (JSON.parse(x.depends_on).includes(t.id)) this.setTask(x.id, { status: 'stopped', line: `Needs "${t.title}", which was denied` });
+      if (JSON.parse(x.depends_on).includes(t.id)) this.setTask(x.id, { status: 'stopped', line: `Needs "${t.title}", which ${why}` });
+  }
+  private approvedReview(t: Task) { const r = this.d.db.get<Review>(`SELECT * FROM reviews WHERE task_id=? AND status IN ('approved','undone') ORDER BY id DESC LIMIT 1`, t.id); if (!r) throw new UserError('This was never approved'); return r; }
+  /** What undoing would mean: later work in the same files or built on it, and models, which Studio keeps. */
+  async undoInfo(taskId: number) {
+    const t = this.task(taskId), game = this.game(t.game_id), r = this.approvedReview(t), files = await g.changes(game.path, r.base, r.sha), mine = new Set(files.map((f) => f.path)), a = await g.approvalOf(game.path, taskId), later: string[] = [];
+    if (!a) throw new UserError('This is not in the history of the game any more, so it cannot be undone from here.');
+    for (const id of a.later) {
+      const x = this.d.db.get<Task>('SELECT * FROM tasks WHERE id=? AND game_id=?', id, game.id); if (x?.status !== 'approved') continue; const y = this.approvedReview(x);
+      if (JSON.parse(x.depends_on).includes(taskId) || (await g.changes(game.path, y.base, y.sha)).some((f) => mine.has(f.path))) later.push(x.title);
+    }
+    return { later, models: files.filter((f) => f.status !== 'D' && /\.glb$/i.test(f.path)).map((f) => basename(f.path).replace(/\.glb$/i, '')), placed: mine.has(PLACEMENTS) };
+  }
+  /** Takes approved work out of the game again, or puts it back. Nothing is lost: both are new steps in the game's history. */
+  async undo(taskId: number, back: boolean, note = '') {
+    const first = this.task(taskId), game = this.game(first.game_id), { db } = this.d; note = note.trim();
+    return this.locked(game.id, async () => {
+      const t = this.task(taskId); if (t.status !== (back ? 'undone' : 'approved')) throw new UserError(back ? 'This is not undone' : 'Only approved work can be undone'); const r = this.approvedReview(t);
+      await keepUp(game); const a = await g.approvalOf(game.path, taskId); if (!a || (back && !a.undo)) throw new UserError('This is not in the history of the game any more, so the app cannot do that.');
+      const check = join(this.d.cfg.dataDir, 'builds', `undo-${taskId}.rbxl`);
+      const done = await g.takeOut(game.path, back ? a.undo! : a.sha, `${back ? 'Put back' : 'Undone'}: ${t.title} (task ${t.id})`, !back, async () => {
+        if (this.d.rojo) try { await this.buildPlace(game.path, check); } catch (e: any) { throw new UserError(`Nothing was changed, because the game would not build without it. ${e.message}`); } finally { rmSync(check, { force: true }); }
+      }).catch((e: any) => { throw e instanceof UserError ? e : new UserError(`Nothing was changed: ${e.message}`); });
+      if (!done.ok) throw new UserError(done.files.length ? `Nothing was changed. Work you approved later changed the same lines in ${done.files.join(', ')}. Ask the orchestrator to ${back ? 'bring back' : 'take out'} "${t.title}", so an agent can sort that out.` : 'Nothing was changed: later work already replaced all of it.');
+      db.update('reviews', r.id, { status: back ? 'approved' : 'undone' }); this.setTask(t.id, { status: back ? 'approved' : 'undone', line: back ? 'In the game' : 'Taken out of the game again' });
+      this.event(t, 'owner', back ? 'Put back into the game' : `Undone${note ? `: ${note}` : ''}`); const held = 'was undone';
+      if (back) for (const x of db.all<Task>(`SELECT * FROM tasks WHERE game_id=? AND status='stopped' AND line=?`, game.id, `Needs "${t.title}", which ${held}`)) this.setTask(x.id, { status: 'queued', line: 'Waiting for a free agent' });
+      else this.holdBack(t, held);
+      this.notifyLead(game.id, back ? `[App] The owner put task ${t.id} (${t.title}) back into the game.` : `[App] The owner undid approved task ${t.id} (${t.title}): its changes are out of the game again.${note ? ` Reason: ${note}` : ' No reason given.'} Work that is in progress may still count on it.`, !!note);
+      this.tick(); return { ok: true };
+    });
   }
 
   /** Review contents come from the exact version that was handed in, not from the agent's folder. */
@@ -758,13 +793,25 @@ export class Engine extends EventEmitter {
     try { return world(await text(r.sha, PLACEMENTS), await text(r.base, PLACEMENTS), await text(r.sha, 'default.project.json'), glbs); } catch (e: any) { throw new UserError(e.message); }
   }
   reviewBlob(id: number, path: string) { const r = this.review(id); return g.gitFile(this.game(this.task(r.task_id).game_id).path, r.sha, path); }
-  /** Build a place file to try in Studio: one review version, or the game as approved. */
-  async testPlace(gameId: number, reviewId?: number) {
+  /** Build a place file of the game as approved. */
+  async testPlace(gameId: number) {
     if (!this.d.rojo) throw new UserError('Rojo is not installed, so a place file cannot be built');
-    const game = this.game(gameId); let dir = game.path, name = game.path.split(/[\\/]/).pop()!;
-    if (reviewId !== undefined) { const { t, r } = this.reviewable(reviewId); dir = this.dir(t.id); name += `-task${t.id}-v${r.version}`; }
-    try { return await this.buildLit(dir, join(this.d.cfg.dataDir, 'builds', `${name}.rbxl`), reviewId === undefined ? undefined : game.path); }
-    catch (e: any) { throw new UserError(/being used|denied|os error (5|32)/i.test(e.message) ? 'That place is still open in Studio. Close it there first.' : e.message); }
+    const game = this.game(gameId);
+    try { return await this.buildLit(game.path, join(this.d.cfg.dataDir, 'builds', `${basename(game.path)}.rbxl`)); } catch (e: any) { throw this.stillOpen(e); }
+  }
+  private stillOpen(e: any) { return e instanceof UserError ? e : new UserError(/being used|denied|os error (5|32)|EBUSY|EPERM/i.test(e.message) ? 'That place is still open in Studio. Close it there first.' : e.message); }
+  /** One version to try in Studio, with test data where the game uses datastores. A game whose map is not in its files is tried in a copy of the place saved next to them, which `script` turns into this version. */
+  async tryVersion(reviewId: number): Promise<{ path: string; script?: string; saves: boolean; map: 'files' | 'copy' | 'none'; saved?: number; file: string }> {
+    if (!this.d.rojo) throw new UserError('Rojo is not installed, so a place file cannot be built');
+    const { t, r, game } = this.reviewable(reviewId), out = join(this.d.cfg.dataDir, 'builds', `${basename(game.path)}-task${t.id}-v${r.version}`), own = join(game.path, `${basename(game.path)}.rbxl`), map = !game.imported ? 'files' : existsSync(own) ? 'copy' : 'none', { tests } = this.d;
+    try {
+      for (const f of ['.rbxl', '.rbxlx']) if (existsSync(`${out}${f}.lock`)) throw new UserError('That version is still open in Studio. Close it there first.');
+      await this.buildLit(this.dir(t.id), `${out}.rbxlx`, game.path); const raw = readFileSync(`${out}.rbxlx`, 'utf8'), { xml, found } = tests ? withTestSaves(raw, { url: tests.url, key: tests.saves.key(game.id) }) : { xml: raw, found: false };
+      if (map !== 'copy') { if (found) writeFileSync(`${out}.rbxlx`, xml); return { path: `${out}.rbxlx`, saves: found, map, file: own }; }
+      await this.buildLit(game.path, `${out}-before.rbxlx`); const before = readPlace(readFileSync(`${out}-before.rbxlx`, 'utf8')).items; for (const f of [`${out}-before.rbxlx`, `${out}.rbxlx`]) rmSync(f, { force: true });
+      copyFileSync(own, `${out}.rbxl`); writeFileSync(`${out}.luau`, placeScript(`${t.title}, version ${r.version}`, readPlace(xml).items, before, found));
+      return { path: `${out}.rbxl`, script: `${out}.luau`, saves: found, map, saved: statSync(own).mtimeMs, file: own };
+    } catch (e: any) { throw this.stillOpen(e); }
   }
   // ---------------------------------------------------------------- styles
   /** How a reviewed piece was made: its maker's notes, what the owner asked to change, and pictures. */

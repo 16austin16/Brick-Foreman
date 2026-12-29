@@ -1,4 +1,5 @@
 // Keeps open places in Roblox Studio up to date. A small Studio plugin asks this server, on this PC only, what the approved game looks like.
+import { testSaves } from './testplace.ts';
 import { execFile } from 'node:child_process';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { keyOf, modelsBefore } from './models.ts';
@@ -16,7 +17,7 @@ export const STUDIO_PORT = 4879;
 const FILE = 'BrickForeman.lua', OLD_FILE = 'RobloxGameMaker.lua'; // the app's name until 28 December 2026
 interface Version { rev: string; items: Item[]; skipped: string[]; models: { name: string; key: string; path: string; /** It was in the game before it was imported. */ old?: boolean }[]; /** Left out when the file cannot be read: then nothing is moved. */ placed?: Placement[]; problems: string[] }
 interface Seen { at: number; edited: string[]; models: number; note: string }
-export interface StudioState { installed: boolean; problem: string; connected: { game: number; edited: string[]; models: number; note: string }[] }
+export interface StudioState { /** Games that saved something while a version was tried. */ testData: number[]; installed: boolean; problem: string; connected: { game: number; edited: string[]; models: number; note: string }[] }
 
 /** A place file that says nothing about its lighting counts as an old "Compatibility" one, and Studio shows a message about that each time.
  *  So places get Roblox's current lighting, unless the game chose its own. Syncing leaves this out: plugins may not set it. */
@@ -60,12 +61,15 @@ export function markedProject(dir: string, mark?: string) {
   return project;
 }
 
+/** Games that are tried before they are approved reach their test data here. */
+export const testUrl = (port: number) => `http://localhost:${port}/test-data`;
 export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; pluginsDir?: string; onChange: () => void }) {
   const { cfg, db, rojo } = d, port = d.port ?? STUDIO_PORT, dir = d.pluginsDir ?? process.env.GAME_MAKER_PLUGINS ?? join(process.env.LOCALAPPDATA ?? '', 'Roblox', 'Plugins'), target = join(dir, FILE);
   const saved = db.get<{ value: string }>(`SELECT value FROM settings WHERE key='studio'`);
   /** key: only our own plugin may read the games. id: tells games of different copies of this app apart. */
   const own: { key: string; id: string } = saved ? JSON.parse(saved.value) : { key: randomBytes(24).toString('hex'), id: randomBytes(5).toString('hex') };
   if (!saved) db.run(`INSERT INTO settings(key, value) VALUES('studio', ?)`, JSON.stringify(own));
+  const saves = testSaves(cfg.dataDir, own.key, () => d.onChange());
   const source = () => readFileSync(new URL('./studio-plugin.luau', import.meta.url), 'utf8').replace('__PORT__', String(port)).replace('__KEY__', own.key);
   const installed = () => { try { return readFileSync(target, 'utf8').includes(own.key); } catch { return false; } };
   const mark = (id: number) => `${own.id}-${id}`, seen = new Map<number, Seen>(); let problem = '';
@@ -131,6 +135,7 @@ export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; p
   const same = (a: unknown) => typeof a === 'string' && a.length === own.key.length && timingSafeEqual(Buffer.from(a), Buffer.from(own.key));
   const server = createServer(async (req, res) => {
     try {
+      if (!req.headers.origin && /^(localhost|127\.0\.0\.1):\d+$/.test(req.headers.host ?? '') && req.url === '/test-data') return await saves.answer(req, res);
       // Websites send an Origin and other programs do not know the key.
       if (req.headers.origin || !/^(localhost|127\.0\.0\.1):\d+$/.test(req.headers.host ?? '') || !same(req.headers['x-game-maker-key'])) return json(res, 403, { error: 'This plugin belongs to another copy of Brick Foreman. Set up syncing again in its Settings.' });
       const url = new URL(req.url!, 'http://localhost'), q = url.searchParams;
@@ -163,7 +168,7 @@ export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; p
       return new Promise<void>((ok) => { server.once('listening', ok); server.once('error', () => ok()); server.listen(port, '127.0.0.1'); });
     },
     stop() { clearInterval(watch); server.close(); server.closeAllConnections(); },
-    state: (): StudioState => ({ installed: installed(), problem, connected: [...seen].map(([id, { at: _, ...s }]) => ({ game: id, ...s })) }),
+    state: (): StudioState => ({ installed: installed(), problem, testData: saves.games(), connected: [...seen].map(([id, { at: _, ...s }]) => ({ game: id, ...s })) }),
     install() {
       if (!rojo) throw new Error('Syncing needs Rojo, which is not installed on this PC');
       if (!d.pluginsDir && !process.env.GAME_MAKER_PLUGINS && !existsSync(join(process.env.LOCALAPPDATA ?? '', 'Roblox'))) throw new Error('Roblox Studio is not installed for this Windows user');
@@ -180,7 +185,7 @@ export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; p
       try { await build(project, file); } catch (e) { if (existsSync(file) && /being used|denied|os error (5|32)/i.test(String(e))) return file; throw e; }
       writeFileSync(note(x.id), print(file)); return file;
     },
-    untouched,
+    untouched, tests: { url: testUrl(port), saves },
     async lookBack() { for (const x of db.all<Game>('SELECT * FROM games')) await known(x); },
     installed,
   };

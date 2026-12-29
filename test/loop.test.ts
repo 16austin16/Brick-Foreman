@@ -65,6 +65,20 @@ test('approve puts exactly the reviewed version in the game, then starts what de
   await assert.rejects(x.engine.decide(x.pending(a).id, 'approve', ''), /no longer waiting/);
 });
 
+test('approved work can be undone and put back, unless later work changed the same lines', async () => {
+  const x = setup(async (o, use) => { const n = /First/.test(o.prompt) ? 1 : /Edit/.test(o.prompt) ? 2 : 3; if (n < 3) write(o, 'src/shared/A.luau', `return ${n}\n`); else write(o, 'src/shared/C.luau', 'return 3\n'); await use('submit_for_review', SUB); });
+  const game = await x.engine.createGame('Test Undo'), at = join(game.path, 'src/shared/A.luau'), ok = async (id: number) => { await x.until(id, 'review'); await x.engine.decide(x.pending(id).id, 'approve', ''); };
+  const a = x.add(game.id, 'First'); await assert.rejects(x.engine.undo(a, false), /Only approved/); await ok(a); const c = x.add(game.id, 'Other'); await ok(c);
+  assert.deepEqual(await x.engine.undoInfo(a), { later: [], models: [], placed: false });
+  await x.engine.undo(a, false, 'Not needed'); assert.equal(existsSync(at), false); assert.ok(existsSync(join(game.path, 'src/shared/C.luau')), 'other work stays'); await clean(game.path);
+  assert.deepEqual([x.engine.task(a).status, x.pending(a).status], ['undone', 'undone']); await assert.rejects(x.engine.undo(a, false), /Only approved/);
+  await x.engine.undo(a, true); assert.equal(readFileSync(at, 'utf8'), 'return 1\n'); await x.engine.undo(a, false); await x.engine.undo(a, true); assert.equal(readFileSync(at, 'utf8'), 'return 1\n', 'as often as you like'); await clean(game.path);
+  const b = x.add(game.id, 'Edit', [a]); await ok(b); assert.deepEqual((await x.engine.undoInfo(a)).later, ['Edit']); const head = await git(game.path, 'rev-parse', 'HEAD');
+  await assert.rejects(x.engine.undo(a, false), /Nothing was changed.*src\/shared\/A\.luau/s); assert.equal(await git(game.path, 'rev-parse', 'HEAD'), head); await clean(game.path); assert.equal(x.engine.task(a).status, 'approved');
+  await x.engine.undo(b, false); assert.equal(readFileSync(at, 'utf8'), 'return 1\n');
+  await x.engine.undo(a, false); assert.equal(existsSync(at), false, 'in turn it works');
+});
+
 test('deny leaves the game exactly as it was, keeps the work recoverable and tells later agents why', async () => {
   const x = setup(async (o, use) => { write(o, 'src/shared/Bad.luau', 'x'); await use('submit_for_review', SUB); });
   const game = await x.engine.createGame('Test Two'), before = await git(game.path, 'rev-parse', 'HEAD'), a = x.add(game.id, 'Bad idea'), b = x.add(game.id, 'Needs it', [a]);

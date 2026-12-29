@@ -64,6 +64,6 @@ if (!/ 9 meshes/.test(review(model).checks)) throw new Error('The crate should b
 await e.decide(review(model).id, 'change', 'Make it gold instead'); await until(model, 'review');
 console.log('model version', review(model).version, review(model).checks);
 e.answer((e.state(1).questions[0] as any).id, 'Keep them'); await until(script, 'review');
-console.log('script checks:', review(script).checks, '\nplace:', await e.testPlace(1, review(script).id));
+console.log('script checks:', review(script).checks, '\nplace:', (await e.tryVersion(review(script).id)).path);
 add('Second question', 'scripter', 'Asks something.'); e.tick(); await until(3, 'waiting');
 db.close(); process.exit(0);
