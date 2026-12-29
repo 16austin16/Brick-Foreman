@@ -28,8 +28,8 @@ test('a Codex agent has only our tools, every call passes the gate, and it can b
   codexEnv(root); const toml = join(root, 'codex', 'config.toml'); // the real settings, plus the stand-in as the server to use
   writeFileSync(toml, `model_provider = "fake"\n${readFileSync(toml, 'utf8')}\n[model_providers.fake]\nname = "fake"\nbase_url = "http://127.0.0.1:${(server.address() as any).port}/v1"\nwire_api = "responses"\nrequires_openai_auth = false\n`);
   const run = codexRunner(() => exe, () => codexEnv(root)), events: AgentEvent[] = []; let submitted = '';
-  const go = (prompt: string, resume?: string) => run({ cwd: dir, prompt, resume, system: 'You are the Scripter.', model: 'gpt-test', maxTurns: 20, files: ['Read', 'Write', 'Edit', 'Glob', 'Grep'], gate: makeGate(dir, { write: true }),
-    tools: [{ name: 'submit_for_review', description: 'Hand in', schema: { summary: z.string() }, run: (a) => { submitted = a.summary; return 'Submitted.'; } }], onEvent: (e) => events.push(e) }).done;
+  let during = () => {}, handle: ReturnType<typeof run>; const go = (prompt: string, resume?: string) => (handle = run({ cwd: dir, prompt, resume, system: 'You are the Scripter.', model: 'gpt-test', maxTurns: 20, files: ['Read', 'Write', 'Edit', 'Glob', 'Grep'], gate: makeGate(dir, { write: true }),
+    tools: [{ name: 'submit_for_review', description: 'Hand in', schema: { summary: z.string() }, run: async (a) => { submitted = a.summary; during(); await new Promise((r) => setTimeout(r, 300)); return 'Submitted.'; } }], onEvent: (e) => events.push(e) })).done;
   const call = (name: string, a: object, i: number) => ({ type: 'function_call', id: `f${i}`, call_id: `c${i}`, name, arguments: JSON.stringify(a) });
   steps.push({ ...call('request_user_input', { questions: [{ id: 'a', header: 'A', question: 'A?', options: [{ label: 'x', description: 'x' }, { label: 'y', description: 'y' }] }] }, 0), namespace: 'message_user' }, call('Edit', { file_path: 'a.luau', old_string: '1', new_string: '2' }, 1), call('Write', { file_path: '../escaped.txt', content: 'x' }, 2), call('Read', { file_path: join(root, 'codex', 'config.toml') }, 3), call('submit_for_review', { summary: 'It works' }, 4));
   const r = await go('Do the task'); assert.equal(r.error, undefined); assert.deepEqual(r.used, { cost: null, input: 10 * asked.length, cached: 0, output: asked.length }); const first = asked.length; assert.ok(r.ok);
@@ -43,6 +43,8 @@ test('a Codex agent has only our tools, every call passes the gate, and it can b
   const again = await go('One more thing', (id as any).id); assert.equal(again.error, undefined); assert.equal(again.used!.output, asked.length, `the count goes on from the ${first} before`);
   assert.match(JSON.stringify(asked.at(-1).input), /Do the task.*One more thing.*return 2/s, 'it remembers the first run and still has its tools');
   assert.deepEqual((asked.at(-1).tools ?? []).map((t: any) => t.name ?? t.type).sort(), names);
+  during = () => assert.ok(handle.push('Also make it blue')); steps.push(call('submit_for_review', { summary: 'x' }, 6)); assert.equal((await go('Third', (id as any).id)).error, undefined);
+  assert.deepEqual(events.filter((e) => e.kind === 'read'), [{ kind: 'read', texts: ['Also make it blue'] }], 'the app hears that a message sent meanwhile was handed over'); assert.match(JSON.stringify(asked.at(-1).input), /Also make it blue/);
 });
 
 test('without a sign-in it says so', { skip: !exe && 'Codex is not downloaded', timeout: 30_000 }, async () => {

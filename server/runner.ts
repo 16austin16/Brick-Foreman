@@ -9,6 +9,7 @@ export interface AppTool { name: string; description: string; schema: ZodRawShap
 export type AgentEvent =
   | { kind: 'session'; id: string } | { kind: 'delta'; text: string } | { kind: 'text'; text: string }
   | { kind: 'compacted' } // the older part of the conversation was replaced by a summary
+  | { kind: 'read'; texts: string[] } // messages that arrived while it worked, and have now been handed over
   | { kind: 'tool'; name: string; input: any } | { kind: 'problem'; text: string } | { kind: 'image'; data: string; mime: string };
 export interface RunOptions {
   cwd: string; prompt: string; resume?: string; system: string; model: string; maxTurns: number; files: string[];
@@ -63,6 +64,7 @@ export const claudeRunner = (program: ClaudeProgram): Runner => (o) => {
   const queue: string[] = [];
   let open = true, stopped = false, turnOver = false, wake = () => {}, used: Total | undefined, asking: ReturnType<typeof query> | undefined;
 
+  const hand = () => { const texts = queue.splice(0); o.onEvent({ kind: 'read', texts }); return texts.join('\n\n'); };
   // One message starts the turn. Messages that arrive meanwhile are handed over after the agent's next tool call
   // (the hook below); any still left when the turn ends start another turn.
   async function* input() {
@@ -71,7 +73,7 @@ export const claudeRunner = (program: ClaudeProgram): Runner => (o) => {
       while (open && !turnOver) await new Promise<void>((r) => { wake = r; });
       if (!open) return;
       turnOver = false;
-      yield user(queue.splice(0).join('\n\n'));
+      yield user(hand());
     }
   }
 
@@ -98,7 +100,7 @@ export const claudeRunner = (program: ClaudeProgram): Runner => (o) => {
                 : { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: v.reason } };
             }] }],
             PostToolUse: [{ hooks: [async () => queue.length
-              ? { hookSpecificOutput: { hookEventName: 'PostToolUse' as const, additionalContext: `New message for you, sent while you were working:\n${queue.splice(0).join('\n\n')}` } } : {}] }],
+              ? { hookSpecificOutput: { hookEventName: 'PostToolUse' as const, additionalContext: `New message for you, sent while you were working:\n${hand()}` } } : {}] }],
           },
         },
       });

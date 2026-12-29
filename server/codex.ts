@@ -84,7 +84,7 @@ export const codexRunner = (program: () => string | null, env: () => Record<stri
   const schema = (s: z.ZodRawShape) => { const { $schema: _, ...j } = z.toJSONSchema(z.object(s), { io: 'input' }) as any; return j; };
 
   const input = (text: string) => [{ type: 'text', text, text_elements: [] }];
-  const steer = async (text: string) => { try { await conn!.call('turn/steer', { threadId: thread, input: input(text), expectedTurnId: turn }); } catch { queue.push(text); } };
+  const steer = async (text: string) => { try { await conn!.call('turn/steer', { threadId: thread, input: input(text), expectedTurnId: turn }); o.onEvent({ kind: 'read', texts: [text] }); } catch { queue.push(text); } };
 
   const done = (async (): Promise<RunResult> => {
     let error: string | undefined;
@@ -120,7 +120,7 @@ export const codexRunner = (program: () => string | null, env: () => Record<stri
           if (method === 'turn/completed') {
             turn = null; const e = p.turn.error;
             if (p.turn.status !== 'completed') return finish(e?.codexErrorInfo === 'unauthorized' ? SIGNED_OUT_CODEX : e?.message ?? 'Codex stopped before it was finished.');
-            if (queue.length) conn!.call('turn/start', { threadId: thread, input: input(queue.splice(0).join('\n\n')) }).then((r) => { turn = r.turn.id; }, (x) => finish(x.message));
+            if (queue.length) { const texts = [...queue]; queue.length = 0; conn!.call('turn/start', { threadId: thread, input: input(texts.join('\n\n')) }).then((r) => { turn = r.turn.id; o.onEvent({ kind: 'read', texts }); }, (x) => { queue.unshift(...texts); finish(x.message); }); }
             else { open = false; finish(); }
           }
         },

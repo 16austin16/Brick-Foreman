@@ -181,6 +181,7 @@ const routes: [string, RegExp, Handler][] = [
     if (!/^image\/(png|jpeg)$/.test(q.headers['content-type'] ?? '')) throw new UserError('Only PNG and JPG pictures can be added');
     const parts: Buffer[] = []; let size = 0; for await (const c of q) { size += c.length; if (size > 20e6) throw new UserError('That picture is too big. Up to 20 MB works.'); parts.push(c); } return engine.addPicture(id, Buffer.concat(parts));
   }],
+  ['POST', /^\/api\/games\/(\d+)\/chat\/unread$/, async (q, _r, id) => { await body(q); engine.sendUnread(id); return {}; }],
   ['POST', /^\/api\/games\/(\d+)\/chat\/stop$/, async (q, _r, id) => { await body(q); engine.stopLead(id); return {}; }],
   ['POST', /^\/api\/games\/(\d+)\/place$/, async (q, _r, id) => { const b = await body(q); const p = b.reviewId === undefined && studioSync.installed() ? await studioSync.place(engine.game(id)).catch((e) => { throw new UserError(e.message); }) : await engine.testPlace(id, b.reviewId); execFile('explorer.exe', [p]); return { path: p }; }],
   ['POST', /^\/api\/questions\/(\d+)\/close$/, async (q, _r, id) => { await body(q); engine.dismiss(id); return {}; }],

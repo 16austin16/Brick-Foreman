@@ -22,12 +22,13 @@ const cleanup: (() => void)[] = [];
 after(() => cleanup.reverse().forEach((f) => f()));
 type Script = (o: RunOptions, use: (tool: string, args: any) => Promise<string>, stopped: Promise<void>) => Promise<unknown>;
 
-function setup(script: Script, o: { maxAgents?: number; vf?: any; review?: boolean; draw?: any; blender?: any; gone?: Set<string> } = {}) {
+function setup(script: Script, o: { maxAgents?: number; vf?: any; review?: boolean; draw?: any; blender?: any; gone?: Set<string>; lead?: Runner } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'rgm-'));
   const cfg = loadConfig({ dataDir: join(root, 'data'), libraryDir: join(root, 'library'), gamesDir: join(root, 'games'), maxAgents: o.maxAgents ?? 2, review: o.review ?? false });
   const db = openDb(join(cfg.dataDir, 't.db')); const runs: RunOptions[] = [];
   const runner: Runner = (r) => {
     runs.push(r); if (r.resume && o.gone?.has(r.resume)) return { push: () => false, stop: () => {}, done: Promise.resolve({ ok: false, stopped: false, lost: true, error: 'No conversation found', undelivered: [] }) };
+    if (o.lead && !r.tools.some((t) => ['submit_for_review', 'finish_check'].includes(t.name))) return o.lead(r);
     let stop = () => {}, wasStopped = false; const stopped = new Promise<void>((ok) => { stop = () => { wasStopped = true; ok(); }; });
     r.onEvent({ kind: 'session', id: `s${runs.length}` });
     const use = async (n: string, a: any) => r.tools.find((t) => t.name === n)!.run(a) as Promise<string>;
@@ -240,6 +241,22 @@ test('what is in a game can be kept in the library and used in another game', as
   await ask(); x.engine.answer((x.engine.state(three.id).questions[0] as any).id, 'No'); assert.equal(existsSync(join(three.path, 'Assets/Models/Red Car')), false); await ask(); x.engine.answer((x.engine.state(three.id).questions[1] as any).id, 'Add it');
   for (let i = 0; i < 300 && !x.runs.some((r) => /in the game now, as ReplicatedStorage\.Models\.Red Car/.test(r.prompt)); i++) await new Promise((r) => setTimeout(r, 20)); assert.ok(existsSync(join(three.path, 'Assets/Models/Red Car/Red Car.glb'))); assert.ok(x.runs.some((r) => /in the game now, as/.test(r.prompt)));
   assert.equal(x.engine.models.change('car', { name: 'Race Car', about: 'Fast' }).name, 'Race Car'); assert.throws(() => x.engine.models.get('../styles'), /no such model/); x.engine.models.remove('car'); assert.equal(x.engine.models.list().length, 0); assert.ok(readdirSync(join(x.cfg.libraryDir, 'removed')).some((f) => f.startsWith('model-car')));
+});
+
+test('what the orchestrator did not read survives Stop, an error, closing the app and removing the game, and is told once', async () => {
+  let now: { o: RunOptions; queue: string[]; end: (r: Partial<RunResult>) => void } | undefined;
+  const lead: Runner = (o) => {
+    let open = true, end = (_r: Partial<RunResult>) => {}; const queue: string[] = [], done = new Promise<RunResult>((ok) => { end = (r) => { open = false; now = undefined; ok({ ok: !r.error && !r.stopped, stopped: false, undelivered: queue.splice(0), ...r }); }; });
+    now = { o, queue, end }; return { push: (t) => open && !!queue.push(t), stop: () => { open = false; setTimeout(() => end({ stopped: true }), 30); }, done };
+  };
+  const x = setup(async () => {}, { lead }), game = await x.engine.createGame('Unread'), id = game.id, rest = () => new Promise((r) => setTimeout(r, 60)), left = () => x.engine.state(id).unread, prompts = () => x.runs.map((r) => r.prompt);
+  x.engine.chat(id, 'one'); now!.o.onEvent({ kind: 'text', text: 'On it' }); x.engine.chat(id, 'two'); x.engine.chat(id, 'three'); now!.o.onEvent({ kind: 'read', texts: now!.queue.splice(0, 1) }); assert.equal(left(), 0, 'nothing to say while it works');
+  x.engine.stopLead(id); await rest(); assert.equal(left(), 1); assert.equal(x.runs.length, 1, 'Stop does not start it again');
+  const second = new Engine({ cfg: x.cfg, db: x.db, runner: (o) => { x.runs.push(o); return lead(o); }, trends: {} as any, vf: {} as any, models: () => ({ claude: CLAUDE_MODELS, codex: [] }) }); // the app, opened again
+  assert.equal(second.state(id).unread, 1); second.chat(id, 'four'); assert.equal(prompts().at(-1), 'three\n\nfour'); now!.end({}); await rest(); assert.equal(left(), 0); assert.equal(x.runs.length, 2);
+  x.engine.chat(id, 'five'); x.engine.stopLead(id); await rest(); assert.equal(left(), 1, 'stopped before it did anything'); x.engine.sendUnread(id); assert.equal(prompts().at(-1), 'five'); now!.end({ error: 'No internet' }); await rest(); assert.equal(left(), 1);
+  x.engine.sendUnread(id); now!.o.onEvent({ kind: 'delta', text: 'O' }); x.engine.stopLead(id); x.engine.chat(id, 'six'); await rest(); assert.equal(prompts().at(-1), 'six', 'written after Stop: it starts again'); now!.end({}); await rest(); assert.equal(left(), 0); const n = x.runs.length;
+  x.engine.chat(id, 'seven'); await x.engine.removeGame(id); assert.equal(x.runs.length, n + 1); x.engine.putBack(id); assert.equal(left(), 1); x.engine.sendUnread(id); assert.equal(prompts().at(-1), 'seven'); now!.end({}); await rest(); assert.equal(left(), 0);
 });
 
 test('a game can leave the app and come back, with its files, chat and tasks as they were', async () => {

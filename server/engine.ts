@@ -37,11 +37,14 @@ type Live = { handle: RunHandle; since: number; checking?: boolean };
 const MAX_RETURNS = 2, MAX_PICTURES = 8, MADE = 'Made an image';
 
 export interface IdleAgent { key: string; name: string; about: string; runsOn: string }
+interface Unread { text: string; owner: boolean }
 export class Engine extends EventEmitter {
   private d: Deps;
   private live = new Map<number, Live>();
   private lead = new Map<number, RunHandle>();
-  private leadInbox = new Map<number, string[]>();
+  /** Games whose orchestrator was told something after it was stopped: that starts it again. */
+  private leadAgain = new Set<number>();
+  private leaving = new Set<number>();
   private leadSince = new Map<number, number>();
   private leadText = new Map<number, string>();
   private locks = new Map<number, Promise<unknown>>();
@@ -130,10 +133,13 @@ export class Engine extends EventEmitter {
   }
   /** Takes a game out of the app. Its folder, its files and its backups are not touched, and its chat and tasks are kept so it can be put back. */
   async removeGame(gameId: number) {
-    this.game(gameId); const { db } = this.d;
+    this.game(gameId); this.leaving.add(gameId); try { await this.takeOut(gameId); } finally { this.leaving.delete(gameId); }
+  }
+  private async takeOut(gameId: number) {
+    const { db } = this.d;
     const busy = () => this.lead.has(gameId) || [...this.live.keys(), ...this.starting].some((id) => this.task(id).game_id === gameId);
     for (let i = 0; ; i++) {
-      this.leadInbox.delete(gameId); if (i % 20 === 0) this.stopLead(gameId);
+      if (i % 20 === 0) this.stopLead(gameId);
       for (const t of db.all<Task>(`SELECT * FROM tasks WHERE game_id=? AND status IN ('queued','waiting','running','checking')`, gameId)) if (i % 20 === 0 || t.status === 'queued') this.stop(t.id);
       await new Promise((r) => setTimeout(r, i ? 100 : 0)); if (!busy() && !db.get(`SELECT 1 FROM tasks WHERE game_id=? AND status IN ('queued','running')`, gameId)) break;
       if (i > 300) throw new UserError('An agent is still busy in this game and does not stop. Try again in a moment.');
@@ -186,7 +192,7 @@ export class Engine extends EventEmitter {
   state(gameId: number) {
     const { db } = this.d, game = this.game(gameId), now = Date.now();
     return {
-      game, leadBusy: this.lead.has(gameId), leadSince: this.leadSince.get(gameId) ?? null, leadText: this.leadText.get(gameId) ?? '', maxAgents: this.settings.get().maxAgents, idle: this.idleAgents(), now, studio: this.d.desk?.state() ?? { using: null, waiting: [] },
+      game, leadBusy: this.lead.has(gameId), unread: this.lead.has(gameId) || this.leadSignedOut.has(gameId) ? 0 : this.unread(gameId).filter((u) => u.owner).length, leadSince: this.leadSince.get(gameId) ?? null, leadText: this.leadText.get(gameId) ?? '', maxAgents: this.settings.get().maxAgents, idle: this.idleAgents(), now, studio: this.d.desk?.state() ?? { using: null, waiting: [] },
       messages: db.all('SELECT * FROM (SELECT * FROM messages WHERE game_id=? ORDER BY id DESC LIMIT 300) ORDER BY id', gameId),
       tasks: db.all<Task>('SELECT * FROM tasks WHERE game_id=? ORDER BY id', gameId).map((t) => ({ ...t, agent: this.maker(t).name, busy: this.live.has(t.id), since: this.live.get(t.id)?.since ?? null })),
       reviews: db.all('SELECT r.* FROM reviews r JOIN tasks t ON t.id=r.task_id WHERE t.game_id=? ORDER BY r.id', gameId),
@@ -203,15 +209,23 @@ export class Engine extends EventEmitter {
     if (!text && !files.length) throw new UserError('Write something first');
     this.say(gameId, 'user', text, pictures); if (files.length) text = `${text || 'The owner sent this without words.'}\n\n[App] The owner added ${files.length === 1 ? 'a picture' : `${files.length} pictures`}. Look with Read before answering:\n${files.join('\n')}`; const open = this.d.db.all<Question>('SELECT * FROM questions WHERE game_id=? AND task_id IS NULL AND answer IS NULL ORDER BY id', gameId);
     for (const q of open) this.d.db.update('questions', q.id, { answer: '(answered in a message)' });
-    this.tellLead(gameId, open.length ? `${text}\n\n[App] The owner wrote this instead of answering your open question${open.length > 1 ? 's' : ''}: ${open.map((q) => `"${q.question}"`).join(', ')}. The card is closed. Take the message as the answer if it fits, and ask again only if you still need to know.` : text);
+    this.tellLead(gameId, open.length ? `${text}\n\n[App] The owner wrote this instead of answering your open question${open.length > 1 ? 's' : ''}: ${open.map((q) => `"${q.question}"`).join(', ')}. The card is closed. Take the message as the answer if it fits, and ask again only if you still need to know.` : text, true);
   }
-  private tellLead(gameId: number, text: string) {
+  /** What the orchestrator has not read yet. Kept with the game, so neither Stop nor closing the app loses it. */
+  private unread(gameId: number): Unread[] { return JSON.parse(this.d.db.get<{ unread: string | null }>('SELECT unread FROM games WHERE id=?', gameId)?.unread || '[]'); }
+  private hold(gameId: number, text: string, owner: boolean) { this.d.db.update('games', gameId, { unread: JSON.stringify([...this.unread(gameId), { text, owner }]) }); }
+  private wasRead(gameId: number, texts: string[]) {
+    const left = this.unread(gameId); for (const x of texts) { const i = left.findIndex((u) => u.text === x); if (i >= 0) left.splice(i, 1); }
+    this.d.db.update('games', gameId, { unread: left.length ? JSON.stringify(left) : null });
+  }
+  /** Starts the orchestrator on what it was sent but did not read. */
+  sendUnread(gameId: number) { this.game(gameId); if (!this.lead.has(gameId)) this.runLead(gameId); }
+  private tellLead(gameId: number, text: string, /** The owner said this, not the app. */ owner = false) {
     // Closing a card does not start the orchestrator; it hears about it with the next thing it is told.
     const closed = this.d.db.all<Question>(`SELECT * FROM questions WHERE game_id=? AND task_id IS NULL AND answer='(closed)' ORDER BY id`, gameId);
     if (closed.length) { this.d.db.run(`UPDATE questions SET answer='(closed, told)' WHERE game_id=? AND task_id IS NULL AND answer='(closed)'`, gameId); text = `${text}\n\n[App] The owner closed without answering: ${closed.map((q) => `"${q.question}"`).join(', ')}. Do not ask that again unless you cannot go on without it.`; }
-    if (this.lead.get(gameId)?.push(text)) return;
-    this.leadInbox.set(gameId, [...(this.leadInbox.get(gameId) ?? []), text]);
-    if (!this.lead.has(gameId)) this.runLead(gameId);
+    this.hold(gameId, text, owner); const lead = this.lead.get(gameId);
+    if (!lead) this.runLead(gameId); else if (!lead.push(text)) this.leadAgain.add(gameId);
   }
   /** What was said in the chat and answered on cards lately, for an orchestrator that was not there. */
   private history(gameId: number) {
@@ -222,9 +236,8 @@ export class Engine extends EventEmitter {
     return [...said, ...cards].sort((a, b) => a.at - b.at).slice(-60).map((x) => x.text).join('\n');
   }
   private runLead(gameId: number) {
-    const game = this.game(gameId), prompt = (this.leadInbox.get(gameId) ?? []).join('\n\n');
-    this.leadInbox.delete(gameId);
-    if (!prompt) return;
+    const game = this.game(gameId), held = this.unread(gameId).map((u) => u.text), prompt = held.join('\n\n');
+    this.leadAgain.delete(gameId); if (!prompt || this.leaving.has(gameId)) return;
     const { ai, maxAgents, crew } = this.settings.get(), since = Date.now(), { provider, model, effort } = ai.orchestrator, resume = (game.provider ?? 'claude') === provider ? game.session_id ?? undefined : undefined;
     // A conversation cannot move between Claude and Codex, and an old one may be gone, so a new one starts with what was said here.
     const before = !resume && (game.session_id || game.imported) ? this.history(gameId) : '', settled = this.d.db.all<{ text: string }>('SELECT text FROM decisions WHERE game_id=? ORDER BY id', gameId).map((x) => x.text);
@@ -233,7 +246,8 @@ export class Engine extends EventEmitter {
       cwd: game.path, prompt: before ? `You are taking over this conversation. The last messages, for context:\n${before}\n\nUse list_tasks for the state of the work. New:\n${prompt}` : prompt, resume, system: ORCHESTRATOR(game.name, { maxAgents, crew: crew.map((k) => ({ ...k, runsOn: this.runsOn(k) })), images: !!this.d.draw, settled, runsOn: { scripter: this.runsOn(ai.scripter), modeler: this.runsOn(ai.modeler) }, styles: this.styles.list(), models: this.models.list() }), model, effort, maxTurns: 60,
       files: ['Read', 'Glob', 'Grep'], tools: [...this.leadTools(gameId), ...this.chatImageTool(gameId)], gate: makeGate(game.path, { write: false, read: [this.pictureDir(gameId)] }),
       onEvent: (e) => {
-        if (e.kind === 'text' || e.kind === 'tool') didAnything = true;
+        if (!didAnything && ['delta', 'text', 'tool'].includes(e.kind)) { didAnything = true; this.wasRead(gameId, held); }
+        if (e.kind === 'read') this.wasRead(gameId, e.texts);
         if (e.kind === 'session') this.d.db.update('games', gameId, { session_id: e.id, provider });
         if (e.kind === 'delta') { this.leadText.set(gameId, (this.leadText.get(gameId) ?? '') + e.text); this.emit('delta', { gameId, text: e.text }); }
         if (e.kind === 'text') { this.leadText.delete(gameId); this.say(gameId, 'assistant', e.text); }
@@ -245,18 +259,17 @@ export class Engine extends EventEmitter {
       this.lead.delete(gameId); this.leadSince.delete(gameId); this.leadText.delete(gameId);
       this.used({ who: 'orchestrator', name: 'Orchestrator', session: this.game(gameId).session_id, game: gameId, task: null }, ai.orchestrator, since, r.used);
       if (r.lost && !didAnything) { // '' is neither Claude nor Codex, so the next run starts anew with the history
-        this.d.db.update('games', gameId, { session_id: game.session_id, provider: '' }); this.leadInbox.set(gameId, [prompt, ...r.undelivered, ...(this.leadInbox.get(gameId) ?? [])]);
+        this.d.db.update('games', gameId, { session_id: game.session_id, provider: '' });
         this.say(gameId, 'app', 'The orchestrator\'s old conversation is no longer on this PC, so it started a new one from the chat you see here. Decisions and tasks are all still there.'); return this.runLead(gameId);
       }
       const out = signedOutOf(r.error);
       if (out && !didAnything) {
         this.leadSignedOut.set(gameId, out); this.emit('signed-out', out);
         this.say(gameId, 'app', `${r.error} Your message is kept and is sent as soon as you sign in.`);
-      } else if (r.error) this.say(gameId, 'app', `The orchestrator stopped: ${r.error}${didAnything ? '' : ' Your message was not lost: it goes along with the next one you send.'}`);
-      if (r.error && !didAnything) { this.d.db.update('games', gameId, { session_id: game.session_id, provider: game.provider }); this.leadInbox.set(gameId, [prompt, ...(this.leadInbox.get(gameId) ?? [])]); }
-      if (r.undelivered.length && !r.stopped) this.leadInbox.set(gameId, [...r.undelivered, ...(this.leadInbox.get(gameId) ?? [])]);
+      } else if (r.error) this.say(gameId, 'app', `The orchestrator stopped: ${r.error}${didAnything ? '' : ' Your message was not lost.'}`);
+      if (!didAnything) { if (r.ok) this.wasRead(gameId, held); else this.d.db.update('games', gameId, { session_id: game.session_id, provider: game.provider }); }
       this.changed(gameId);
-      if (this.leadInbox.has(gameId) && !r.error) this.runLead(gameId);
+      if (!r.error && (!r.stopped || this.leadAgain.has(gameId))) this.runLead(gameId); // only if something is unread
     });
   }
   stopLead(gameId: number) { this.lead.get(gameId)?.stop(); }
@@ -362,8 +375,8 @@ export class Engine extends EventEmitter {
     const act = q.action ? JSON.parse(q.action) : null;
     if (act?.maxAgents && answer === act.label) this.setSettings({ maxAgents: act.maxAgents });
     const text = `The owner answered your question "${q.question}": ${answer}`;
-    if (act?.addModel && answer === act.label) this.useModel(q.game_id, act.addModel, false).then((file) => this.tellLead(q.game_id, `${text}\n[App] It is in the game now, as ReplicatedStorage.Models.${file}.`), (e) => this.tellLead(q.game_id, `${text}\n[App] It could not be added: ${e.message}`));
-    else if (q.task_id === null) this.tellLead(q.game_id, text);
+    if (act?.addModel && answer === act.label) this.useModel(q.game_id, act.addModel, false).then((file) => this.tellLead(q.game_id, `${text}\n[App] It is in the game now, as ReplicatedStorage.Models.${file}.`, true), (e) => this.tellLead(q.game_id, `${text}\n[App] It could not be added: ${e.message}`, true));
+    else if (q.task_id === null) this.tellLead(q.game_id, text, true);
     else { const t = this.task(q.task_id); this.event(t, 'owner', `Answered: ${answer}`); this.deliver(t.id, text); }
     this.changed(q.game_id);
   }
@@ -581,7 +594,7 @@ export class Engine extends EventEmitter {
   /** Orchestrator updates cost usage, so they ride along with its next turn unless something needs a decision. */
   private notifyLead(gameId: number, text: string, now = false) {
     if (now) return this.tellLead(gameId, text);
-    if (!this.lead.get(gameId)?.push(text)) this.leadInbox.set(gameId, [...(this.leadInbox.get(gameId) ?? []), text]);
+    this.hold(gameId, text, false); this.lead.get(gameId)?.push(text);
   }
 
   private onAgentEvent(t: Task, e: AgentEvent, dir: string, provider: Provider) {
