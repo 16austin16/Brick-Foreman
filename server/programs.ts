@@ -1,5 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { once } from 'node:events';
 import { createWriteStream, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statfsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { Modeling } from './settings.ts';
@@ -60,7 +61,7 @@ export function programs({ dataDir, chosen, mcpServer, changed, ask = fetch, pla
       const to = join(tools, p.name); zip = `${to}.zip`; tmp = `${to}.part`; const res = await ask(p.url); if (!res.ok || !res.body) throw new Error(`the server answered ${res.status}`);
       const size = Number(res.headers.get('content-length')) || 0, free = statfsSync(tools); if (size && free.bavail * free.bsize < size * 5) throw new Error(`there is not enough free space on this drive. It needs about ${Math.ceil(size * 5 / 1e9)} GB`);
       const hash = createHash('sha256'), file = createWriteStream(zip); let got = 0, broken: Error | undefined; file.on('error', (e) => { broken = e; });
-      for await (const c of res.body as any) { if (broken) break; hash.update(c); got += c.length; if (!file.write(c)) await new Promise<void>((ok) => { file.once('drain', ok); file.once('error', () => ok()); }); say('downloading', size ? Math.floor(got / size * 100) : null); }
+      for await (const c of res.body as any) { if (broken) break; hash.update(c); got += c.length; if (!file.write(c)) await once(file, 'drain').catch(() => {}); say('downloading', size ? Math.floor(got / size * 100) : null); }
       await new Promise<void>((ok) => { if (broken) ok(); else { file.once('close', ok); file.end(); } }); if (broken) throw broken;
       if (hash.digest('hex') !== p.sha256) throw new Error('the download was damaged');
       say('unpacking', null); rmSync(tmp, { recursive: true, force: true }); mkdirSync(tmp);

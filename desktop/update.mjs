@@ -1,5 +1,6 @@
 // Keeps an installed copy up to date from the releases on GitHub. Nothing here installs anything by itself: main.mjs does, when the app closes.
 import { createHash } from 'node:crypto';
+import { once } from 'node:events';
 import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -38,7 +39,7 @@ export function updater({ version, dir, changed, feed = FEED, start, ask = fetch
     ready = null; set({ state: 'loading', next: got.version, percent: 0 }); mkdirSync(dir, { recursive: true });
     const part = `${file}.part`, r = await ask(got.url); if (!r.ok || !r.body) throw new Error(`GitHub answered ${r.status}`);
     const size = Number(r.headers.get('content-length')) || 0, out = createWriteStream(part), h = createHash('sha256'); let done = 0, broken = null; out.on('error', (e) => { broken = e; });
-    for await (const c of r.body) { if (broken) break; h.update(c); done += c.length; if (!out.write(c)) await new Promise((ok) => { out.once('drain', ok); out.once('error', ok); }); const percent = size ? Math.floor(done / size * 100) : null; if (percent !== now.percent) set({ percent }); }
+    for await (const c of r.body) { if (broken) break; h.update(c); done += c.length; if (!out.write(c)) await once(out, 'drain').catch(() => {}); const percent = size ? Math.floor(done / size * 100) : null; if (percent !== now.percent) set({ percent }); }
     await new Promise((ok) => { if (broken) ok(); else { out.once('close', ok); out.end(); } }); if (broken) throw broken;
     if (h.digest('hex') !== got.sha256) { rmSync(part, { force: true }); throw new Error('the download was damaged'); }
     renameSync(part, file); ready = { ...got, file }; set({ state: 'ready', percent: null });
