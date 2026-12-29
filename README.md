@@ -98,6 +98,10 @@ Then open the **Brick Foreman** shortcut that appears in the folder. A copy like
 
 The app runs Claude through Claude Code or your own API key. If you want to offer it to others, read Anthropic's [rules](https://code.claude.com/docs/en/legal-and-compliance) first.
 
-No license has been chosen yet, so for now all rights are reserved. `server/vendor/jpeg-decoder.cjs` is under the Apache License 2.0.
+## License
+
+Brick Foreman is under the [MIT License](LICENSE): use it, change it, share it or sell it, as long as the license text stays with it.
+
+Parts made by others keep their own terms: `server/vendor/luau` (MIT), `server/vendor/jpeg-decoder.cjs` (Apache License 2.0), and the packages in `package.json`. One of those, Anthropic's Claude Agent SDK, is not open source and follows Anthropic's rules linked above.
 
 Brick Foreman is not made or endorsed by Roblox, Anthropic or OpenAI.

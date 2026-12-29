@@ -23,7 +23,7 @@ const [app] = await packager({
 });
 for (const f of readdirSync(join(app, 'locales'))) if (f !== 'en-US.pak') rmSync(join(app, 'locales', f)); // the app is in English
 // Nothing of this PC may be inside.
-const code = join(app, 'resources', 'app'), top = readdirSync(code).sort().join(); if (top !== 'claude-program.json,desktop,dist,node_modules,package.json,server') throw new Error(`Something unexpected would be in the installer: ${top}`);
+const code = join(app, 'resources', 'app'), top = readdirSync(code).sort().join(); if (top !== 'LICENSE,claude-program.json,desktop,dist,node_modules,package.json,server') throw new Error(`Something unexpected would be in the installer: ${top}`);
 if (existsSync(join(code, 'node_modules', CLAUDE))) throw new Error('The Claude program is still inside');
 const [file] = (await installer({
   prepackaged: app, projectDir: root, win: ['nsis'], x64: true, publish: 'never',

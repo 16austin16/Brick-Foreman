@@ -1,6 +1,7 @@
 {
   "name": "brick-foreman-share",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "deploy": "wrangler deploy",
