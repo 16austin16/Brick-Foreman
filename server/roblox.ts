@@ -71,7 +71,7 @@ export function roblox({ db, dataDir, build, changed, animations: motions, untou
     const v: any = await r.json().catch(() => ({})); if (r.ok) return v;
     const said = String(v.message ?? v.errors?.[0]?.message ?? '').slice(0, 300);
     if (r.status === 401 && /key/i.test(said)) { keyInfo = { ...keyInfo, state: 'bad' }; changed(); }
-    throw Object.assign(new Error(`Could not ${what}: ${r.status === 401 ? 'Roblox does not accept your API key.' : r.status === 403 ? `your account or your API key is not allowed to do this.${said ? ` (${said})` : ''}` : r.status === 409 && /^\/(game-passes|developer-products)\//.test(path) ? said || 'it clashes with something Roblox has already. Check the list and try again.' : r.status === 409 ? 'the game is open in Studio with Team Create. Close it there first.' : r.status === 429 ? 'that was too often. Wait a minute.' : said || `Roblox answered ${r.status}`}`), { unsure: r.status >= 500 });
+    throw Object.assign(new Error(`Could not ${what}: ${r.status === 401 ? 'Roblox does not accept your API key.' : r.status === 403 ? `your account or your API key is not allowed to do this.${said ? ` (${said})` : ''}` : r.status === 409 && /^\/(game-passes|developer-products)\//.test(path) ? said || 'it clashes with something Roblox has already. Check the list and try again.' : r.status === 409 ? 'the game is open in Studio with Team Create. Close it there first.' : r.status === 429 ? 'that was too often. Wait a minute.' : said || `Roblox answered ${r.status}`}`), { unsure: r.status >= 500, status: r.status });
   }
   const reading = new Map<number, Promise<Numbers>>();
   /** Asks Roblox's numbers service. It answers a key without the permission the same way as a wrong key, so that says nothing about the key itself. */
@@ -226,6 +226,13 @@ export function roblox({ db, dataDir, build, changed, animations: motions, untou
         mkdirSync(join(dataDir, 'roblox', String(id)), { recursive: true }); writeFileSync(at, JSON.stringify({ universe, form: 1, numbers })); return numbers;
       })().finally(() => reading.delete(id)));
       try { return { needs: null, numbers: await reading.get(id)! }; } catch (e: any) { if (e.needs) return { needs: 'permission', numbers: null }; throw e; }
+    },
+    /** One entry of a data store of the published game. Only ever read. */
+    async read(id: number, { store, key: entry, scope }: { store: string; key: string; scope: string }): Promise<unknown> {
+      const u = saved(game(id)).universe; if (!u) throw new Error('This game is not on Roblox yet, so it has not saved anything.'); if (!key) throw new Error('The owner has not saved a Roblox API key yet. It is made on the Roblox page of the app.');
+      const may = () => allows('universe-datastores.objects', 'read'); if (!may()) await this.use(key, true); // it may have been given more permissions
+      if (!may()) throw new Error("The owner's Roblox API key may not read saved data. Tell them: in the Creator Hub, open the API key, add the API System universe-datastores, choose this game, and tick only \"read\" under universe-datastores.objects. Then ask again. Nothing has to be changed in the app.");
+      const e = encodeURIComponent; try { return (await call('read the saved data', 'GET', `/cloud/v2/universes/${u}/data-stores/${e(store)}${scope && scope !== 'global' ? `/scopes/${e(scope)}` : ''}/entries/${e(entry)}`)).value; } catch (x: any) { if (x.status === 404) return undefined; throw x; }
     },
     /** What players can buy in the game. Passes are public; developer products only show to a key that may read them. */
     async store(id: number, fresh = false): Promise<Store> {

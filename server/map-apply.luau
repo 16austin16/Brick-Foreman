@@ -100,7 +100,7 @@ local function heights(op: any)
 end
 
 -- Everything it needs is looked up first, so a change that does not fit this place changes nothing.
-return function(change: any)
+return function(change: any, tell: ((number) -> ())?)
 	local wrong, found, models = {}, {}, {}
 	for i, op in change.changes do
 		if op.op == "store" and models[op.id] == nil then
@@ -176,7 +176,10 @@ return function(change: any)
 			new.CFrame = frame(op.cf)
 			new.Parent = into()
 		end
-		if i % 200 == 0 then task.wait() end
+		if i % 100 == 0 then
+			if tell then tell(i / #change.changes) end
+			task.wait()
+		end
 	end
 	-- written down in the place itself, so Undo also takes this back
 	local storage, done = game:GetService("ServerStorage"), {}

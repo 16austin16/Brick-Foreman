@@ -7,15 +7,15 @@ import { inside } from './gate.ts';
 import type { AppTool } from './runner.ts';
 
 const FILES = 40, BYTES = 5_000_000, SHOWN = 24_000;
-let turn: Promise<unknown> = Promise.resolve();
-/** One at a time, so agents cannot fill up the PC with them. */
+let busy = 0; const line: (() => void)[] = [], SIDE = 2;
+/** Two at a time: agents cannot fill up the PC with them, and with four at once each took more than twice as long. */
 export function runLuau(code: string, files: { path: string; text: string }[], seconds = 60): Promise<{ ok: boolean; text: string }> {
-  const go = () => new Promise<{ ok: boolean; text: string }>((ok) => {
-    const w = new Worker(new URL('./luau-worker.ts', import.meta.url), { workerData: { code, files }, env: {}, stdin: false, stdout: true, stderr: true, resourceLimits: { maxOldGenerationSizeMb: 512 } });
-    const end = (r: { ok: boolean; text: string }) => { clearTimeout(late); void w.terminate(); ok(r); }, late = setTimeout(() => end({ ok: false, text: `Stopped after ${seconds} seconds. Nothing it printed is kept. Do less at once, or look for a loop that never ends.` }), seconds * 1000);
+  const go = () => new Promise<{ ok: boolean; text: string }>((ok) => { busy++;
+    const w = new Worker(new URL('./luau-worker.ts', import.meta.url), { workerData: { code, files }, env: {}, stdin: false, stdout: true, stderr: true, resourceLimits: { maxOldGenerationSizeMb: 512 } }); let over = false;
+    const end = (r: { ok: boolean; text: string }) => { clearTimeout(late); void w.terminate(); if (!over) { over = true; busy--; line.shift()?.(); } ok(r); }, late = setTimeout(() => end({ ok: false, text: `Stopped after ${seconds} seconds. Nothing it printed is kept. Do less at once, or look for a loop that never ends.` }), seconds * 1000);
     w.once('message', (m: string) => end({ ok: m[0] === '.', text: m.slice(1) })); w.once('error', (e: any) => end({ ok: false, text: `Error: ${e.message}` })); w.once('exit', () => end({ ok: false, text: 'Error: it ended without an answer, perhaps because it needed too much memory.' }));
   });
-  const mine = turn.then(go, go); turn = mine; return mine;
+  return busy < SIDE ? go() : new Promise<void>((r) => line.push(r)).then(go);
 }
 /** For agents that write code, and for the Reviewer. `dir` is their own copy of the game. */
 export const luauTool = (dir: string): AppTool => ({

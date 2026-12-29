@@ -8,7 +8,7 @@ export interface Task {
   line: string; session_id: string | null; base: string | null; inbox: string; /** JSON list: what it hears with its next run, but does not start one for. */ notes: string; cost: number; shot: string | null;
   error: string | null; created: number; updated: number; run_ms: number; provider: string | null; styles: string; careful: number; check_cost: number;
   /** Id of the owner's own kind of agent that does it, or null for the standard Scripter or Modeler. */
-  kind: string | null;
+  kind: string | null; /** Starts before the others that wait. */ urgent: number;
   /** Spots pictured before and after the work, as JSON (server/looking.ts). */ pictures: string | null;
 }
 export interface Review {
@@ -18,6 +18,7 @@ export interface Review {
   report: string | null; sent_back: number;
   /** The before and after pictures it was handed in with, as JSON. */ pictures: string | null;
   /** What the owner pasted along with the note, as a JSON list of names. */ note_pics: string | null;
+  /** Large files outside the version history that it replaces, as JSON (server/leftout.ts). */ large: string | null;
 }
 export interface Question { id: number; game_id: number; task_id: number | null; question: string; options: string; answer: string | null; created: number; action: string | null }
 
@@ -45,7 +46,7 @@ export function openDb(file: string) {
   CREATE TABLE IF NOT EXISTS store_finds(id TEXT PRIMARY KEY, kind TEXT, name TEXT, creator TEXT, mark TEXT, parts INT, scripts INT, found INT);
   CREATE TABLE IF NOT EXISTS trend_snaps(id INTEGER PRIMARY KEY, created INT, players TEXT);`);
   // Columns that came later, for databases made by an earlier version.
-  for (const [table, name, type] of [['messages', 'pictures', `TEXT DEFAULT '[]'`], ['messages', 'page', 'INT'], ['games', 'provider', 'TEXT'], ['games', 'imported', 'TEXT'], ['tasks', 'provider', 'TEXT'], ['tasks', 'styles', `TEXT DEFAULT '[]'`], ['tasks', 'notes', `TEXT DEFAULT '[]'`], ['tasks', 'careful', 'INT DEFAULT 0'], ['reviews', 'method', 'TEXT'], ['reviews', 'details', 'TEXT'], ['questions', 'action', 'TEXT'], ['tasks', 'check_cost', 'REAL DEFAULT 0'], ['reviews', 'report', 'TEXT'], ['reviews', 'sent_back', 'INT DEFAULT 0'], ['tasks', 'kind', 'TEXT'], ['games', 'roblox', 'TEXT'], ['games', 'unread', 'TEXT'], ['tasks', 'pictures', 'TEXT'], ['reviews', 'pictures', 'TEXT'], ['reviews', 'note_pics', 'TEXT']])
+  for (const [table, name, type] of [['messages', 'pictures', `TEXT DEFAULT '[]'`], ['messages', 'page', 'INT'], ['games', 'provider', 'TEXT'], ['games', 'imported', 'TEXT'], ['tasks', 'provider', 'TEXT'], ['tasks', 'styles', `TEXT DEFAULT '[]'`], ['tasks', 'notes', `TEXT DEFAULT '[]'`], ['tasks', 'careful', 'INT DEFAULT 0'], ['tasks', 'urgent', 'INT DEFAULT 0'], ['reviews', 'large', 'TEXT'], ['reviews', 'method', 'TEXT'], ['reviews', 'details', 'TEXT'], ['questions', 'action', 'TEXT'], ['tasks', 'check_cost', 'REAL DEFAULT 0'], ['reviews', 'report', 'TEXT'], ['reviews', 'sent_back', 'INT DEFAULT 0'], ['tasks', 'kind', 'TEXT'], ['games', 'roblox', 'TEXT'], ['games', 'unread', 'TEXT'], ['tasks', 'pictures', 'TEXT'], ['reviews', 'pictures', 'TEXT'], ['reviews', 'note_pics', 'TEXT']])
     if (!db.prepare(`SELECT 1 FROM pragma_table_info('${table}') WHERE name='${name}'`).get()) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
   // Work from before usage was written down: only its price is known.
   if (fresh) db.exec(`INSERT INTO usage(game_id, task_id, who, name, provider, model, session, cost, ms, created) SELECT game_id, id, 'agent', CASE role WHEN 'modeler' THEN 'Modeler' ELSE 'Scripter' END, COALESCE(provider,'claude'), '', session_id, cost, run_ms, updated FROM tasks WHERE cost>0;

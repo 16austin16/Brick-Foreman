@@ -7,12 +7,13 @@ import { basename, join } from 'node:path';
 import type { Content } from './filetools.ts';
 import { keepBehind, letGo, readyBehind } from './behind.ts';
 import { cleanEnv } from './runner.ts';
+import { begin, finish, type Together } from './together.ts';
 
 /** Who asks for Studio: one agent at work on one task. */
 export interface Seat { task: number; title: string; who: string; game: number; gameName: string }
 export interface DeskState { using: (Seat & { since: number })[]; waiting: (Seat & { since: number })[] }
 export interface Link { call(name: string, args: object, ms?: number): Promise<Content[]>; close(): void }
-export interface Window { alive(): boolean; close(force?: boolean): Promise<void> }
+export interface Window { alive(): boolean; close(force?: boolean): Promise<void>; /** Process numbers of the Studio windows this one opened, for a test with several players. */ kids?(): Promise<number[]>; /** Waits for those to close, and closes what is left of them. */ end?(pids: number[]): Promise<void> }
 export interface DeskDeps { changed: () => void; found?: () => boolean; connect?: () => Promise<Link>; start?: (file: string, script?: string) => Window; /** Without a call for this long, Studio goes back. */ idleMs?: number; /** The longest one agent keeps it while others wait. */ turnMs?: number; openMs?: number; /** How many windows at the same time. */ limit?: () => number; /** Free memory of the PC in GB. */ free?: () => number }
 
 const ROBLOX = join(process.env.LOCALAPPDATA ?? '', 'Roblox'), wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -32,22 +33,26 @@ async function connectStudio(): Promise<Link> {
 }
 /** A Studio window of its own for one place file. Only this one is ever closed, by its process number. */
 function startStudio(file: string, script?: string): Window {
-  const p = spawn(join(studioFolder()!, 'RobloxStudioBeta.exe'), script ? prepared(file, script) : [file], { detached: true, stdio: 'ignore', env: cleanEnv() as NodeJS.ProcessEnv }); let over = false; p.on('exit', () => { over = true; if (p.pid) letGo(p.pid); }); p.on('error', () => { over = true; }); p.unref(); if (p.pid) keepBehind(p.pid);
+  const p = spawn(join(studioFolder()!, 'RobloxStudioBeta.exe'), script ? prepared(file, script) : [file], { detached: true, stdio: 'ignore', env: cleanEnv() as NodeJS.ProcessEnv }); const born = new Date().toISOString(); let over = false; p.on('exit', () => { over = true; if (p.pid) letGo(p.pid); }); p.on('error', () => { over = true; }); p.unref(); if (p.pid) keepBehind(p.pid);
   const kill = (...how: string[]) => new Promise<void>((r) => execFile('taskkill', ['/PID', String(p.pid), ...how], { windowsHide: true }, () => r()));
-  return { alive: () => !over, close: async (force) => { if (over) return; if (!force) { await kill(); for (let i = 0; i < 32 && !over; i++) await wait(250); } if (!over) await kill('/T', '/F'); for (let i = 0; i < 20 && !over; i++) await wait(100); } };
+  // Only Studio windows that this very window started: their parent is its process number, and they are newer than it.
+  const kids = () => new Promise<number[]>((ok, no) => execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `Get-CimInstance Win32_Process -Filter "ParentProcessId=${p.pid} and Name='RobloxStudioBeta.exe'" | ?{$_.CreationDate.ToUniversalTime() -ge [datetime]::Parse('${born}').ToUniversalTime()} | %{$_.ProcessId}`], { windowsHide: true, timeout: 15_000 }, (e, out) => e ? no(e) : ok(out.split(/\s+/).filter(Boolean).map(Number))));
+  const end = async (pids: number[]) => { for (let i = 0; i < 16; i++) { const left = (await kids().catch(() => pids)).filter((x) => pids.includes(x)); if (!left.length) break; if (i >= 6) for (const x of left) await new Promise<void>((r) => execFile('taskkill', ['/PID', String(x), '/F'], { windowsHide: true }, () => r())); await wait(400); } pids.forEach(letGo); };
+  return { kids, end, alive: () => !over, close: async (force) => { if (over) return; if (!force) { await kill(); for (let i = 0; i < 32 && !over; i++) await wait(250); } if (!over) await kill('/T', '/F'); for (let i = 0; i < 20 && !over; i++) await wait(100); } };
 }
 
 /** A window with a small game takes about 3 GB while it plays; the rest is for the owner's own programs. */
 const WINDOW_GB = 3, SPARE_GB = 4;
 /** Roblox Studio for agents. Each gets a window of its own with its own version in it, never one of the owner's. They play at the same time, and wait only when this PC is short of memory. */
 export function studioDesk(d: DeskDeps) {
-  type Turn = Seat & { since: number; last: number; over?: boolean; closing?: Promise<void>; link?: Link; window?: Window; id?: string; file?: string; script?: string; calls: number; /** Runs in the window before it closes. */ parting?: string };
+  type Turn = Seat & { since: number; last: number; over?: boolean; closing?: Promise<void>; link?: Link; window?: Window; id?: string; file?: string; script?: string; calls: number; /** The windows of a test with several players. */ many?: Together; starting?: boolean; /** Runs in the window before it closes. */ parting?: string };
   type Waiter = Seat & { since: number; go: () => void; no: (e: Error) => void };
   const idleMs = d.idleMs ?? 5 * 60_000, turnMs = d.turnMs ?? 15 * 60_000; const free = d.free ?? (() => freemem() / 2 ** 30), using: Turn[] = []; let opening: Promise<unknown> = Promise.resolve(); const waiting: Waiter[] = [], why = new Map<number, string>(), barred = new Set<number>();
   const brief = ({ task, title, who, game, gameName, since }: Seat & { since: number }) => ({ task, title, who, game, gameName, since });
   /** Puts the agent's window away. It is saved over its own throwaway file first, so that Studio has nothing to ask. */
   async function away(t: Turn, force = false) {
-    const { window, link, file, script, id, parting } = t; t.parting = undefined; t.window = t.link = t.file = t.script = t.id = undefined;
+    const { window, link, file, script, id, parting, many } = t; t.many = t.parting = undefined; t.window = t.link = t.file = t.script = t.id = undefined;
+    if (many) await finish(window?.alive() ? link : undefined, window, many).catch(() => {});
     if (parting && window?.alive() && link && id) { await link.call('start_stop_play', { is_start: false, studio_id: id }, 5_000).catch(() => {}); await link.call('execute_luau', { datamodel_type: 'Edit', code: parting, timeout: 5, studio_id: id }, 5_000).catch(() => {}); }
     if (window?.alive() && link && id && !force) { await link.call('start_stop_play', { is_start: false, studio_id: id }, 15_000).catch(() => {}); await link.call('save_place', { studio_id: id }, 15_000).catch(() => {}); }
     await window?.close(force); link?.close(); if (file) for (const f of [file, `${file}.lock`, ...(script ? [script] : [])]) try { rmSync(f, { force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* still held for a moment; the next build of this name replaces it */ }
@@ -96,8 +101,26 @@ export function studioDesk(d: DeskDeps) {
     async call(task: number, name: string, args: object, ms?: number) {
       const t = mine(task); if (!t?.id) throw new Error(why.get(task) ?? 'Call open_studio first.');
       if (!t.window!.alive()) { void release(t); throw new Error('The Studio window was closed. Call open_studio if you still need it.'); }
-      t.calls++; try { return await t.link!.call(name, { ...args, studio_id: t.id }, ms); } catch (e) { if (mine(task) !== t) throw new Error(why.get(task) ?? 'Studio was closed.'); throw e; } finally { t.calls--; t.last = Date.now(); }
+      if (t.starting) throw new Error('The test with several players is still starting.');
+      const send = (id: string) => t.link!.call(name, { ...args, studio_id: id }, ms), side = (args as { datamodel_type?: string }).datamodel_type;
+      const go = async (): Promise<Content[]> => {
+        if (!t.many) return send(t.id!); const { server, players, at } = t.many;
+        if (name === 'start_stop_play') { const m = t.many; t.many = undefined; await finish(t.link, t.window, m); return [{ type: 'text', text: 'The test with several players is over, and their windows are closed.' }]; }
+        if (name === 'get_console_output') { const all: Content[] = []; for (const [who, id] of [['Server', server], ...players.map((p, i) => [`Player${i + 1}`, p])]) all.push({ type: 'text', text: `--- ${who}` }, ...await send(id)); return all; }
+        return send(side === 'Server' ? server : side === 'Edit' ? t.id! : players[at]);
+      };
+      t.calls++; try { return await go(); } catch (e) { if (mine(task) !== t) throw new Error(why.get(task) ?? 'Studio was closed.'); throw e; } finally { t.calls--; t.last = Date.now(); }
     },
+    /** Plays with several players at once, each in a window of its own. Ends like any other test. */
+    async together(task: number, players: number) {
+      const t = mine(task); if (!t?.id) throw new Error(why.get(task) ?? 'Call open_studio first.'); if (t.many || t.starting) throw new Error('A test with several players is running already.');
+      if (free() < (players + 1) * WINDOW_GB + SPARE_GB) throw new Error(`This PC does not have enough free memory for ${players + 1} more Studio windows now. Test with one player, or try again later, and say in your summary what you could not test.`);
+      const { link, window, id } = t, still = () => { if (mine(task) !== t || t.id !== id) throw new Error(why.get(task) ?? 'Studio was closed.'); }; t.calls++; t.starting = true;
+      try { const many = await begin(link!, window!, id, players, still, (pid) => { if (!d.start) keepBehind(pid); }, d.openMs ? d.openMs * 2 : undefined, d.connect ? 5 : undefined); try { still(); } catch (e) { await finish(link, window, many); throw e; } t.many = many; } finally { t.starting = false; t.calls--; t.last = Date.now(); }
+    },
+    /** Whose window is used: 1 for the first player. */
+    player(task: number, n: number) { const m = mine(task)?.many; if (!m) throw new Error('Only one player is playing. Call studio_play_together first.'); if (n < 1 || n > m.players.length) throw new Error(`There are ${m.players.length} players.`); m.at = n - 1; },
+    /** How many players play in this agent's window. */ players: (task: number) => mine(task)?.many?.players.length ?? 1,
     /** What to put back in this agent's window before it closes, however it closes. */
     parting(task: number, code: string) { const t = mine(task); if (t) t.parting = code; },
     /** The agent is done with Studio, or stopped altogether. */

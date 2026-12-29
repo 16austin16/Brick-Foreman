@@ -228,9 +228,12 @@ if work.maps and #work.maps > 0 then
 	local applyMap = (function() __MAPS__ end)()
 	local done: any = {}
 	pcall(function() done = HttpService:JSONDecode(ServerStorage:GetAttribute("GameMakerMaps") or "{}") end)
-	for _, m in work.maps do
+	for i, m in work.maps do
 		if done[m.name] then continue end
-		local ok, err = pcall(applyMap, m)
+		local function tell(part: number) ServerStorage:SetAttribute("BrickForemanStep", string.format("map change %d of %d, %d%%", i, #work.maps, math.floor(part * 100))) end
+		tell(0)
+		task.wait()
+		local ok, err = pcall(applyMap, m, tell)
 		if ok then print("[Brick Foreman] The map change " .. m.name .. " is in.") else
 			warn("[Brick Foreman] The map change " .. m.name .. " did not work: " .. tostring(err))
 			problems += 1
@@ -269,5 +272,6 @@ if work.quiet then
 	s.Source = work.quiet
 	s.Parent = game:GetService("ReplicatedFirst")
 end
+ServerStorage:SetAttribute("BrickForemanStep", nil)
 ServerStorage:SetAttribute("BrickForemanReady", if problems > 0 then problems .. " things could not be made" else "ok")
 print("[Brick Foreman] Ready: " .. work.name .. ". Press Play to try it. This is a copy, so nothing you do here changes your game." .. (if problems > 0 then " " .. problems .. " things could not be made." else ""))

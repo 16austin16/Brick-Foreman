@@ -368,7 +368,7 @@ function RobloxKeyBox({ p }: { p: RobloxPage }) {
     <div className="row"><button onClick={() => setChange(true)}>Change key</button><button onClick={() => void window.desktop!.removeKey('roblox')}>Remove key</button></div></div>;
   return <form className="key-form" onSubmit={(e) => { e.preventDefault(); void save(); }}><label htmlFor="rk"><strong>Roblox API key</strong></label><div className="row"><input id="rk" type="password" autoComplete="off" spellCheck={false} value={key} onChange={(e) => setKey(e.target.value)} /><button className="primary" disabled={busy || !key.trim()}>{busy ? 'Checking…' : 'Save key'}</button>{change && <button type="button" onClick={() => setChange(false)}>Cancel</button>}</div>
     {error && <p className="error" role="alert">{error}</p>}<p className="muted small">The key lets this app publish for you, with no password. Windows locks it on this PC, and it is only sent to Roblox.</p>
-    <details><summary>How to make one</summary><ol><li>Open <a href="https://create.roblox.com/dashboard/credentials?activeTab=ApiKeysTab" target="_blank" rel="noreferrer">API Keys in the Creator Hub</a> and press Create API Key. Make it under your own account, not a group.</li><li>Under Access Permissions add these, for all your experiences: universe (write), universe-places (write), universe.place (write), and assets (read and write). To publish for groups, also add group (read), which only lets the app see what your role in each group may do, and include those groups under assets. To see and make what players buy, add developer-product (read and write) and game-pass (read and write). Roblox may word them a little differently. After you save the key, this page says if one is missing.</li><li>Save, copy the key, and paste it here.</li></ol></details></form>;
+    <details><summary>How to make one</summary><ol><li>Open <a href="https://create.roblox.com/dashboard/credentials?activeTab=ApiKeysTab" target="_blank" rel="noreferrer">API Keys in the Creator Hub</a> and press Create API Key. Make it under your own account, not a group.</li><li>Under Access Permissions add these, for all your experiences: universe (write), universe-places (write), universe.place (write), and assets (read and write). To publish for groups, also add group (read), which only lets the app see what your role in each group may do, and include those groups under assets. To see and make what players buy, add developer-product (read and write) and game-pass (read and write). To let the orchestrator look at things your game saved, such as notes from an admin menu, add universe-datastores and tick only read under universe-datastores.objects. Roblox may word them a little differently. After you save the key, this page says if one is missing.</li><li>Save, copy the key, and paste it here.</li></ol></details></form>;
 }
 /** Whose game it will be: yours, or one of the groups Roblox says you can publish for. */
 function OwnerPick({ p, choose, busy }: { p: RobloxPage; choose: (group: number | null) => void; busy: boolean }) {
@@ -778,17 +778,21 @@ function Settled({ s, ask }: { s: State; ask: (t: string) => void }) {
     {s.decisions.length > 2 && <button onClick={() => ask('Go through what is settled about the game and clean it up.')}>Ask for a clean-up</button>}
     {gone && <DeleteRule game={s.game.id} rule={gone} close={() => setGone(null)} />}</>;
 }
+/** Changes to notes: the text that goes, and the text that comes. */
+function NoteRows({ rows }: { rows: { path: string; find: string; replace: string }[] }) {
+  return <ul className="tidy-list notes">{rows.map((r, i) => <li key={i}><strong>{r.path.split('/').pop()}</strong><div className="tidy-pair"><div><small>Now</small><p>{r.find}</p></div><div><small>After</small>{r.replace ? <p>{r.replace}</p> : <p className="muted">Gone</p>}</div></div></li>)}</ul>;
+}
 function QuestionCard({ q, from }: { q: Question; from: string }) {
   const plan: RulePlan | undefined = q.action ? JSON.parse(q.action).rules : undefined; return plan ? <CleanUpCard q={q} plan={plan} /> : <PlainCard q={q} from={from} />;
 }
 function PlainCard({ q, from }: { q: Question; from: string }) {
-  const [own, setOwn] = useState(''), a = useAct(), options: { label: string; detail?: string }[] = JSON.parse(q.options), sell: SellRow[] | undefined = q.action ? JSON.parse(q.action).sell : undefined;
+  const [own, setOwn] = useState(''), a = useAct(), options: { label: string; detail?: string }[] = JSON.parse(q.options), { sell, notes }: { sell?: SellRow[]; notes?: Parameters<typeof NoteRows>[0]['rows'] } = q.action ? JSON.parse(q.action) : {};
   const send = (answer: string) => a.act(() => api(`/questions/${q.id}`, { answer }));
   return <section className="question" aria-label={`Question from ${from}`}>
     <button className="x" disabled={a.busy} aria-label="Close without answering" title={q.task_id === null ? 'Close without answering' : 'Close without answering. The agent decides by itself.'} onClick={() => a.act(() => api(`/questions/${q.id}/close`, {}))}><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 2l8 8M10 2l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg></button>
-    <p className="from">{from} asks</p><h3>{q.question}</h3>{sell && <SellRows rows={sell} />}
+    <p className="from">{from} asks</p><h3>{q.question}</h3>{sell && <SellRows rows={sell} />}{notes && <NoteRows rows={notes} />}
     {options.length > 0 && <div className="options">{options.map((o) => <button key={o.label} disabled={a.busy} onClick={() => send(o.label)}><strong>{o.label}</strong>{o.detail && <span>{o.detail}</span>}</button>)}</div>}
-    <form className="row" onSubmit={(e) => { e.preventDefault(); if (own.trim()) send(own); }}><input aria-label="Your own answer" placeholder={sell ? 'Or say what to change' : options.length ? 'Or type your own answer' : 'Your answer'} value={own} onChange={(e) => setOwn(e.target.value)} /><button disabled={a.busy || !own.trim()}>Answer</button></form>{a.note}
+    <form className="row" onSubmit={(e) => { e.preventDefault(); if (own.trim()) send(own); }}><input aria-label="Your own answer" placeholder={sell || notes ? 'Or say what to change' : options.length ? 'Or type your own answer' : 'Your answer'} value={own} onChange={(e) => setOwn(e.target.value)} /><button disabled={a.busy || !own.trim()}>Answer</button></form>{a.note}
   </section>;
 }
 const asker = (s: State, q: Question) => q.task_id === null ? 'The orchestrator' : `The ${s.tasks.find((t) => t.id === q.task_id)?.agent ?? 'agent'} (${s.tasks.find((t) => t.id === q.task_id)?.title})`;

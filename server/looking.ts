@@ -8,7 +8,7 @@ const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const text = (c: Content[]) => c.map((x) => x.type === 'text' ? x.text : '').join('\n');
 
 const EDIT = `local S = game:GetService("ServerStorage")
-return game:GetService("HttpService"):JSONEncode({ ready = S:GetAttribute("BrickForemanReady") or "", blocks = S:GetAttribute("BrickForemanBlocks") == true, queue = game:GetService("ContentProvider").RequestQueueSize, parts = #workspace:GetDescendants() })`;
+return game:GetService("HttpService"):JSONEncode({ ready = S:GetAttribute("BrickForemanReady") or "", step = S:GetAttribute("BrickForemanStep") or "", blocks = S:GetAttribute("BrickForemanBlocks") == true, queue = game:GetService("ContentProvider").RequestQueueSize, parts = #workspace:GetDescendants() })`;
 // A loading screen or menu is something solid that fills the whole view.
 const CLIENT = `local v = workspace.CurrentCamera.ViewportSize
 local me = game:GetService("Players").LocalPlayer
@@ -26,18 +26,20 @@ end
 for _, g in me.PlayerGui:GetDescendants() do if g:IsA("GuiObject") and solid(g) then cover = g:GetFullName() break end end
 return game:GetService("HttpService"):JSONEncode({ ready = if game:IsLoaded() then "ok" else "", person = me.Character ~= nil, queue = game:GetService("ContentProvider").RequestQueueSize, parts = #workspace:GetDescendants(), cover = cover })`;
 
+const LONGEST = 12 * 60_000;
 export interface Settled { seconds: number; parts: number; /** What still fills the screen. */ cover: string; ready: string; /** Nothing changed any more. */ calm: boolean; /** Whether the player stands in the world. Some games first show a menu. */ person: boolean; /** Some placed models lose their shape while playing. */ blocks: boolean }
-/** Waits until the map stands there and nothing more is being loaded. Null when Studio gives no answer to that. */
-export async function settle(use: Use, side: 'Edit' | 'Client', most: number, needReady = true, every = 600): Promise<Settled | null> {
-  const t0 = Date.now(); let last = '', same = 0, now = { ready: '', queue: 0, parts: 0, cover: '', person: true, blocks: false }, misses = 0;
+/** Waits until the map stands there and nothing more is being loaded. Null when Studio gives no answer to that.
+ *  A version with large map changes takes minutes: as long as it says how far it is and gets further, the time starts again. */
+export async function settle(use: Use, side: 'Edit' | 'Client', most: number, needReady = true, every = 600, onStep?: (step: string) => void): Promise<Settled | null> {
+  const t0 = Date.now(); let since = t0, step = '', last = '', same = 0, now = { ready: '', queue: 0, parts: 0, cover: '', person: true, blocks: false }, misses = 0;
   for (;;) {
     const said = await use('execute_luau', { datamodel_type: side, code: side === 'Edit' ? EDIT : CLIENT, timeout: 10 }, 20_000).then(text, () => '');
     let got: any; try { got = JSON.parse(said.slice(said.indexOf('{'), said.lastIndexOf('}') + 1)); } catch { /* not there yet */ }
-    if (typeof got?.parts === 'number') { now = { cover: '', person: true, blocks: false, ...got }; const key = `${now.queue} ${now.parts} ${now.cover} ${now.person}`; same = key === last ? same + 1 : 0; last = key; }
+    if (typeof got?.parts === 'number') { now = { cover: '', person: true, blocks: false, ...got }; const key = `${now.queue} ${now.parts} ${now.cover} ${now.person}`; same = key === last ? same + 1 : 0; last = key; if (got.step && got.step !== step) { step = got.step; since = Date.now(); onStep?.(step); } }
     else if (said && ++misses >= 3) return null; // it answers, but not this
     const calm = same >= 3 || (same >= 1 && now.queue === 0), out = (c: boolean) => ({ seconds: Math.round((Date.now() - t0) / 1000), parts: now.parts, cover: now.cover, ready: now.ready, calm: c, person: now.person, blocks: now.blocks });
     if (last && calm && (now.ready || !needReady) && !now.cover && (now.person || same >= 8)) return out(true);
-    if (Date.now() - t0 > most) return last ? out(false) : null;
+    if (Date.now() - since > most || Date.now() - t0 > LONGEST) return last ? out(false) : null;
     await wait(every);
   }
 }

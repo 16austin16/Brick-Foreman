@@ -8,12 +8,13 @@ A Windows app for making Roblox games with a team of AI agents. You talk to an o
 
 ## What it does
 
-- **Orchestrator:** describe your game in a chat, paste pictures, and answer its questions by clicking a card.
+- **Orchestrator:** describe your game in a chat, paste pictures, and answer its questions by clicking a card. It can change work that is still waiting, pause agents for you, and correct a line in your notes after you agree.
+- **Saved data:** if you allow it, the orchestrator can look at one thing your published game saved, such as a list of notes from your admin menu. It can only look, and asks once for each data store.
 - **Agents:** see what each one is doing, step by step. Message, stop or resume them. Make your own kinds, such as four car modelers on a stronger model.
 - **Review:** look at finished work, with 3D models you can turn and code shown as changes. Approve it, deny it, or ask for a change. An optional reviewer agent checks it for bugs first. Agents add pictures and short videos from the game, also at phone size.
 - **Placing models:** agents decide where approved models stand, you look at it in 3D and approve it, and Studio puts them there. What you move or delete yourself stays that way.
 - **Models in pieces:** a car can arrive with its doors, hood and damaged versions as separate models, each where your game's code looks for it. For real things, the orchestrator asks you for photos first.
-- **Roblox Studio:** agents try the game in Studio windows of their own, several at the same time. Each takes about 3 GB of memory while it plays. A small plugin brings approved work into your open place.
+- **Roblox Studio:** agents try the game in Studio windows of their own, several at the same time. Each takes about 3 GB of memory while it plays. They can also test with two or three players at once, for things like trades. A small plugin brings approved work into your open place.
 - **Character animations:** agents make new ones for players and NPCs, and you put them on Roblox with one click.
 - **Creator Store:** if you turn it on, agents may use free models and sounds. Every script is taken out of a model first.
 - **Import a game** you already have, from its folder or from a Claude Code or Codex session. The folder is backed up and the backup is checked first.

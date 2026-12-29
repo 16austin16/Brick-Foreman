@@ -27,7 +27,7 @@ local http = { JSONEncode = function(_, v) return json.encode(v) end, JSONDecode
   RequestAsync = function(_, o) local r = app_ask(o.Url, o.Method, o.Headers["X-Test-Data"], o.Body or "") if r == "" then error("no connection") end local at = string.find(r, "\\n", 1, true) local code = tonumber(string.sub(r, 1, at - 1)) return { Success = code == 200, Body = string.sub(r, at + 1) } end }
 local real = { real = true }
 local here, joined = {}, {}
-local players = { GetPlayers = function() return here end, PlayerAdded = { Connect = function(_, f) table.insert(joined, f) end } }
+local players = { GetPlayers = function() return here end, GetPlayerByUserId = function(_, id) for _, p in here do if p.UserId == id then return p end end return nil end, PlayerAdded = { Connect = function(_, f) table.insert(joined, f) end } }
 local function join() local p = { UserId = ${id}, Name = "${name}" } table.insert(here, p) for _, f in joined do f(p) end end
 local function leave() table.clear(here) end
 local game = { GetService = function(_, n) return ({ HttpService = http, Players = players, RunService = { IsServer = function() return ${!client} end }, DataStoreService = real })[n] end }

@@ -50,6 +50,10 @@ A game is a Rojo project with git history. Each task gets its own git worktree i
 
 Code: `server/desk.ts`; tests: `test/desk.test.ts`. Each agent gets its own Studio window with its own version, up to the number of agents that may work at once. Windows are started one after another, because two that start at the same moment get in each other's way and one never connects. Once open, they are used at the same time. When less than about 7 GB of memory is free, the next agent waits. The places are not published, so DataStores, purchases and web requests do not work there.
 
+**Several players** (`server/together.ts`): `studio_play_together` calls Studio's own `StudioTestService:ExecuteMultiplayerTestAsync` in the agent's window. Studio then starts one more window for the server and one for each player, as child processes of that window. They have no file name, so each is asked for a random mark that was given to this one test; a window without it is never used. Calls for the server go to the server's window, and calls for a player to the window picked with `studio_player`. The players are -1, -2 and -3, and the picked test save belongs to -1. It needs about 3 GB of free memory for each extra window and is refused without that. When the test ends, only child processes of the agent's own window are closed.
+
+**Large map changes** are worked out two files at a time (four were slower than one), with 180 seconds for each. While Studio puts them in, it says how far it is, and the app waits as long as that number moves, up to 12 minutes.
+
 ## Importing a game
 
 Code: `server/importing.ts`, `server/sessions.ts`; tests: `test/import.test.ts`.
@@ -58,6 +62,7 @@ Code: `server/importing.ts`, `server/sessions.ts`; tests: `test/import.test.ts`.
 - The game stays in its folder. First the whole folder is copied to `data/backups/<name>-<time>`, and each copy is read again and compared (SHA-256) with what was read from the original. The list of files is next to it as `.json`. If a file changes meanwhile, it stops.
 - Then it adds what is missing (`.git`, `default.project.json`, for a place also `src/`) and lets Rojo build the game once. If anything fails, what it added is removed again.
 - `.env` files, places, `node_modules` and files that are too big are left out of git through `.git/info/exclude`. Agents do not get copies of those.
+- An agent can fetch a copy of a large file and hand in a new version under the same name (`server/leftout.ts`). The new one waits in `data/large/<review>/new`. On approval the owner's file is copied to `.../old` and then replaced, but only if it is still the file the agent started from. Undo puts the old one back under the same condition.
 - From a Claude Code session, up to 30 of the last messages come along as text. Things that look like keys are taken out. The session is only read.
 - Such a game cannot be opened or published from the app until its place was saved as `<folder name>.rbxl` in the folder, since a place built from the files would have no map.
 
@@ -100,6 +105,10 @@ Agents that write code can play the game in Roblox Studio before you see it. The
 - They can play, look, read the output, walk, press keys and run short code while playing. They cannot save, publish, upload or open other places.
 - An agent loses Studio when it hands in, stops, does nothing there for 5 minutes, or has had it for 15 minutes while others wait. "Take Studio back" ends it at once.
 - It needs Studio's own "Enable Studio as MCP server" (Assistant > ... > Manage MCP Servers). Turn it off in Settings > Roblox Studio. Code: `server/desk.ts`; `test/desk.test.ts`.
+
+## What the orchestrator can do by itself
+
+`leadTools` in `server/engine.ts`. It creates tasks, and changes those that never started (`change_task`, also what goes first). It pauses and resumes agents and removes added kinds of agent when the owner asks. Changes to notes (`change_notes`, only .md and .txt) and reading saved data (`read_saved_data`) are cards the owner answers first. Reading uses Open Cloud's data store entries with the owner's own key, only GET, one entry at a time, and the owner's yes counts for one store in one game until it is given back. Roblox cannot limit a key to one store, so that limit is the app's.
 
 ## Studio syncing
 

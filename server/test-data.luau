@@ -18,6 +18,8 @@ local me: { id: number, name: string }? = nil
 local function player(): { id: number, name: string }?
 	if not me then
 		local p = Players:GetPlayers()[1]
+		-- in a test with several players their ids are -1, -2 and so on, and they join in any order
+		if p and p.UserId < 0 then p = Players:GetPlayerByUserId(-1) end
 		if p then me = { id = p.UserId, name = p.Name } end
 	end
 	return me

@@ -20,6 +20,11 @@ function glb() {
 }
 const says = (l: object[]) => { let i = 0; return async () => [{ type: 'text' as const, text: JSON.stringify(l[Math.min(i++, l.length - 1)]) }]; };
 
+test('putting much work into the map takes as long as it needs, as long as it gets further', async () => {
+  const steps = Array.from({ length: 30 }, (_, i) => ({ ready: '', queue: 0, parts: i, cover: '', step: `map change 1 of 1, ${i}%` })), seen: string[] = [], t0 = Date.now();
+  const s = (await settle(says([...steps, { ready: 'ok', queue: 0, parts: 900, cover: '' }]), 'Edit', 60, true, 5, (x) => seen.push(x)))!; assert.equal(s.ready, 'ok'); assert.ok(Date.now() - t0 > 100, 'longer than the limit for one step'); assert.equal(seen.filter(Boolean).length, 30, 'each step is told once');
+  assert.equal((await settle(says([steps[0]]), 'Edit', 60, true, 5))!.ready, '', 'stuck at one step ends it');
+});
 test('waits for the map, the textures and the loading screen, but not for ever', async () => {
   const done = { ready: 'ok', queue: 0, parts: 900, cover: '' };
   const s = (await settle(says([{ ...done, ready: '' }, { ...done, parts: 5, queue: 7 }, { ...done, cover: 'PlayerGui.Loading.Back' }, { ...done, cover: 'PlayerGui.Loading.Back' }, done]), 'Client', 3000, true, 1))!; assert.deepEqual([s.calm, s.parts, s.cover], [true, 900, '']);

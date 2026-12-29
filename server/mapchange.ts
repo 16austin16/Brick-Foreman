@@ -88,21 +88,22 @@ export function checkMap(file: string, v: any): { about: string; changes: any[];
 /** Runs a file of the project and gives what it returned. Nothing is run again when `known` has the id, which stands for the file and all it uses. */
 export async function returned(dir: string, path: string, known: { has: (id: string) => boolean }): Promise<{ id: string; value?: any }> {
   const files = needs(dir, path), id = createHash('sha1').update(JSON.stringify(files)).digest('hex'); if (known.has(id)) return { id };
-  const r = await runLuau(`${JSON_OUT}return "${MARK}" .. out(require("${path}"), 0)`, files), i = r.text.lastIndexOf(MARK); if (!r.ok || i < 0) throw new Error(`${path}: ${r.text.slice(0, 1500)}`);
+  const r = await runLuau(`${JSON_OUT}return "${MARK}" .. out(require("${path}"), 0)`, files, 180), i = r.text.lastIndexOf(MARK); if (!r.ok || i < 0) throw new Error(`${path}: ${r.text.slice(0, 1500)}`);
   return { id, value: JSON.parse(r.text.slice(i + MARK.length)) };
 }
 const made = new Map<string, MapChange>();
 /** All map changes of a game folder, in the order they are made. */
 export async function mapChanges(dir: string): Promise<MapChange[]> {
-  const at = join(dir, MAPS), out: MapChange[] = [];
-  for (const f of existsSync(at) ? readdirSync(at, { withFileTypes: true }).filter((x) => x.isFile() && /\.luau$/i.test(x.name)).map((x) => x.name).sort() : []) {
+  const at = join(dir, MAPS), one = async (f: string): Promise<MapChange> => {
     const path = `${MAPS}/${f}`; if (!FILE.test(f)) throw new Error(`${path}: name it like 01-Hills.luau, with the next free number. Files it needs go in another folder.`);
     const { id, value } = await returned(dir, path, made); let m = made.get(id);
     if (!m) {
       const c = checkMap(path, value); m = { name: f.replace(/\.luau$/i, ''), key: createHash('sha1').update(JSON.stringify(c.changes)).digest('hex').slice(0, 16), ...c };
-      if (made.size > 60) made.clear(); made.set(id, m);
+      if (made.size > 60) made.delete(made.keys().next().value!); made.set(id, m);
     }
-    out.push(m);
-  }
-  return out;
+    return m;
+  };
+  const names = existsSync(at) ? readdirSync(at, { withFileTypes: true }).filter((x) => x.isFile() && /\.luau$/i.test(x.name)).map((x) => x.name).sort() : [];
+  const all = await Promise.allSettled(names.map(one)), bad = all.find((r) => r.status === 'rejected'); if (bad) throw (bad as PromiseRejectedResult).reason; // the first file with a mistake, whichever ended first
+  return all.map((r) => (r as PromiseFulfilledResult<MapChange>).value);
 }

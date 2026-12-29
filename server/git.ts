@@ -48,6 +48,8 @@ export async function commitAll(dir: string, message: string) {
   if ((await git(dir, 'status', '--porcelain')).trim()) await git(dir, 'commit', '-m', message);
   return head(dir);
 }
+/** A step in the history without a change to its files, for work on files that git does not keep. */
+export async function emptyCommit(dir: string, message: string) { await git(dir, 'commit', '--allow-empty', '-m', message); return head(dir); }
 export interface FileChange { status: string; path: string }
 export async function changes(dir: string, base: string, sha: string): Promise<FileChange[]> {
   const out = await git(dir, 'diff', '--name-status', '--no-renames', '-z', base, sha);
@@ -63,14 +65,14 @@ export async function approvalOf(repo: string, taskId: number): Promise<{ sha: s
   return { sha: log[at][0], undo: undo?.[0] ?? null, later: [...new Set(log.slice(0, at).filter(([, s]) => /^(Approved|Put back): /.test(s)).map(([, s]) => of(s)))].filter((n) => n && n !== taskId) };
 }
 /** Takes one commit back out of the game as a new commit. Everything stays in the history. `good` looks at the result first; when it throws, nothing changed. */
-export async function takeOut(repo: string, sha: string, message: string, merge: boolean, good: () => Promise<unknown>): Promise<{ ok: true } | { ok: false; files: string[] }> {
+export async function takeOut(repo: string, sha: string, message: string, merge: boolean, good: () => Promise<unknown>, /** It may be a step without changed files. */ empty = false): Promise<{ ok: true } | { ok: false; files: string[] }> {
   const away = () => git(repo, 'reset', '--merge', 'HEAD');
   try { await git(repo, 'revert', '--no-commit', ...(merge ? ['-m', '1'] : []), sha); } catch (e) {
     const files = (await git(repo, 'diff', '--name-only', '--diff-filter=U').catch(() => '')).trim().split('\n').filter(Boolean); if (!files.length) throw e; await away(); return { ok: false, files };
   }
-  if (!(await git(repo, 'diff', '--cached', '--name-only')).trim()) { await git(repo, 'revert', '--quit').catch(() => {}); return { ok: false, files: [] }; }
+  if (!empty && !(await git(repo, 'diff', '--cached', '--name-only')).trim()) { await git(repo, 'revert', '--quit').catch(() => {}); return { ok: false, files: [] }; }
   try { await good(); } catch (e) { await away(); throw e; }
-  await git(repo, 'commit', '-m', message); return { ok: true };
+  await git(repo, 'commit', ...(empty ? ['--allow-empty'] : []), '-m', message); return { ok: true };
 }
 export type MergeResult = { ok: true } | { ok: false; conflict: boolean; message: string };
 export async function mergeInto(dir: string, sha: string, message: string, keepConflicts = false): Promise<MergeResult> {

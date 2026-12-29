@@ -66,6 +66,14 @@ test('the page alone is updated without touching the place, and what did not arr
   x.fail.clear(); r.save(id, { title: 'Live name', about: 'New text', images: [a.id] }); p = await x.rest(); assert.deepEqual([p.problem, p.unsent, x.live.description, x.live.previews.length, x.live.icon !== ''], ['', false, 'New text', 1, true], 'the icon came along'); assert.equal(x.sent(/versions/).length, 0); assert.equal(x.built(), 0);
 });
 
+test('one saved entry can be read, only with that permission, and nothing else is asked of the store', async () => {
+  const x = setup(), { r, id } = x, what = { store: 'Notes v1', key: 'a/b', scope: '' }; await assert.rejects(r.read(id, what), /not on Roblox yet/); await r.link(id, 'https://www.roblox.com/games/200/Old-Game'); await assert.rejects(r.read(id, what), /not saved a Roblox API key/);
+  await r.use(KEY); await assert.rejects(r.read(id, what), /universe-datastores[^]*only "read"/); assert.equal(x.sent(/data-stores/).length, 0);
+  // Added on Roblox while the app is open: noticed by itself.
+  x.scopes([['universe-datastores.objects', 'read']]); x.fail.set(/^GET .*universes\/100\/data-stores\/Notes%20v1\/entries\/a%2Fb$/, [200, { value: [{ text: 'Fix the gate' }] }]); assert.deepEqual(await r.read(id, what), [{ text: 'Fix the gate' }]);
+  assert.equal(await r.read(id, { ...what, key: 'none' }), undefined, 'nothing saved there'); assert.match(x.sent(/data-stores/).at(-1)!.url, /entries\/none$/); await r.read(id, { ...what, scope: 'eu' }); assert.match(x.sent(/data-stores/).at(-1)!.url, /Notes%20v1\/scopes\/eu\/entries\/a%2Fb$/);
+  x.fail.set(/data-stores/, [429, {}]); x.fail.delete([...x.fail.keys()][0]); await assert.rejects(r.read(id, what), /too often/); assert.ok(x.sent(/data-stores/).every((c) => c.m === 'GET'));
+});
 test('what players can buy: passes for everyone, developer products once the key may read them', async () => {
   const x = setup(), { r, id } = x; await assert.rejects(r.store(id), /not on Roblox/); await r.link(id, 'https://www.roblox.com/games/200/Old-Game');
   let s = await r.store(id); assert.deepEqual(s.passes.map((p) => [p.name, p.price, p.onSale, p.icon]), [['Fast', 99, true, 'https://tr.rbxcdn.com/pass'], ['VIP', 199, true, null], ['Old', null, false, null]]); assert.deepEqual([s.products, s.needs, s.problems], [[], true, []]); assert.ok(x.calls.every((c) => !c.key));
