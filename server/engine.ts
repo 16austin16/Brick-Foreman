@@ -11,6 +11,7 @@ import { hiddenVfTools, inside, makeGate, VF_LOOK } from './gate.ts';
 import type { Content } from './filetools.ts';
 import * as g from './git.ts';
 import { drawing, IMAGES, type Drawing } from './images.ts';
+import { bigFiles, LEFT_OUT, leftOut, lostWork } from './leftout.ts';
 import { PLAYERS, PLAYER_NAME, openPlayer, playerNames, readPlayer } from './testplayers.ts';
 import { deskFile, type Desk } from './desk.ts';
 import { IMAGE_MAKER, MODELING, NO_STUDIO, ORCHESTRATOR, REVIEWER, ROLE_NAMES, STUDY, WITH_STUDIO, WORKER } from './prompts.ts';
@@ -412,10 +413,10 @@ export class Engine extends EventEmitter {
     } finally { this.ticking = false; }
   }
   private brief(t: Task, game: Game, files: string) {
-    const { db } = this.d;
+    const { db } = this.d, left = leftOut(game).length;
     const decisions = db.all<{ text: string }>('SELECT text FROM decisions WHERE game_id=? ORDER BY id', game.id).map((x) => `- ${x.text}`).join('\n');
     const denied = db.all<{ title: string; note: string }>(`SELECT t.title, r.note FROM reviews r JOIN tasks t ON t.id=r.task_id WHERE t.game_id=? AND r.status='denied' AND r.note<>'' ORDER BY r.id DESC LIMIT 8`, game.id).map((x) => `- ${x.title}: ${x.note}`).join('\n');
-    return `Game: ${game.name}\nYour project folder: ${this.dir(t.id)}\n${decisions ? `\nSettled about the game:\n${decisions}\n` : ''}${denied ? `\nThe owner turned these down before, with the reason:\n${denied}\n` : ''}\nFiles in the game now:\n${files}\n\nTask ${t.id}: ${t.title}\n\n${t.brief}${this.styleText(t)}`;
+    return `Game: ${game.name}\nYour project folder: ${this.dir(t.id)}\n${decisions ? `\nSettled about the game:\n${decisions}\n` : ''}${denied ? `\nThe owner turned these down before, with the reason:\n${denied}\n` : ''}\nFiles in the game now:\n${files}\n${left ? LEFT_OUT(left) : ''}\nTask ${t.id}: ${t.title}\n\n${t.brief}${this.styleText(t)}`;
   }
   private taskStyles(t: Task) { return (JSON.parse(t.styles) as string[]).flatMap((id) => { try { return [this.styles.get(id)]; } catch { return []; } }); } // one may have been removed since
   private styleText(t: Task) {
@@ -457,7 +458,7 @@ export class Engine extends EventEmitter {
       cwd: dir, prompt: prompt + moved, resume: resume ?? undefined, system: `${WORKER[t.role]}${t.role === 'modeler' ? MODELING[inBlender ? 'blender' : 'vertex-forge'] : ''}${who.kind ? `\n\nIn this studio you are the ${who.name}.${who.about ? ` What you are for:\n${who.about}` : ''}` : ''}${t.role === 'scripter' ? studio.length ? WITH_STUDIO : NO_STUDIO : ''}${this.d.draw ? IMAGE_MAKER(t.role, inBlender) : ''}`, model, maxTurns: cfg.maxTurns, effort,
       files: ['Read', 'Write', 'Edit', 'Glob', 'Grep'], gate: makeGate(dir, { write: true, vfTab: tab, read: this.lookable(t) }), hidden: tab ? hiddenVfTools(this.vfPath()) : undefined,
       mcp: tab ? this.vfServer() : undefined,
-      tools: [this.askTool(game.id, t.id), ...studio, ...(blender ? blenderTools(blender, dir, join(cfg.dataDir, 'work'), true) : []), ...this.imageTools(t, dir), {
+      tools: [this.askTool(game.id, t.id), ...studio, ...(blender ? blenderTools(blender, dir, join(cfg.dataDir, 'work'), true) : []), ...this.imageTools(t, dir), ...bigFiles(game, dir), {
         name: 'delete_file', description: 'Delete one file from your project folder, for example a leftover of your own. Do not remove files the task does not cover.', schema: { path: z.string() },
         run: ({ path }) => {
           const full = inside(dir, isAbsolute(path) ? path : join(dir, path));
@@ -665,6 +666,7 @@ export class Engine extends EventEmitter {
     const t = this.task(taskId), dir = this.dir(taskId), { db } = this.d;
     for (const f of (await g.git(dir, 'diff', '--name-only', '--diff-filter=U')).trim().split('\n').filter(Boolean))
       if (/^(<{7}|>{7}) /m.test(readFileSync(join(dir, f), 'utf8'))) throw new Error(`${f} still has conflict markers. Resolve them first.`);
+    const lost = await lostWork(this.game(t.game_id), dir); if (lost.length) throw new Error(`Changes to these large files cannot be handed in, because they are not part of the version history: ${lost.join(', ')}. Save your version under a new name, delete the changed copy and submit again.`);
     const last = db.get<Review>('SELECT * FROM reviews WHERE task_id=? ORDER BY id DESC LIMIT 1', taskId);
     const version = (last?.version ?? 0) + 1;
     const sha = await g.commitAll(dir, `${t.title} (version ${version})`);

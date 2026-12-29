@@ -8,6 +8,7 @@ import { after, test } from 'node:test';
 import { openDb, type Game } from '../server/db.ts';
 import { git, gitAddAll } from '../server/git.ts';
 import { importing, keepUp } from '../server/importing.ts';
+import { bigFiles, leftOut, lostWork } from '../server/leftout.ts';
 import { findRojo } from '../server/rojo.ts';
 import { studio } from '../server/studio.ts';
 import { lastSaid } from '../server/sessions.ts';
@@ -34,6 +35,11 @@ test('a folder of Studio scripts and a session: backed up first, nothing in it c
   execFileSync(rojo!, ['build', join(at, 'default.project.json'), '-o', join(root, 'cars.rbxlx')], { stdio: 'pipe' }); const xml = readFileSync(join(root, 'cars.rbxlx'), 'utf8'); assert.equal(xml.match(/class="LocalScript"/g)?.length, 2); assert.match(xml, /name="Name">Drive</); assert.doesNotMatch(xml, /Drive\.local/);
   const game = db.get<Game>('SELECT * FROM games WHERE id=?', p.gameId)!; assert.deepEqual(db.all<{ role: string }>('SELECT role FROM messages WHERE game_id=? ORDER BY id', game.id).map((m) => m.role), ['user', 'assistant', 'app']); assert.equal(db.all('SELECT * FROM decisions WHERE game_id=?', game.id).length, 1);
   writeFileSync(join(at, 'ServerScriptService/New.luau'), 'return 2'); writeFileSync(join(at, 'Huge.bin'), Buffer.alloc(21 * 1024 * 1024)); await keepUp(game); assert.equal((await git(at, 'status', '--porcelain')).trim(), ''); assert.match(await git(at, 'ls-files'), /New\.luau/); assert.doesNotMatch(await git(at, 'ls-files'), /Huge/);
+  // An agent's copy has no large files, but it can get a copy of one; the owner's file stays as it is.
+  const copy = join(root, 'agent-copy'), car = 'Assets/Models/Car/Car.glb', [list, get] = bigFiles(game, copy), use = (paths: string[]) => (get.run as any)({ paths }); await git(at, 'worktree', 'add', '--detach', copy); assert.deepEqual(leftOut(game).sort(), [car, 'Huge.bin']); assert.ok(!existsSync(join(copy, car)));
+  assert.match(await (list.run as any)({ find: 'car.GLB' }), /Car\.glb \(21\.0 MB\)$/); assert.match(await use(['.env', '../cars/CLAUDE.md', 'Place1.rbxl', '']), /^Not among/); assert.ok(!existsSync(join(copy, '.env')));
+  assert.match(await use(['Assets\\Models\\Car']), /In your folder now:\nAssets\/Models\/Car\/Car\.glb/); assert.ok(readFileSync(join(copy, car)).equals(readFileSync(join(at, car)))); assert.equal((await git(copy, 'status', '--porcelain')).trim(), ''); assert.deepEqual(await lostWork(game, copy), []);
+  writeFileSync(join(copy, car), 'changed'); assert.deepEqual(await lostWork(game, copy), [car]); assert.equal(readFileSync(join(at, car)).length, 21 * 1024 * 1024); await git(at, 'worktree', 'remove', '--force', copy);
   const st = studio({ cfg: { dataDir } as any, db, rojo, pluginsDir: join(root, 'plugins'), onChange: () => {} }), own = join(at, 'cars.rbxl'); await assert.rejects(st.place(game), /map of this game is not in its files/); assert.ok(!existsSync(own));
   writeFileSync(own, 'the real place'); assert.equal(await st.place(game), own); assert.equal(readFileSync(own, 'utf8'), 'the real place', 'a place the owner saved is opened as it is'); rmSync(own);
   await assert.rejects(imp.look(at), /already the game/); await assert.rejects(imp.look(root), /own folder|inside each other/);

@@ -26,7 +26,7 @@ interface File { rel: string; size: number; mtime: number }
 const MB = 1024 * 1024, SERVICES = ['ServerScriptService', 'ServerStorage', 'ReplicatedStorage', 'ReplicatedFirst', 'StarterGui', 'StarterPack', 'Workspace'], PLAYER = ['StarterPlayerScripts', 'StarterCharacterScripts'];
 const SCRIPT = /\.luau?$/i, PLACE = /\.rbxlx?$/i, WORDS = new Set(['.lua', '.luau', '.json', '.toml', '.md', '.txt', '.csv', '.yaml', '.yml', '.py', '.js', '.ts']);
 /** Never part of a game, or private. Everything still goes into the backup. */
-const NEVER = ['node_modules/', '__pycache__/', '.venv/', '.claude/', '.env', '.env.*', '*.rbxl', '*.rbxlx', '*.rbxl.lock', '*.rbxlx.lock'], never = (rel: string) => /(^|\/)(node_modules|__pycache__|\.venv|\.claude|\.git)\//.test(rel) || /(^|\/)\.env(\.[^/]*)?$/.test(rel) || /\.rbxlx?(\.lock)?$/i.test(rel);
+const NEVER = ['node_modules/', '__pycache__/', '.venv/', '.claude/', '.env', '.env.*', '*.rbxl', '*.rbxlx', '*.rbxl.lock', '*.rbxlx.lock']; export const never = (rel: string) => /(^|\/)(node_modules|__pycache__|\.venv|\.claude|\.git)\//.test(rel) || /(^|\/)\.env(\.[^/]*)?$/.test(rel) || /\.rbxlx?(\.lock)?$/i.test(rel);
 const LIGHT = 300 * MB, BIG = 20 * MB;
 /** Studio's own script folders name client scripts differently than Rojo does. Without this Rojo takes them for modules. */
 const STUDIO_NAMES = [['local', 'clientScript'], ['legacy', 'legacyServerScript']].flatMap(([word, use]) => ['luau', 'lua'].map((e) => ({ pattern: `*.${word}.${e}`, use, suffix: `.${word}.${e}` })));
