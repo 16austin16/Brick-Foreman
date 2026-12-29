@@ -6,6 +6,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileS
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { draw } from './draw.mjs';
+import { rightClick, WORDS } from './menu.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const NAME = 'Brick Foreman';
@@ -94,8 +95,9 @@ async function start() {
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith(`${origin}/`)) e.preventDefault(); });
+  const spelling = session.defaultSession; if (!spelling.getSpellCheckerLanguages().length) spelling.setSpellCheckerLanguages(['en-US']); for (const w of WORDS) spelling.addWordToSpellCheckerDictionary(w);
   win.webContents.on('context-menu', (_e, p) => {
-    const t = []; if (p.isEditable) t.push({ role: 'cut' }, { role: 'copy' }, { role: 'paste' }); else if (p.selectionText) t.push({ role: 'copy' });
+    const t = rightClick(p, { fix: (w) => win.webContents.replaceMisspelling(w), learn: (w) => spelling.addWordToSpellCheckerDictionary(w) });
     if (t.length) Menu.buildFromTemplate(t).popup({ window: win });
   });
   win.webContents.on('before-input-event', (_e, i) => { if (i.type === 'keyDown' && i.key === 'F12') win.webContents.toggleDevTools(); });

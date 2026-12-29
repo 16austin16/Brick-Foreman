@@ -17,7 +17,7 @@ if (inUse(join(current, `${name}.exe`))) {
     && read(root, 'node_modules/electron/package.json').version === readFileSync(join(current, 'version'), 'utf8').trim().replace(/^v/, '');
   if (!same) throw new Error(`Packages changed, so ${name} has to be closed before building.`);
   // Old page files stay, because the open window may still load them.
-  for (const f of ['server', 'dist', 'desktop/main.mjs', 'desktop/preload.cjs', 'desktop/draw.mjs', 'desktop/icon.ico', 'package.json']) cpSync(join(root, f), join(code, f), { recursive: true });
+  for (const f of ['server', 'dist', 'desktop/main.mjs', 'desktop/preload.cjs', 'desktop/draw.mjs', 'desktop/menu.mjs', 'desktop/icon.ico', 'package.json']) cpSync(join(root, f), join(code, f), { recursive: true });
   console.log(`${name} is open. Its code is updated; close it and open it again to use the new version.`);
   process.exit(0);
 }
