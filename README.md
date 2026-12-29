@@ -54,6 +54,7 @@ Closing the window stops the agents. You can resume them later.
 
 - Agents work in a copy. Only what you approve is put in your game, and each approval is one step in its git history.
 - Agents never publish. Only the button on the Roblox page does, and it asks before it replaces something.
+- The orchestrator can prepare passes and developer products, but they are made or changed on Roblox only when you agree to its card, which shows every price.
 - API keys are locked by Windows for your user, and the app's pages cannot read them. Claude Code keeps its own sign-in.
 - Games, chats and your library stay on this PC. What agents need goes to the AI you chose, and only things you share or publish go anywhere else.
 

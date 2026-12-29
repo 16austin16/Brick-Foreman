@@ -1,6 +1,6 @@
 import { lazy, StrictMode, Suspense, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { api, deskOf, sendPicture, num, ROLE, span, STATUS, statusOf, useLoad, useStream, type AgentEvent, type Account, type ClaudeInfo, type ShareInfo, type Game, type Kind, type LiveTask, type Model, type Modeling, type ProgramInfo, type Provider, type Settings, type Study, type Style, type SavedModel, type Look, type Progress, type SessionInfo, type Parcel, type Sending, type Shared, type GameItem, type RobloxPage, type Art, type Owners, type Who, type Ai, type Question, type Review, type ReviewFile, type State, type TrendGame, type Trends, type PlanLimit, type Usage, type UsageRow, type Store, type ForSale, type History } from './api.ts';
+import { api, deskOf, sendPicture, num, ROLE, span, STATUS, statusOf, useLoad, useStream, type AgentEvent, type Account, type ClaudeInfo, type ShareInfo, type Game, type Kind, type LiveTask, type Model, type Modeling, type ProgramInfo, type Provider, type Settings, type Study, type Style, type SavedModel, type Look, type Progress, type SessionInfo, type Parcel, type Sending, type Shared, type GameItem, type RobloxPage, type Art, type Owners, type Who, type Ai, type Question, type Review, type ReviewFile, type State, type TrendGame, type Trends, type PlanLimit, type Usage, type UsageRow, type Store, type ForSale, type History, type SellRow } from './api.ts';
 import { slug } from '../../server/slug.ts';
 import './style.css';
 const Viewer = lazy(() => import('./Viewer.tsx')), World = lazy(() => import('./World.tsx')), PLACEMENTS = 'Assets/Placements.json';
@@ -302,7 +302,8 @@ function SettingsPage({ set, accounts, studio }: { set: SettingsData; accounts: 
     <section><h2>Accounts</h2><ClaudeAccount a={accounts.claude} /><div className="set-row"><div><strong>Codex</strong><p className="muted">{accounts.codex.state === 'missing' ? 'Uses your ChatGPT plan. Not downloaded yet, takes about 500 MB.' : 'Uses your ChatGPT plan'}</p></div><AccountAction p="codex" a={accounts.codex} /></div><ShareAccount a={accounts.share} /></section>
     <ModelingSection set={set} />
     <StudioSection s={studio} set={set} />
-    <section><h2>Who does what</h2><p className="muted">Stronger models and more thinking give better work and use up your plan faster. A change counts from the next time that one starts working.</p>{JOBS.map(([who, name, about]) => <Job key={who} {...{ who, name, about, set, accounts, save }} busy={a.busy} />)}</section>
+    <section><h2>Who does what</h2><p className="muted">Stronger models and more thinking give better work and use up your plan faster. A change counts from the next time that one starts working.</p>{JOBS.map(([who, name, about]) => <Job key={who} {...{ who, name, about, set, accounts, save }} busy={a.busy} />)}
+      <div className="set-row"><div><strong>Brief summaries</strong><p className="muted">{set.brief ? 'On. Agents that write code tell you in a few short sentences what you get. Anything longer is folded under More detail.' : 'Off. Agents that write code explain their work at length.'}</p></div><div><button className={set.brief ? '' : 'primary'} disabled={a.busy} onClick={() => save({ brief: !set.brief })}>{set.brief ? 'Turn off' : 'Turn on'}</button></div></div></section>
     <Crew set={set} accounts={accounts} />
   </div></div>;
 }
@@ -707,14 +708,21 @@ function Clock({ since, before = 0 }: { since: number | null; before?: number })
   useEffect(() => { if (since === null) return; const t = setInterval(() => tick((x) => x + 1), 1000); return () => clearInterval(t); }, [since]);
   return <span className="clock">{span(before + (since === null ? 0 : Date.now() - since))}</span>;
 }
+/** What the orchestrator wants to sell to players, with every price, before it is made. */
+function SellRows({ rows }: { rows: SellRow[] }) {
+  const robux = (n?: number | null) => n ? `${num(n)} Robux` : 'No price';
+  return <ul className="sell-rows">{rows.map(({ send: x, was, icon }, i) => <li key={i}>{icon && <img src={icon} alt="Its icon" />}<div><strong>{was && x.name ? `${was.name} → ${x.name}` : x.name ?? was?.name}</strong>
+    <p className="muted small">{x.kind === 'pass' ? 'Pass, bought once' : 'Product, can be bought again and again'}{was && ', already on Roblox'}</p>{x.about !== undefined && <p>{x.about || 'The description is removed.'}</p>}</div>
+    <div className="cost"><strong>{was && x.price ? `${robux(was.price)} → ${robux(x.price)}` : robux(x.price ?? was?.price)}</strong><p className="small">{x.onSale === undefined ? was?.onSale ? 'Stays for sale' : 'Stays not for sale' : x.onSale ? 'For sale right away' : was ? 'Taken off sale' : 'Not for sale yet'}</p></div></li>)}</ul>;
+}
 function QuestionCard({ q, from }: { q: Question; from: string }) {
-  const [own, setOwn] = useState(''), a = useAct(), options: { label: string; detail?: string }[] = JSON.parse(q.options);
+  const [own, setOwn] = useState(''), a = useAct(), options: { label: string; detail?: string }[] = JSON.parse(q.options), sell: SellRow[] | undefined = q.action ? JSON.parse(q.action).sell : undefined;
   const send = (answer: string) => a.act(() => api(`/questions/${q.id}`, { answer }));
   return <section className="question" aria-label={`Question from ${from}`}>
     <button className="x" disabled={a.busy} aria-label="Close without answering" title={q.task_id === null ? 'Close without answering' : 'Close without answering. The agent decides by itself.'} onClick={() => a.act(() => api(`/questions/${q.id}/close`, {}))}><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 2l8 8M10 2l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg></button>
-    <p className="from">{from} asks</p><h3>{q.question}</h3>
+    <p className="from">{from} asks</p><h3>{q.question}</h3>{sell && <SellRows rows={sell} />}
     {options.length > 0 && <div className="options">{options.map((o) => <button key={o.label} disabled={a.busy} onClick={() => send(o.label)}><strong>{o.label}</strong>{o.detail && <span>{o.detail}</span>}</button>)}</div>}
-    <form className="row" onSubmit={(e) => { e.preventDefault(); if (own.trim()) send(own); }}><input aria-label="Your own answer" placeholder={options.length ? 'Or type your own answer' : 'Your answer'} value={own} onChange={(e) => setOwn(e.target.value)} /><button disabled={a.busy || !own.trim()}>Answer</button></form>{a.note}
+    <form className="row" onSubmit={(e) => { e.preventDefault(); if (own.trim()) send(own); }}><input aria-label="Your own answer" placeholder={sell ? 'Or say what to change' : options.length ? 'Or type your own answer' : 'Your answer'} value={own} onChange={(e) => setOwn(e.target.value)} /><button disabled={a.busy || !own.trim()}>Answer</button></form>{a.note}
   </section>;
 }
 const asker = (s: State, q: Question) => q.task_id === null ? 'The orchestrator' : `The ${s.tasks.find((t) => t.id === q.task_id)?.agent ?? 'agent'} (${s.tasks.find((t) => t.id === q.task_id)?.title})`;
@@ -877,7 +885,7 @@ function ReviewItem({ s, t }: { s: State; t: LiveTask }) {
       <div className="preview">{f && (f.status === 'D' ? <p className="empty">This file is removed.</p> : /\.glb$/i.test(f.path) ? <Suspense fallback={<p className="viewer-msg">Loading…</p>}><Viewer url={src!} /></Suspense> : f.path === PLACEMENTS && !tabbed ? <Suspense fallback={<p className="viewer-msg">Loading…</p>}><World review={r.id} /></Suspense> : /\.(png|jpe?g)$/i.test(f.path) ? <img src={src} alt={f.path} /> : f.diff !== null ? <Diff text={f.diff} /> : <p className="empty">{/\.(vforge|blend)$/i.test(f.path) ? `The editable ${/blend$/i.test(f.path) ? 'Blender' : 'Vertex Forge'} file. There is no preview for it here.` : 'There is no preview for this kind of file.'}</p>)}</div>
     </div>}
     {tabbed && tab === 'world' && <div className="stage" id="panel-world" role="tabpanel" aria-labelledby="tab-world"><div className="preview"><Suspense fallback={<p className="viewer-msg">Loading…</p>}><World review={r.id} /></Suspense></div></div>}
-    {(!tabbed || tab === 'about') && <div className="facts" {...(tabbed && { id: 'panel-about', role: 'tabpanel', 'aria-labelledby': 'tab-about', tabIndex: 0 })}><BeforeAfter r={r} /><h3>What you get</h3><Rich text={r.summary} />{r.report && <><h3>What the Reviewer found</h3><Rich text={r.report} /></>}<h3>How to check it</h3><Rich text={r.how_to_check} />
+    {(!tabbed || tab === 'about') && <div className="facts" {...(tabbed && { id: 'panel-about', role: 'tabpanel', 'aria-labelledby': 'tab-about', tabIndex: 0 })}><BeforeAfter r={r} /><h3>What you get</h3><Rich text={r.summary} />{r.details && <details className="more"><summary>More detail</summary><Rich text={r.details} /></details>}{r.report && <><h3>What the Reviewer found</h3><Rich text={r.report} /></>}<h3>How to check it</h3><Rich text={r.how_to_check} />
       {JSON.parse(r.checks).length > 0 && <><h3>Checked by the app</h3><ul>{JSON.parse(r.checks).map((c: string) => <li key={c}>{c}</li>)}</ul></>}
       {tabbed && open && <TryIt game={s.game} r={r} placed={placed} />}
       <div><button disabled={keep.busy} onClick={() => keep.act(async () => { const s = await api<Style>(`/reviews/${r.id}/style`, {}); goTo(`library/saved/style-${s.id}`); })}>Save as design choice</button><p className="muted small">Keeps how this was made, so your agents can do it again in any game.</p>{keep.note}</div>

@@ -207,7 +207,7 @@ export function roblox({ db, dataDir, build, changed, untouched = () => false, a
       const tidy = (l: ((typeof passes)[number])[]): ForSale[] => l.map(({ asset, ...x }) => ({ ...x, icon: icons.get(asset) ?? null })).sort((a, b) => Number(b.onSale) - Number(a.onSale) || (a.price ?? 1e9) - (b.price ?? 1e9) || a.name.localeCompare(b.name));
       return { passes: tidy(passes), products: tidy(products), needs: !may('developer-product'), can: { pass: allows('game-pass', 'write'), product: allows('developer-product', 'write') }, problems };
     },
-    /** Makes something players can buy, or changes it. Only the owner does this, from the app; nothing is ever tried twice, so nothing is made twice. */
+    /** Makes something players can buy, or changes it. Only what the owner entered in the app, or agreed to on the orchestrator's card; nothing is ever tried twice, so nothing is made twice. */
     async sell(id: number, x: Sell): Promise<{ id: number }> {
       const u = saved(game(id)).universe, pass = x.kind === 'pass', fresh = x.item === undefined, form = new FormData(), what = `${fresh ? 'make' : 'change'} the ${pass ? 'pass' : 'product'}`; if (!u) throw new Error('This game is not on Roblox yet');
       if (x.kind !== 'pass' && x.kind !== 'product') throw new Error('Choose a pass or a product'); if (!fresh && !Number.isSafeInteger(x.item)) throw new Error('Unknown item');

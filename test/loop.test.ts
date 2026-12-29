@@ -51,6 +51,16 @@ const SUB = { summary: 'Done', how_to_check: 'Look' };
 const clean = async (p: string) => assert.equal((await git(p, 'status', '--porcelain')).trim(), '');
 
 describe('core loop', { concurrency: true }, () => {
+test('scripters hand in brief summaries, with the rest folded away, unless the owner turns that off', async () => {
+  const long = 'word '.repeat(100), said: string[] = [], x = setup(async (o, use) => {
+    write(o, 'src/shared/A.luau', `return "${o.prompt.length} ${said.length}"\n`); const has = 'details' in o.tools.find((t) => t.name === 'submit_for_review')!.schema; said.push(`${has} ${/brief summaries/.test(o.system)}`);
+    if (/Stubborn/.test(o.prompt)) for (let i = 0; i < 2; i++) await assert.rejects(use('submit_for_review', { summary: long, how_to_check: 'Look' }), /brief: the summary has 499 letters/);
+    if (/First/.test(o.prompt)) await assert.rejects(use('submit_for_review', { summary: 'Done', how_to_check: long }), /may have 350/);
+    await use('submit_for_review', /Stubborn|Free/.test(o.prompt) ? { summary: long, how_to_check: 'Look' } : { ...SUB, details: 'Played for a minute' }); });
+  const game = await x.engine.createGame('Test Brief'), a = x.add(game.id, 'First'); await x.until(a, 'review'); assert.deepEqual([x.pending(a).summary, x.pending(a).details], ['Done', 'Played for a minute']);
+  const b = x.add(game.id, 'Stubborn'); await x.until(b, 'review'); assert.equal(x.pending(b).summary, long, 'not sent back for ever');
+  x.engine.setSettings({ brief: false }); const c = x.add(game.id, 'Free'); await x.until(c, 'review'); assert.equal(x.pending(c).summary, long); assert.deepEqual(said, ['true true', 'true true', 'false false']);
+});
 test('approve puts exactly the reviewed version in the game, then starts what depended on it', async () => {
   const x = setup(async (o, use) => { write(o, `src/shared/${/Second/.test(o.prompt) ? 'B' : 'A'}.luau`, 'return 1\n'); await use('submit_for_review', SUB); });
   const game = await x.engine.createGame('Test One'), a = x.add(game.id, 'First'), b = x.add(game.id, 'Second', [a]);

@@ -86,10 +86,19 @@ test('making and changing what players can buy: only what was given is sent, onc
   x.fail.clear(); const two = await Promise.allSettled([r.sell(id, { kind: 'pass', name: 'B' }), r.sell(id, { kind: 'pass', name: 'B' })]); assert.deepEqual(two.map((t) => t.status), ['fulfilled', 'rejected']);
 });
 
-test('the orchestrator sees what is for sale with its ID, and has no way to make or price anything', async () => {
+test('the orchestrator sees what is for sale with its ID, and only makes what the owner agreed to on a card', async () => {
   const x = setup(); await x.r.link(x.id, 'https://www.roblox.com/games/200/Old-Game'); const cfg = loadConfig({ dataDir: join(x.dir, 'data'), libraryDir: join(x.dir, 'library'), gamesDir: x.dir });
-  const e = new Engine({ cfg, db: x.db, runner: (() => {}) as any, trends: {} as any, vf: {} as any, store: (id) => x.r.store(id) }), tools: any[] = (e as any).leadTools(x.id), said = await tools.find((t) => t.name === 'list_for_sale').run({});
-  assert.match(said, /2 \| Fast \| 99 Robux \| for sale/); assert.match(said, /3 \| Old \| no price \| not for sale/); assert.match(said, /lacks developer-product \(read\)/); assert.ok(!tools.some((t) => /sell|price|product/.test(t.name)));
+  const e = new Engine({ cfg, db: x.db, runner: (() => {}) as any, trends: {} as any, vf: {} as any, store: (id, fresh) => x.r.store(id, fresh), sell: (id, s) => x.r.sell(id, s), sellIcon: (id, name) => x.r.addMade(id, name, true) }), told: string[] = [], tools: any[] = (e as any).leadTools(x.id), said = await tools.find((t) => t.name === 'list_for_sale').run({});
+  assert.match(said, /2 \| Fast \| 99 Robux \| for sale/); assert.match(said, /3 \| Old \| no price \| not for sale/); assert.match(said, /lacks developer-product \(read\)/);
+  (e as any).tellLead = (_id: number, text: string) => told.push(text); const offer = (...items: any[]) => tools.find((t) => t.name === 'offer_for_sale').run({ items, reason: 'For the shop.' }), asked = () => e.state(x.id).questions.filter((q: any) => q.answer === null) as any[], answered = async (n: number) => { for (let i = 0; i < 200 && told.length < n; i++) await new Promise((r) => setTimeout(r, 10)); return told[n - 1]; };
+  await assert.rejects(offer({ kind: 'pass', name: 'Club' }), /API key may not/); await x.r.use(KEY); x.scopes([['game-pass', 'write'], ['developer-product', 'write'], ['developer-product', 'read']]); await x.r.store(x.id, true);
+  for (const [bad, says] of [[{ kind: 'pass' }, /a name/], [{ kind: 'pass', name: 'fast' }, /already is a pass/], [{ kind: 'pass', change_id: 999, price: 5 }, /no pass with ID 999/], [{ kind: 'pass', name: 'Club', for_sale: true }, /needs a price/], [{ kind: 'pass', change_id: 2, price: 99 }, /like that already/], [{ kind: 'pass', name: 'Club', icon: 'nope.png' }, /no longer there/]] as const) await assert.rejects(offer(bad), says);
+  await assert.rejects(offer({ kind: 'pass', name: 'A' }, { kind: 'pass', name: 'a' }), /twice/); assert.equal(asked().length, 0);
+  await offer({ kind: 'product', name: ' 500 coins ', about: 'Coins', price: 25 }, { kind: 'pass', change_id: 2, price: 149 }); await assert.rejects(offer({ kind: 'pass', name: 'B' }), /not answered/); assert.equal(x.sold.length, 0, 'nothing before the owner agrees');
+  const q: any = asked()[0], act = JSON.parse(q.action); assert.deepEqual(act.sell.map((s: any) => [s.send, s.was?.price ?? null]), [[{ kind: 'product', name: '500 coins', about: 'Coins', price: 25, onSale: false }, null], [{ kind: 'pass', item: 2, price: 149 }, 99]]);
+  e.answer(q.id, act.label); assert.match(await answered(1), /Made the developer product "500 coins": ID 77, 25 Robux, not for sale\.\nChanged the pass "Fast": ID 2, 149 Robux\./); assert.deepEqual(x.sold.map((s) => s[0]), ['POST', 'PATCH']); assert.throws(() => e.answer(q.id, act.label), /already answered/);
+  for (const no of ['No', 'Make it 50 instead']) { await offer({ kind: 'pass', name: 'Club', price: 5 }); e.answer(asked()[0].id, no); } assert.equal(told.length, 3); assert.equal(x.sold.length, 2, 'another answer makes nothing');
+  x.fail.set(/^POST .*game-passes$/, [503, { message: 'busy' }]); await offer({ kind: 'pass', name: 'One' }, { kind: 'pass', name: 'Two' }); e.answer(asked()[0].id, 'Make them on Roblox'); assert.match(await answered(4), /"One" did not work: .*may have worked anyway[^]*Not tried: "Two"[^]*list_for_sale/); assert.equal(x.sold.length, 3); x.fail.clear();
 });
 
 test('a linked game is edited in its place on Roblox, one this app made there stays a file here', async () => {

@@ -13,7 +13,7 @@ export interface Task {
 }
 export interface Review {
   id: number; task_id: number; version: number; sha: string; base: string; summary: string; how_to_check: string;
-  checks: string; status: 'pending' | 'approved' | 'undone' | 'denied' | 'changes' | 'replaced'; note: string | null; created: number; method: string | null;
+  checks: string; status: 'pending' | 'approved' | 'undone' | 'denied' | 'changes' | 'replaced'; note: string | null; created: number; method: string | null; /** What a short summary leaves out. */ details: string | null;
   /** What the Reviewer said, and whether it was the Reviewer who sent this version back. */
   report: string | null; sent_back: number;
   /** The before and after pictures it was handed in with, as JSON. */ pictures: string | null;
@@ -43,7 +43,7 @@ export function openDb(file: string) {
   CREATE INDEX IF NOT EXISTS usage_session ON usage(session);
   CREATE TABLE IF NOT EXISTS trend_snaps(id INTEGER PRIMARY KEY, created INT, players TEXT);`);
   // Columns that came later, for databases made by an earlier version.
-  for (const [table, name, type] of [['messages', 'pictures', `TEXT DEFAULT '[]'`], ['games', 'provider', 'TEXT'], ['games', 'imported', 'TEXT'], ['tasks', 'provider', 'TEXT'], ['tasks', 'styles', `TEXT DEFAULT '[]'`], ['tasks', 'careful', 'INT DEFAULT 0'], ['reviews', 'method', 'TEXT'], ['questions', 'action', 'TEXT'], ['tasks', 'check_cost', 'REAL DEFAULT 0'], ['reviews', 'report', 'TEXT'], ['reviews', 'sent_back', 'INT DEFAULT 0'], ['tasks', 'kind', 'TEXT'], ['games', 'roblox', 'TEXT'], ['games', 'unread', 'TEXT'], ['tasks', 'pictures', 'TEXT'], ['reviews', 'pictures', 'TEXT'], ['reviews', 'note_pics', 'TEXT']])
+  for (const [table, name, type] of [['messages', 'pictures', `TEXT DEFAULT '[]'`], ['games', 'provider', 'TEXT'], ['games', 'imported', 'TEXT'], ['tasks', 'provider', 'TEXT'], ['tasks', 'styles', `TEXT DEFAULT '[]'`], ['tasks', 'careful', 'INT DEFAULT 0'], ['reviews', 'method', 'TEXT'], ['reviews', 'details', 'TEXT'], ['questions', 'action', 'TEXT'], ['tasks', 'check_cost', 'REAL DEFAULT 0'], ['reviews', 'report', 'TEXT'], ['reviews', 'sent_back', 'INT DEFAULT 0'], ['tasks', 'kind', 'TEXT'], ['games', 'roblox', 'TEXT'], ['games', 'unread', 'TEXT'], ['tasks', 'pictures', 'TEXT'], ['reviews', 'pictures', 'TEXT'], ['reviews', 'note_pics', 'TEXT']])
     if (!db.prepare(`SELECT 1 FROM pragma_table_info('${table}') WHERE name='${name}'`).get()) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
   // Work from before usage was written down: only its price is known.
   if (fresh) db.exec(`INSERT INTO usage(game_id, task_id, who, name, provider, model, session, cost, ms, created) SELECT game_id, id, 'agent', CASE role WHEN 'modeler' THEN 'Modeler' ELSE 'Scripter' END, COALESCE(provider,'claude'), '', session_id, cost, run_ms, updated FROM tasks WHERE cost>0;
