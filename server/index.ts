@@ -129,6 +129,7 @@ const routes: [string, RegExp, Handler][] = [
   ['POST', /^\/api\/setup$/, async (q) => { const b = await body(q); return engine.finishSetup(b.provider ? provider(b.provider) : undefined); }],
   ['GET', /^\/api\/styles$/, () => ({ styles: engine.styles.list(), models: engine.models.list(), studies: engine.listStudies() })],
   ['POST', /^\/api\/models$/, async (q) => { const b = await body(q), m = wrap(() => engine.models.change(text(b.id), b)); send('library', {}); return m; }],
+  ['POST', /^\/api\/library\/cover$/, async (q) => { const b = await body(q), [, kind, id] = text(b.item).match(/^(model|style)-([a-z0-9-]+)$/) ?? []; if (!id) throw new UserError('This is not in your library'); wrap(() => engine[kind === 'model' ? 'models' : 'styles'].cover(id, text(b.picture))); send('library', {}); return {}; }],
   ['POST', /^\/api\/models\/show$/, async (q) => { const b = await body(q), show = wrap(() => engine.models.source(text(b.id))); if (!process.send) throw new UserError(`It is at ${show}`); process.send({ show }); return {}; }],
   ['POST', /^\/api\/models\/remove$/, async (q) => { const b = await body(q); wrap(() => engine.models.remove(text(b.id))); send('library', {}); return {}; }],
   ['POST', /^\/api\/models\/drawn\/[a-f0-9]{20}$/, async (q, _r, _i, url) => {

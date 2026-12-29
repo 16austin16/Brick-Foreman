@@ -3,10 +3,10 @@ import { createHash } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
 import type { Db } from './db.ts';
 import { slug } from './slug.ts';
-import { addPictures, picturesIn } from './styles.ts';
+import { addPictures, picturesIn, setCover } from './styles.ts';
 
 /** A finished 3D model kept for any game. Plain files, like styles. */
-export interface SavedModel { id: string; name: string; about: string; how: string; /** What the model is called in a game: ReplicatedStorage.Models.<file>. */ file: string; pictures: string[]; key: string; game: string; created: number; /** Which editable files were saved with it: vforge, blend. */ editable: string[] }
+export interface SavedModel { id: string; name: string; about: string; how: string; /** What the model is called in a game: ReplicatedStorage.Models.<file>. */ file: string; pictures: string[]; key: string; game: string; created: number; /** The picture chosen as the thumbnail. */ cover?: string; /** Which editable files were saved with it: vforge, blend. */ editable: string[] }
 /** A model in a game's folder: Assets/Models/<name>/<name>.glb, with its textures and its Vertex Forge or Blender file beside it. */
 export interface GameModel { name: string; path: string; key: string }
 
@@ -37,12 +37,12 @@ export function modelsBefore(db: Db, game: { id: number; path: string }): Set<st
 export function openModels(root: string) {
   const all = join(root, 'models'); mkdirSync(all, { recursive: true });
   const dir = (id: string) => { if (!/^[a-z0-9-]+$/.test(id) || !existsSync(join(all, id, 'model.json'))) throw new Error('There is no such model'); return join(all, id); };
-  const get = (id: string): SavedModel => { const d = dir(id); return { ...JSON.parse(readFileSync(join(d, 'model.json'), 'utf8')), id, pictures: picturesIn(d), editable: SOURCES.filter((type) => existsSync(join(d, `source.${type}`))) }; };
+  const get = (id: string): SavedModel => { const d = dir(id), m = JSON.parse(readFileSync(join(d, 'model.json'), 'utf8')); return { ...m, id, pictures: picturesIn(d, m.cover), editable: SOURCES.filter((type) => existsSync(join(d, `source.${type}`))) }; };
   const write = (d: string, m: Omit<SavedModel, 'id' | 'pictures' | 'editable'>) => writeFileSync(join(d, 'model.json'), JSON.stringify(m, null, 2));
   const named = (name: unknown) => { const n = String(name ?? '').trim().slice(0, 80); if (!slug(n)) throw new Error('Give the model a name'); return n; };
   const glb = (id: string) => join(dir(id), 'files', `${get(id).file}.glb`);
   return {
-    get, dir, glb, source: (id: string) => { const type = get(id).editable[0]; if (!type) throw new Error('This model was saved without its editable file'); return join(dir(id), `source.${type}`); }, picture: (id: string, name: string) => join(dir(id), 'pictures', name),
+    get, dir, glb, source: (id: string) => { const type = get(id).editable[0]; if (!type) throw new Error('This model was saved without its editable file'); return join(dir(id), `source.${type}`); }, picture: (id: string, name: string) => join(dir(id), 'pictures', name), cover: (id: string, picture: string) => setCover(dir(id), 'model.json', picture),
     list: () => readdirSync(all).filter((id) => existsSync(join(all, id, 'model.json'))).map(get).sort((a, b) => b.created - a.created),
     /** Gives a saved model without pictures its first one. */
     addPicture(id: string, path: string) { addPictures(dir(id), [path]); },

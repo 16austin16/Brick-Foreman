@@ -4,12 +4,17 @@ import type { Role } from './db.ts';
 import { slug } from './slug.ts';
 
 /** A saved way of making something, usable in every game. Plain files, so they are easy to back up, edit or share. */
-export interface Style { id: string; name: string; about: string; roles: Role[]; careful: boolean; guide: string; pictures: string[]; created: number; updated: number; /** Which piece of which game it was saved from. */ from?: string }
+export interface Style { id: string; name: string; about: string; roles: Role[]; careful: boolean; guide: string; pictures: string[]; created: number; updated: number; /** The picture chosen as the thumbnail. */ cover?: string; /** Which piece of which game it was saved from. */ from?: string }
 export type StyleInput = Partial<Pick<Style, 'name' | 'about' | 'roles' | 'careful' | 'guide' | 'from'>>;
 const PIC = /\.(png|jpe?g)$/i;
 export const MAX_GUIDE = 20_000;
 
-export const picturesIn = (d: string) => existsSync(join(d, 'pictures')) ? readdirSync(join(d, 'pictures')).filter((f) => PIC.test(f)).sort() : [];
+/** The pictures of something in the library. The one its owner chose as the thumbnail comes first, everywhere. */
+export const picturesIn = (d: string, cover?: string) => existsSync(join(d, 'pictures')) ? readdirSync(join(d, 'pictures')).filter((f) => PIC.test(f)).sort((a, b) => Number(b === cover) - Number(a === cover) || (a < b ? -1 : 1)) : [];
+/** Writes that choice into the item's own file. */
+export function setCover(d: string, file: string, picture: string) {
+  if (!picturesIn(d).includes(picture)) throw new Error('That picture is no longer there'); const at = join(d, file); writeFileSync(at, JSON.stringify({ ...JSON.parse(readFileSync(at, 'utf8')), cover: picture }, null, 2));
+}
 /** Copies pictures into a library folder, up to eight in all, so the originals can move or change. */
 export function addPictures(d: string, from: string[]) {
   mkdirSync(join(d, 'pictures'), { recursive: true });
@@ -20,9 +25,9 @@ export function addPictures(d: string, from: string[]) {
 export function openStyles(root: string) {
   const all = join(root, 'styles'); mkdirSync(all, { recursive: true });
   const dir = (id: string) => { if (!/^[a-z0-9-]+$/.test(id) || !existsSync(join(all, id, 'style.json'))) throw new Error('There is no such style'); return join(all, id); };
-  const get = (id: string): Style => { const d = dir(id); return { ...JSON.parse(readFileSync(join(d, 'style.json'), 'utf8')), id, guide: readFileSync(join(d, 'guide.md'), 'utf8'), pictures: picturesIn(d) }; };
+  const get = (id: string): Style => { const d = dir(id), s = JSON.parse(readFileSync(join(d, 'style.json'), 'utf8')); return { ...s, id, guide: readFileSync(join(d, 'guide.md'), 'utf8'), pictures: picturesIn(d, s.cover) }; };
   return {
-    get, dir, picture: (id: string, name: string) => join(dir(id), 'pictures', name),
+    get, dir, picture: (id: string, name: string) => join(dir(id), 'pictures', name), cover: (id: string, picture: string) => setCover(dir(id), 'style.json', picture),
     list: () => readdirSync(all).filter((id) => existsSync(join(all, id, 'style.json'))).map(get).sort((a, b) => b.updated - a.updated),
     /** Creates a style (id null) or changes one. Pictures are copied in, so the originals can move or change. */
     save(id: string | null, i: StyleInput, pictures: string[] = []): Style {
@@ -34,7 +39,7 @@ export function openStyles(root: string) {
       const d = join(all, id); mkdirSync(d, { recursive: true }); addPictures(d, pictures);
       const roles = (i.roles ?? old?.roles ?? ['modeler']).filter((r) => r === 'modeler' || r === 'scripter');
       writeFileSync(join(d, 'guide.md'), guide + '\n');
-      writeFileSync(join(d, 'style.json'), JSON.stringify({ name, about: (i.about ?? old?.about ?? '').trim().slice(0, 300), roles: roles.length ? roles : ['modeler'], careful: !!(i.careful ?? old?.careful), from: i.from ?? old?.from, created: old?.created ?? Date.now(), updated: Date.now() }, null, 2));
+      writeFileSync(join(d, 'style.json'), JSON.stringify({ name, about: (i.about ?? old?.about ?? '').trim().slice(0, 300), roles: roles.length ? roles : ['modeler'], careful: !!(i.careful ?? old?.careful), from: i.from ?? old?.from, cover: old?.cover, created: old?.created ?? Date.now(), updated: Date.now() }, null, 2));
       return get(id);
     },
     /** Out of the library, but not gone: the folder moves to library/removed. */

@@ -89,6 +89,10 @@ const send = async (x: Awaited<ReturnType<typeof maker>>, item: string) => { awa
 test('something shared is seen by an admin only, who approves it or denies it with a reason the maker can read', { skip, timeout: 60_000 }, async () => {
   const bob = await maker('github', 100, 'Bob'), eve = await maker('github', 101, 'Eve'), admin = await maker('discord', 42, 'Ada');
   const parcel = bob.up.parcel('model-crate'); assert.deepEqual(parcel.files.map((f) => f.label), ['The model', 'Texture Wood Color.png', 'Editable Vertex Forge file', 'Picture 1']); assert.deepEqual(parcel.personal, ['D:\\My Games\\Mine']);
+  // The picture its owner chose goes first, which is the one on its card.
+  const jpg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(200)]), lib = openModels(join(bob.m, '..', '..')); writeFileSync(join(bob.m, 'pictures', '02.jpg'), jpg); assert.deepEqual(lib.get('crate').pictures, ['01.png', '02.jpg']);
+  assert.throws(() => lib.cover('crate', '../model.json'), /no longer there/); lib.cover('crate', '02.jpg'); assert.deepEqual(lib.change('crate', { name: 'Crate', about: 'A crate' }).pictures, ['02.jpg', '01.png'], 'also after an edit');
+  const chosen = await send(bob, 'model-crate'); assert.deepEqual(chosen.files.filter((f) => /^picture/.test(f.name)).map((f) => f.name), ['picture-1.jpg', 'picture-2.png']); await bob.up.takeBack(chosen.id); rmSync(join(bob.m, 'pictures', '02.jpg'));
   const mine = await send(bob, 'model-crate'); assert.equal(mine.status, 'pending'); assert.doesNotMatch(JSON.stringify(mine), /private\.txt|Secret game/);
   await assert.rejects(bob.up.share('model-crate'), /already shared/); assert.deepEqual((await eve.up.list()).waiting, []); assert.equal((await eve.a.ask('/shares/waiting')).status, 403);
   for (const [path, o] of [[`/shares/${mine.id}/files/model.glb`, {}], [`/shares/${mine.id}`, { method: 'DELETE' }], [`/shares/${mine.id}/done`, { method: 'POST' }]] as [string, RequestInit][]) assert.equal((await eve.a.ask(path, o)).status, 404);

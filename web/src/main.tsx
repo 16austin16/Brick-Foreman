@@ -422,6 +422,7 @@ function UsagePage({ games, accounts }: { games: Game[]; accounts: Accounts }) {
 
 // ------------------------------------------------------------------ library
 type LibItem = GameItem & { glb?: string };
+const cover = (item: string, picture: string) => api('/library/cover', { item, picture: decodeURIComponent(picture.split('/').pop()!) });
 type Lib = { styles: Style[]; models: SavedModel[]; studies: Study[] };
 const LIBS = [['game', 'This game'], ['saved', 'Saved'], ['public', 'Public']] as const;
 const plain = (t: string) => t.replace(/[*`#]+/g, '').replace(/^\s*[-•]\s+/gm, '').replace(/\s+/g, ' ').trim();
@@ -456,12 +457,13 @@ function Grid({ items, base, empty, act }: { items: LibItem[]; base: string; emp
     {!hit.length && <p className="muted">Nothing matches "{find}".</p>}</>;
 }
 /** One thing, opened from its card. */
-function LibraryItem({ x, base, children, how }: { x: LibItem; base: string; children: ReactNode; how: string }) {
-  const [big, setBig] = useState(0), pic = x.pictures[big] ?? x.pictures[0], [threeD, set3d] = useState(!!x.glb && x.pictures.length < 2);
+function LibraryItem({ x, base, children, how, choose }: { x: LibItem; base: string; children: ReactNode; how: string; /** Makes a picture the thumbnail. */ choose?: (picture: string) => Promise<unknown> }) {
+  const a = useAct(), [big, setBig] = useState(0), pic = x.pictures[big] ?? x.pictures[0], [threeD, set3d] = useState(!!x.glb && x.pictures.length < 2);
   return <article className="lib-item"><Back to={`library/${base}`} name={LIBS.find(([k]) => k === base)![1]} />
     <header><div><p className="status">{x.kind === 'model' ? '3D model' : 'Design choice'}</p><h1>{x.name}</h1></div>{children}</header>
     <div className={pic || x.glb ? 'lib-main' : ''}>{(pic || x.glb) && <div className="lib-look"><div className="lib-big">{x.glb && threeD ? <Suspense fallback={<p className="viewer-msg">Loading…</p>}><Viewer url={x.glb} /></Suspense> : <a href={pic} target="_blank" rel="noreferrer"><img src={pic} alt={`${x.name}, picture ${big + 1}`} /></a>}</div>
-        {x.pictures.length + (x.glb ? 1 : 0) > 1 && <div className="thumbs">{x.glb && <button aria-pressed={threeD} onClick={() => set3d(true)}>3D view</button>}{x.pictures.map((p, i) => <button key={p} aria-label={`Picture ${i + 1}`} aria-pressed={!threeD && i === big} onClick={() => { set3d(false); setBig(i); }}><img src={p} alt="" /></button>)}</div>}</div>}
+        {x.pictures.length + (x.glb ? 1 : 0) > 1 && <div className="thumbs">{x.glb && <button aria-pressed={threeD} onClick={() => set3d(true)}>3D view</button>}{x.pictures.map((p, i) => <button key={p} aria-label={`Picture ${i + 1}`} aria-pressed={!threeD && i === big} onClick={() => { set3d(false); setBig(i); }}><img src={p} alt="" /></button>)}</div>}
+        {choose && x.pictures.length > 1 && (threeD && x.glb ? <p className="muted small">To choose the thumbnail, click one of the pictures.</p> : big === 0 ? <p className="muted small">This picture is the thumbnail.</p> : <div className="row"><button disabled={a.busy} onClick={() => a.act(async () => { await choose(pic); setBig(0); })}>Use as thumbnail</button></div>)}{a.note}</div>}
       <div className="lib-about"><h2>Description</h2>{x.about ? <Rich text={x.about} /> : <p className="muted">No description yet.</p>}
         {x.kind === 'style' && <p className="muted small">Followed by the {x.roles.map((r) => ROLE[r]).join(' and the ')}{x.careful ? ', who thinks much longer on this work' : ''}.</p>}</div></div>
     {x.guide && <section className="guide"><h2>{how}</h2><Rich text={x.guide} /></section>}</article>;
@@ -484,26 +486,28 @@ function SavedLibrary({ s, open }: { s: State | null; open: string | null }) {
   const show = (id?: string) => { setAdding(''); goTo(id ? `library/saved/style-${id}` : 'library/saved'); };
   if (open) {
     const x = items.find((i) => i.id === open), m = models.find((k) => `model-${k.id}` === open), st = styles.find((k) => `style-${k.id}` === open);
-    return x ? <SavedItem key={x.id} {...{ x, m, st, s }} /> : <div className="empty"><p>This is no longer in your library.</p><Back to="library/saved" name="Saved" /></div>;
+    return x ? <SavedItem key={x.id} {...{ x, m, st, s }} reload={lib.reload} /> : <div className="empty"><p>This is no longer in your library.</p><Back to="library/saved" name="Saved" /></div>;
   }
   if (adding) return adding === 'learn' ? <LearnForm done={() => show()} /> : <StyleForm done={show} />;
   return <><div className="lib-top"><p className="muted">Yours to use in any game. The orchestrator knows about all of these and picks one when it fits.</p><div className="row"><button onClick={() => setAdding('learn')}>Learn from a project</button><button onClick={() => setAdding('write')}>Write a design choice</button></div></div>
     {studies.map((x) => <div key={x.id} className="study"><p className="status"><span className={`dot ${x.error ? 'failed' : 'running'}`} />{x.error ? 'Could not learn this' : 'Learning'}</p><strong>{x.about}</strong><p className={x.error ? 'error small' : 'muted small'}>{x.error ?? x.line}</p><button onClick={() => api(`/styles/study/${x.id}/end`, {}).catch(() => {})}>{x.error ? 'Clear' : 'Stop'}</button></div>)}
     <Grid items={items} base="saved" empty={<><h2>Nothing saved yet</h2><p>Save a model or design choice from This game, let an agent learn how something is made in a project you already have, or write it down yourself.</p></>} /></>;
 }
-function SavedItem({ x, m, st, s }: { x: LibItem; m?: SavedModel; st?: Style; s: State | null }) {
+function SavedItem({ x, m, st, s, reload }: { reload: () => Promise<void>; x: LibItem; m?: SavedModel; st?: Style; s: State | null }) {
   const [mode, setMode] = useState<'' | 'edit' | 'remove' | 'share'>(''), [added, setAdded] = useState(''), [v, setV] = useState({ name: x.name, about: x.about, how: x.guide }), a = useAct(), at = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (mode !== 'share') return; const off = (e: PointerEvent) => { if (!at.current?.contains(e.target as Node)) setMode(''); }, key = (e: globalThis.KeyboardEvent) => { if (e.key === 'Escape') { setMode(''); at.current?.querySelector<HTMLElement>('[aria-expanded]')?.focus(); } };
     addEventListener('pointerdown', off); addEventListener('keydown', key); return () => { removeEventListener('pointerdown', off); removeEventListener('keydown', key); };
   }, [mode]);
+  // Whoever sees it on the public page needs a picture too, so it is there before it can be shared.
+  const bare = !!m && !x.pictures.length, [none, setNone] = useState(false); useEffect(() => { if (bare) import('./picture.ts').then((p) => p.pictureOf(x.key!, x.glb!, () => true)).then(reload).catch(() => {}).finally(() => setNone(true)); }, [bare]);
   if (mode === 'edit' && st) return <StyleForm s={st} done={() => setMode('')} />;
   if (mode === 'edit') return <form className="new-game wide" onSubmit={(e) => { e.preventDefault(); a.act(async () => { await api('/models', { id: m!.id, ...v }); setMode(''); }); }}><h1>Edit model</h1>
     <div className="field"><label htmlFor="mn">Name</label><input id="mn" value={v.name} maxLength={80} onChange={(e) => setV({ ...v, name: e.target.value })} /></div><div className="field"><label htmlFor="ma">Description</label><textarea id="ma" rows={6} maxLength={2000} value={v.about} onChange={(e) => setV({ ...v, about: e.target.value })} /></div><div className="field"><label htmlFor="mh">How it is made</label><textarea id="mh" rows={14} maxLength={20000} value={v.how} onChange={(e) => setV({ ...v, how: e.target.value })} /></div>
     {a.note}<div className="row"><button className="primary" disabled={a.busy || !v.name.trim()}>Save</button><button type="button" onClick={() => setMode('')}>Cancel</button></div></form>;
-  return <LibraryItem x={x} base="saved" how="How it is made"><div className="stack-end">
+  return <LibraryItem x={x} base="saved" how="How it is made" choose={(p) => cover(x.id, p)}><div className="stack-end">
     {mode === 'remove' ? <><div className="row"><button className="danger" disabled={a.busy} onClick={() => a.act(async () => { await api(m ? '/models/remove' : '/styles/remove', { id: (m ?? st)!.id }); goTo('library/saved'); })}>Remove from library</button><button onClick={() => setMode('')}>Keep it</button></div><p className="muted small">Your games stay as they are.</p></>
-      : <div className="share-at" ref={at}><div className="row">{m && s && <button className="primary" disabled={a.busy || !!added} onClick={() => a.act(async () => { setAdded((await api(`/games/${s.game.id}/library/use`, { item: m.id })).file); })}>{added ? 'Added' : `Add to ${s.game.name}`}</button>}<button onClick={() => { setV({ name: x.name, about: x.about, how: x.guide }); setMode('edit'); }}>Edit</button><button aria-expanded={mode === 'share'} onClick={() => setMode(mode === 'share' ? '' : 'share')}>Share</button><button className="danger-quiet" onClick={() => setMode('remove')}>Remove</button></div>{mode === 'share' && <SharePanel item={x.id} close={() => setMode('')} />}</div>}
+      : <div className="share-at" ref={at}><div className="row">{m && s && <button className="primary" disabled={a.busy || !!added} onClick={() => a.act(async () => { setAdded((await api(`/games/${s.game.id}/library/use`, { item: m.id })).file); })}>{added ? 'Added' : `Add to ${s.game.name}`}</button>}<button onClick={() => { setV({ name: x.name, about: x.about, how: x.guide }); setMode('edit'); }}>Edit</button><button aria-expanded={mode === 'share'} onClick={() => setMode(mode === 'share' ? '' : 'share')}>Share</button><button className="danger-quiet" onClick={() => setMode('remove')}>Remove</button></div>{mode === 'share' && <SharePanel x={x} wait={bare && !none} close={() => setMode('')} />}</div>}
     {m && (!mode || mode === 'share') && (m.editable.length ? <div className="row"><span className="muted">Saved with its editable {m.editable.map((e) => e === 'blend' ? 'Blender' : 'Vertex Forge').join(' and ')} file.</span><button className="quiet" disabled={a.busy} onClick={() => a.act(() => api('/models/show', { id: m.id }))}>Show the file</button></div> : <p className="muted">Only the finished model was saved. Its editable file was not in the game.</p>)}
     {added && <p className="ok">It is in {s?.game.name} now, called {added}.</p>}{st && (!mode || mode === 'share') && <p className="muted small">To use it, tell the orchestrator to follow "{x.name}".</p>}{a.note}</div></LibraryItem>;
 }
@@ -511,7 +515,7 @@ type Shares = { signedIn: boolean; admin: boolean; sending: Sending | null; mine
 const mb = (n: number) => n < 1e5 ? `${Math.max(1, Math.round(n / 1e3))} KB` : `${(n / 1e6).toFixed(1)} MB`;
 const SHARED: Record<Shared['status'], [string, string]> = { pending: ['Waiting for approval', 'review'], approved: ['Approved', 'approved'], denied: ['Denied', 'denied'], removed: ['Removed', 'denied'] };
 const useShares = () => { const l = useLoad<Shares>(() => api('/shares'), 'shares'); useStream((k) => { if (k === 'shares' || k === 'open') l.reload(); }); return l; };
-const libItem = (x: Shared): LibItem => ({ id: x.id, kind: x.kind, name: x.name, about: x.about, guide: x.guide, pictures: x.files.filter((f) => /^picture/.test(f.name)).map((f) => `/shared/${x.id}/${f.name}`), roles: x.roles ?? [], careful: !!x.careful, saved: null, glb: x.kind === 'model' ? `/shared/${x.id}/model.glb` : undefined });
+const libItem = (x: Shared): LibItem => ({ id: x.id, kind: x.kind, name: x.name, about: x.about, guide: x.guide, pictures: x.files.filter((f) => /^picture/.test(f.name)).map((f) => `/shared/${x.id}/${f.name}`), roles: x.roles ?? [], careful: !!x.careful, saved: null, ...(x.kind === 'model' && { glb: `/shared/${x.id}/model.glb`, key: x.files.find((f) => f.name === 'model.glb')?.sha256.slice(0, 20) }) });
 const ShareStatus = ({ x }: { x: Shared }) => <p className="status"><span className={`dot ${SHARED[x.status][1]}`} />{SHARED[x.status][0]}</p>;
 /** Why an admin said no, for the one who shared it. */
 const Reason = ({ x }: { x: Shared }) => x.note ? <div className="reason"><strong>{x.status === 'approved' ? 'Note from the admin' : 'Reason'}</strong><p>{x.note}</p></div> : null;
@@ -520,8 +524,8 @@ function TakeBack({ x, done }: { x: Shared; done?: () => void }) {
   return <><div className="row">{sure ? <><button className="danger" disabled={a.busy} onClick={() => a.act(async () => { await api('/shares/take-back', { id: x.id }); done?.(); })}>Take it back</button><button onClick={() => setSure(false)}>Leave it shared</button></> : <button className="danger-quiet" onClick={() => setSure(true)}>Take back</button>}</div>{a.note}</>;
 }
 /** Sharing one saved thing: what goes along, then how it went. */
-function SharePanel({ item, close }: { item: string; close: () => void }) {
-  const l = useShares(), a = useAct(), parcel = useLoad<Parcel>(() => api(`/shares/parcel?item=${encodeURIComponent(item)}`), item), [again, setAgain] = useState(false);
+function SharePanel({ x: it, wait, close }: { /** Its picture is still being made. */ wait: boolean; x: LibItem; close: () => void }) {
+  const item = it.id, l = useShares(), a = useAct(), parcel = useLoad<Parcel>(() => api(`/shares/parcel?item=${encodeURIComponent(item)}`), `${item} ${it.pictures.length}`), [again, setAgain] = useState(false);
   if (l.error || parcel.error) return <div className="share-box"><p className="error">{parcel.error || l.error}</p><button onClick={close}>Close</button></div>; if (!l.data || !parcel.data) return null;
   const { sending, mine, signedIn } = l.data, p = parcel.data, last = mine.find((x) => x.ref?.replace(/@\d+$/, '') === item), now = sending?.item === item ? sending : null;
   const body = () => {
@@ -530,10 +534,11 @@ function SharePanel({ item, close }: { item: string; close: () => void }) {
     if (now) return <><p role="status">Sending {mb(now.sent)} of {mb(now.total)}</p><progress max={now.total} value={now.sent} aria-label="Sent" /></>;
     if (last && !again) return <><ShareStatus x={last} /><Reason x={last} />{last.status === 'denied' || last.status === 'removed' ? <div className="row"><button className="primary" onClick={() => setAgain(true)}>Share again</button><button onClick={close}>Close</button></div> : <><p className="muted">{last.status === 'pending' ? 'Only you and the admins can see it.' : 'An admin approved it.'}</p><TakeBack x={last} /><button onClick={close}>Close</button></>}</>;
     return <><p>An admin looks at it first. If it is approved, everyone can see it with your name, and use and change it. Only share what you made yourself or are allowed to give away.</p>
+      {it.pictures.length > 0 && <div className="field"><span className="lbl">{it.pictures.length > 1 ? 'Choose the thumbnail' : 'Thumbnail'}</span><div className="thumbs">{[...it.pictures].sort().map((p, i) => <button key={p} aria-label={`Picture ${i + 1}`} aria-pressed={p === it.pictures[0]} disabled={a.busy} onClick={() => p !== it.pictures[0] && a.act(() => cover(item, p))}><img src={p} alt="" /></button>)}</div></div>}
       <ul className="parcel">{p.files.map((f) => <li key={f.label}><span>{f.label}</span><span className="muted">{mb(f.size)}</span></li>)}<li><span>Name, description and how it is made</span><span className="muted">Text</span></li></ul>
       {p.files.some((f) => f.label.startsWith('Editable')) && <p className="muted small">An editable file can contain names of folders on your PC.</p>}
       {p.personal.length > 0 && <div className="reason"><strong>Check the text first</strong><p>It mentions {p.personal.map((x, i) => <span key={x}>{i > 0 && ', '}<code>{x}</code></span>)}. Use Edit to take out what others should not see.</p></div>}
-      <div className="row"><button className="primary" disabled={a.busy} onClick={() => a.act(async () => { await api('/shares', { item }); setAgain(false); })}>Share {mb(p.bytes)}</button><button onClick={close}>Cancel</button></div></>;
+      <div className="row"><button className="primary" disabled={a.busy || wait} onClick={() => a.act(async () => { await api('/shares', { item }); setAgain(false); })}>{wait ? 'Making its picture…' : `Share ${mb(p.bytes)}`}</button><button onClick={close}>Cancel</button></div></>;
   };
   return <section className="share-box" aria-label="Share"><h2>Share with everyone</h2>{body()}{a.note}</section>;
 }
@@ -550,7 +555,7 @@ function PublicLibrary({ open }: { open: string | null }) {
     const it = libItem(x), gone = x.status === 'denied' || x.status === 'removed';
     return <LibraryItem key={x.id} x={gone ? { ...it, pictures: [], glb: undefined } : it} base="public" how="How it is made"><div className="stack-end">{w ? <>{w.status === 'approved' && <ShareStatus x={w} />}<p className="muted">Shared by {w.by} ({w.way === 'github' ? 'GitHub' : 'Discord'}), {mb(w.bytes)}</p><Verdict x={w} /></> : <><ShareStatus x={x} /><Reason x={x} />{!gone && <TakeBack x={x} done={() => goTo('library/public')} />}</>}</div></LibraryItem>;
   }
-  const cards = (list: Shared[], line: (x: Shared) => ReactNode) => <div className="cards">{list.map((x) => { const it = libItem(x), pic = x.status === 'denied' || x.status === 'removed' ? undefined : it.pictures[0]; return <div key={x.id} className="card"><a href={`#library/public/${x.id}`}>{pic ? <img src={pic} alt="" loading="lazy" /> : <div className="noshot">{x.kind === 'model' ? '3D model' : 'Design choice'}</div>}<div className="card-body"><h3>{x.name}</h3>{line(x)}</div></a></div>; })}</div>;
+  const cards = (list: Shared[], line: (x: Shared) => ReactNode) => <div className="cards">{list.map((x) => { const it = libItem(x), gone = x.status === 'denied' || x.status === 'removed', pic = gone ? undefined : it.pictures[0]; return <div key={x.id} className="card"><a href={`#library/public/${x.id}`}>{pic ? <img src={pic} alt="" loading="lazy" /> : it.glb && !gone ? <Drawn x={it} /> : <div className="noshot">{x.kind === 'model' ? '3D model' : 'Design choice'}</div>}<div className="card-body"><h3>{x.name}</h3>{line(x)}</div></a></div>; })}</div>;
   return <>{failed}{admin && <Fold id="public-waiting" title="Waiting for you" count={waiting.length}>{waiting.length ? cards(waiting, (x) => <p className="line">Shared by {x.by}</p>) : <p className="muted">Nothing to approve.</p>}</Fold>}
     {admin && approved.length > 0 && <Fold id="public-approved" title="Approved" count={approved.length}>{cards(approved, (x) => <p className="line">Shared by {x.by}</p>)}</Fold>}
     {signedIn && <Fold id="public-mine" title="Shared by you" count={mine.length}>{mine.length ? cards(mine, (x) => <><ShareStatus x={x} />{x.note && <p className="line">{x.note}</p>}</>) : <p className="muted">Open something under Saved and choose Share.</p>}</Fold>}
