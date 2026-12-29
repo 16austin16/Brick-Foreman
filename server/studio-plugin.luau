@@ -3,6 +3,7 @@
 -- those carry the attribute GameMakerGame on ServerStorage. Everywhere else it does nothing until you connect the place.
 --   * Scripts, folders and other things from the game's files go in by themselves.
 --   * A script you changed here is left alone until you say otherwise.
+--   * Approved models are put where the game says. One you moved, or took out, stays as you left it until the game has a new place for it.
 --   * Models are added when you click "Add models", because Roblox stores their meshes in your account.
 -- It only talks to the app on this computer and never sends your place anywhere.
 
@@ -24,11 +25,15 @@ local MARK = "GameMakerGame" -- on ServerStorage: which game this place belongs 
 local GONE = "GameMakerGone" -- on ServerStorage: things in Workspace the owner deleted
 local PATH, PRINT, SOURCE = "GameMakerPath", "GameMakerPrint", "GameMakerSource" -- on everything this plugin put here
 local MODEL, PIECE = "GameMakerModel", "GameMakerPiece"
+local PLACED, PLACED_AS = "GameMakerPlaced", "GameMakerPlacedAs" -- on a model standing in the world: its name in the game, and where the game put it
+local KNOWN = "GameMakerPlacedHere" -- on ServerStorage: what was placed before, to notice what the owner took out
 
 local rev = ""
 local latest: any = nil -- the newest version of the game the app sent
 local edited: { string } = {} -- scripts changed here, not overwritten
 local waiting: { any } = {} -- models that are not in the place yet
+local missing: { string } = {} -- placed in the game, but not in this place
+local due = false -- models still have to be put in the world
 local keepWorld = false -- the owner just connected a place of their own: its map is theirs
 local note, busy = "", false
 local render = function() end
@@ -215,6 +220,111 @@ local function sync(v: any, force: boolean): boolean
 	return changed
 end
 
+-- ------------------------------------------------------------------ models standing in the world
+local function where(as: any): (CFrame, number)
+	local parts = string.split(tostring(as), "|")
+	local n = {}
+	for _, v in string.split(parts[1], ",") do table.insert(n, tonumber(v) or 0) end
+	return CFrame.new(table.unpack(n)), tonumber(parts[2]) or 1
+end
+-- still exactly where the game put it
+local function asPlaced(m: any): boolean
+	local cf, scale = where(m:GetAttribute(PLACED_AS))
+	local a, b = { m:GetPivot():GetComponents() }, { cf:GetComponents() }
+	for i = 1, 12 do if math.abs(a[i] - b[i]) > (if i <= 3 then 0.02 else 0.001) then return false end end
+	return math.abs(m:GetScale() - scale) < 0.001
+end
+local function ownThings(m: Instance): { Instance }
+	local list = {}
+	for _, c in m:GetChildren() do if not c:GetAttribute(PIECE) then table.insert(list, c) end end
+	return list
+end
+local function placeModels(v: any, hold: boolean, again: boolean): boolean
+	missing = {}
+	if not v.placed then return false end -- the app could not read the list, so nothing moves
+	local world, shelfFolder = game:GetService("Workspace"), ReplicatedStorage:FindFirstChild("Models")
+	local folder: any = world:FindFirstChild("PlacedModels")
+	if #v.placed == 0 and not folder then return false end
+	local changed, wanted, known = false, {}, {}
+	pcall(function() known = HttpService:JSONDecode(ServerStorage:GetAttribute(KNOWN) or "{}") end)
+	local function remember(name: string, as: string?) if known[name] ~= as then known[name] = as; changed = true end end
+	local function copyOf(source: any, p: any): any
+		local made = source:Clone()
+		made.Name = p.name
+		for _, c in made:GetChildren() do c:SetAttribute(PIECE, true) end -- what is added later is the owner's
+		made:SetAttribute(PLACED, p.name)
+		made:SetAttribute(PLACED_AS, p.as)
+		return made
+	end
+	local function put(m: any, as: string)
+		local cf, scale = where(as)
+		m:ScaleTo(scale)
+		m:PivotTo(cf)
+	end
+	for _, p in v.placed do
+		wanted[p.name] = true
+		local source: any = shelfFolder and shelfFolder:FindFirstChild(p.model)
+		if source and not source:IsA("Model") then source = nil end
+		local have: any = nil
+		for _, c in if folder then folder:GetChildren() else {} do
+			-- a copy the owner made carries the same name: the one that was not moved is ours
+			if c:GetAttribute(PLACED) == p.name and (not have or (asPlaced(c) and not asPlaced(have))) then have = c end
+		end
+		if have then
+			remember(p.name, p.as)
+			local moved = have:GetAttribute(PLACED_AS) ~= p.as
+			if source and source:GetAttribute(MODEL) ~= have:GetAttribute(MODEL) then
+				local made = copyOf(source, p)
+				if moved then
+					put(made, p.as)
+				else -- only the model is new: it stands where the owner may have moved the old one
+					made:ScaleTo(have:GetScale())
+					made:PivotTo(have:GetPivot())
+				end
+				for _, c in ownThings(have) do c.Parent = made end
+				have:Destroy()
+				made.Parent = folder
+				changed = true
+			elseif moved then
+				put(have, p.as)
+				have:SetAttribute(PLACED_AS, p.as)
+				changed = true
+			end
+		elseif hold then
+			remember(p.name, p.as)
+			table.insert(missing, p.name)
+		elseif known[p.name] == p.as and not again then
+			table.insert(missing, p.name) -- the owner took it out
+		elseif source then
+			if not folder then
+				folder = Instance.new("Folder")
+				folder.Name = "PlacedModels"
+				folder.Parent = world
+			end
+			local made = copyOf(source, p)
+			put(made, p.as)
+			made.Parent = folder
+			remember(p.name, p.as)
+			changed = true
+		end
+	end
+	for _, c in if folder then folder:GetChildren() else {} do
+		local name = c:GetAttribute(PLACED)
+		if name and not wanted[name] then
+			if asPlaced(c) and #ownThings(c) == 0 then
+				c:Destroy()
+			else -- the owner did something with it, so it is theirs now
+				c:SetAttribute(PLACED, nil)
+				c:SetAttribute(PLACED_AS, nil)
+			end
+			changed = true
+		end
+	end
+	for name in pairs(table.clone(known)) do if not wanted[name] then remember(name, nil) end end
+	if changed then ServerStorage:SetAttribute(KNOWN, HttpService:JSONEncode(known)) end
+	return changed
+end
+
 -- one step in Studio's undo list; false when Studio is busy with another change
 local function record(name: string, fn: () -> boolean): boolean
 	local id = ChangeHistoryService:TryBeginRecording("Brick Foreman: " .. name)
@@ -372,6 +482,11 @@ local function addModels()
 			break
 		end
 	end
+	if latest then
+		local ok, done = pcall(record, "Place models", function() return placeModels(latest, false, false) end)
+		due = not (ok and done)
+		if not ok then failed = "Could not place the models: " .. tostring(done) end
+	end
 	busy = false
 	findModels()
 	note = failed or ""
@@ -475,9 +590,19 @@ render = function()
 			end
 		end)
 	end
+	if #missing > 0 then
+		row("TextLabel", "Placed in the game, but not in this place", true)
+		row("TextLabel", table.concat(missing, ", ", 1, math.min(#missing, 40)) .. (if #missing > 40 then " and " .. #missing - 40 .. " more" else ""))
+		row("TextButton", "Place them here").Activated:Connect(function()
+			if latest and not busy then
+				if not record("Place models", function() return placeModels(latest, false, true) end) then note = "Studio was busy with another change. Click again." end
+				render()
+			end
+		end)
+	end
 	row("TextButton", "Disconnect this place").Activated:Connect(function()
 		ServerStorage:SetAttribute(MARK, nil)
-		rev, latest, edited, waiting, note = "", nil, {}, {}, ""
+		rev, latest, edited, waiting, missing, due, note = "", nil, {}, {}, {}, false, ""
 		render()
 	end)
 end
@@ -493,27 +618,35 @@ tick = function()
 	local mark = ServerStorage:GetAttribute(MARK)
 	if type(mark) ~= "string" or busy or asking then return end
 	asking = true
-	local before = rev .. note .. #waiting .. #edited
+	local before = rev .. note .. #waiting .. #edited .. "/" .. #missing
 	local v, err = get("/sync", { game = mark, rev = rev, edited = table.concat(edited, "\n"), models = tostring(#waiting), note = note })
 	asking = false
 	if ServerStorage:GetAttribute(MARK) ~= mark or busy then return end
 	if not v then
 		note = err or ""
 	elseif v.items then
-		local ok, done = pcall(record, "Sync", function() return sync(v, false) end)
+		local ok, done = pcall(record, "Sync", function() 
+			local hold = keepWorld -- the map of a place that was just connected is the owner's
+			local synced = sync(v, false)
+			return placeModels(v, hold, false) or synced
+		end)
 		if not ok then
 			note = "Could not update the place: " .. tostring(done)
 			if string.find(tostring(done), "capability") or string.find(tostring(done), "ermission") or string.find(tostring(done), "Source") then note ..= " Allow this plugin to change scripts under Plugins, Manage Plugins." end
 		elseif done then
-			latest, rev, note = v, v.rev, ""
+			latest, rev, note, due = v, v.rev, "", false
 			for _, s in v.skipped do warn("[Brick Foreman] Not synced: " .. s) end
 			for _, s in v.problems do warn("[Brick Foreman] " .. s) end
 		end
 	else
 		note = ""
+		if due and latest then
+			local ok, done = pcall(record, "Place models", function() return placeModels(latest, false, false) end)
+			due = not (ok and done)
+		end
 	end
 	findModels()
-	if before ~= rev .. note .. #waiting .. #edited then render() end
+	if before ~= rev .. note .. #waiting .. #edited .. "/" .. #missing then render() end
 end
 
 local alive = true

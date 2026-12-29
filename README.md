@@ -11,6 +11,7 @@ A Windows app for making Roblox games with a team of AI agents. You talk to an o
 - **Orchestrator:** describe your game in a chat, paste pictures, and answer its questions by clicking a card.
 - **Agents:** see what each one is doing, step by step. Message, stop or resume them. Make your own kinds, such as four car modelers on a stronger model.
 - **Review:** look at finished work, with 3D models you can turn and code shown as changes. Approve it, deny it, or ask for a change. An optional reviewer agent checks it for bugs first.
+- **Placing models:** agents decide where approved models stand, you look at it in 3D and approve it, and Studio puts them there. What you move or delete yourself stays that way.
 - **Roblox Studio:** agents can try the game in a Studio window of their own. A small plugin brings approved work into your open place.
 - **Import a game** you already have, from its folder or from a Claude Code session. The folder is backed up and the backup is checked first.
 - **Library:** keep models, and ways of making things, to use in any game. Share them if you like; an admin approves what others get to see.
@@ -58,7 +59,6 @@ Closing the window stops the agents. You can resume them later.
 
 ## Not there yet
 
-- Approved models arrive in Studio under ReplicatedStorage > Models. They are not placed in the world for you.
 - The map of an imported game stays in Studio. Agents only see its files.
 - Shared things can be approved and taken down, but not yet browsed by everyone.
 - No installer and no automatic updates.

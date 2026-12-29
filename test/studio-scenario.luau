@@ -53,6 +53,21 @@ local n = #calls.uploads local extra = make("Script", "Spin") extra.Parent = con
 assert(newer ~= cone) eq(newer:FindFirstChild("Spin"), extra, "the owner's script moves to the new version") eq(#rs:FindFirstChild("Models"):GetChildren(), 1, "one version") assert(#calls.uploads > n)
 assert(string.find(calls.pixel, "200,100,50,255", 1, true), calls.pixel) n = #calls.uploads app.model("Other", "cone") p.tick() click("Add 1 model") eq(#calls.uploads, n, "the same meshes are not uploaded again")
 
+-- models in the world: placed by themselves, and never pulled away from where the owner put them
+local function world() return ws:FindFirstChild("PlacedModels") end
+local function x(name) return world():FindFirstChild(name):GetPivot().X end
+app.place('{"A":{"model":"Cone","at":[10,0,0],"turn":90},"B":{"model":"Cone","at":[20,0,0],"scale":2},"C":{"model":"Late","at":[30,0,0]}}') p.tick()
+eq(#world():GetChildren(), 2, "both cones stand") eq(x("A"), 10, "at its spot") eq(({ world():FindFirstChild("A"):GetPivot():GetComponents() })[6], 1, "turned") eq(world():FindFirstChild("B"):GetScale(), 2, "scaled") eq(rs:FindFirstChild("Models"):FindFirstChild("Cone"):GetPivot().X, 0, "the original stays")
+local records = calls.records p.tick() eq(calls.records, records, "placed once") eq(p.missing(), "", "nothing missing")
+app.model("Late", "cone") p.tick() eq(world():FindFirstChild("C"), nil, "not before it is added") click("Add 1 model") eq(x("C"), 30, "stands right after adding")
+local a, b = world():FindFirstChild("A"), world():FindFirstChild("B") a:PivotTo(env.CFrame.new(11, 0, 0)) make("Script", "Mine").Parent = b
+app.place('{"A":{"model":"Cone","at":[10,0,0],"turn":90},"B":{"model":"Cone","at":[25,0,0],"scale":2},"C":{"model":"Late","at":[30,0,0]}}') p.tick() eq(x("A"), 11, "moved by the owner: stays") eq(x("B"), 25, "moved in the game") eq(world():FindFirstChild("B"), b, "the same one")
+app.model("Cone", "cone") p.tick() click("Add 1 model") assert(world():FindFirstChild("A") ~= a, "the new version stands there") eq(x("A"), 11, "where the owner put the old one") assert(world():FindFirstChild("B"):FindFirstChild("Mine"), "with what the owner added") eq(#world():FindFirstChild("B"):GetChildren(), #cone:GetChildren() + 2, "the shelf's own script came along once")
+world():FindFirstChild("C"):Destroy() app.write("src/server/A.server.luau", "c2") p.tick() eq(world():FindFirstChild("C"), nil, "taken out: stays away") eq(p.missing(), "C", "listed") p.restart() p.tick() eq(p.missing(), "C", "also after reopening") click("Place them here") eq(x("C"), 30, "back after a click") eq(p.missing(), "", "list empty")
+app.write("Assets/Placements.json", "{ broken") p.tick() eq(#world():GetChildren(), 3, "a broken list moves nothing") eq(#calls.warnings, 2, "and is reported") table.remove(calls.warnings)
+calls.busy = true app.place('{}') p.tick() eq(#world():GetChildren(), 3, "waits for Studio") calls.busy = false p.tick() eq(world():FindFirstChild("C"), nil, "gone from the game, gone here") eq(#world():GetChildren(), 2, "moved and extended ones are the owner's") eq(world():FindFirstChild("A"):GetAttribute("GameMakerPlaced"), nil, "and no longer the app's")
+app.place('{"D":{"model":"Cone","at":[5,0,0]}}') p.tick() click("Disconnect this place") world():FindFirstChild("D"):Destroy() ss:SetAttribute("GameMakerPlacedHere", nil) click("Choose a game") click("Connect to Sync Test") eq(world():FindFirstChild("D"), nil, "connecting an own place adds nothing to its map") click("Place them here") eq(x("D"), 5, "until asked")
+
 -- the app closes and comes back
 app.close() p.tick() assert(string.find(panel(), "Open the app"), panel()) app.open() app.write("src/server/A.server.luau", "d") p.tick() eq(server:FindFirstChild("A").Source, "d", "catches up")
 click("Disconnect this place") app.write("src/server/A.server.luau", "e") p.tick() eq(server:FindFirstChild("A").Source, "d", "disconnected") eq(ss:GetAttribute("GameMakerGame"), nil, "mark removed") eq(#calls.warnings, 1, "warnings: " .. table.concat(calls.warnings, "; "))

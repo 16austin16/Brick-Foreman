@@ -187,6 +187,7 @@ const routes: [string, RegExp, Handler][] = [
   ['POST', /^\/api\/tasks\/(\d+)\/stop$/, async (q, _r, id) => { await body(q); engine.stop(id); return {}; }],
   ['POST', /^\/api\/tasks\/(\d+)\/resume$/, async (q, _r, id) => { await body(q); engine.resume(id); return {}; }],
   ['GET', /^\/api\/reviews\/(\d+)\/files$/, (_q, _r, id) => engine.reviewFiles(id)],
+  ['GET', /^\/api\/reviews\/(\d+)\/world$/, (_q, _r, id) => engine.reviewWorld(id)],
   ['GET', /^\/api\/reviews\/(\d+)\/blob$/, (_q, res, id, url) => {
     const path = url.searchParams.get('path') ?? '', type = TYPES[extname(path).toLowerCase()];
     const p = engine.reviewBlob(id, path);

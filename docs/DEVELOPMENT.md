@@ -29,6 +29,14 @@ These are made while the app runs and are never committed: `data/` (database, lo
 
 A game is a Rojo project with git history. Each task gets its own git worktree in `data/work`, so an agent never touches the real folder. Handing in makes a commit there. Approving merges it into `main`. Denied work is kept under `refs/denied/<task number>`. Every tool call of an agent passes `server/gate.ts`, which only lets it write in its own copy.
 
+## Placing models
+
+`Assets/Placements.json` in a game says where approved models stand: `{"Lamp1": {"model": "StreetLamp", "at": [10, 0, -20], "turn": 90, "scale": 1}}`. Code: `server/placing.ts` and `placeModels` in `server/studio-plugin.luau`; tests: `test/placing.test.ts`, `test/studio-scenario.luau`.
+
+- Agents get the sizes of the models, the space each placed one takes up, and overlaps from the tool `world_models`. A version that names a model the game does not have cannot be handed in.
+- The plugin copies them from ReplicatedStorage.Models to Workspace.PlacedModels. It moves one again only when the game has a new place for it. One the owner deleted stays away, and one the owner changed is left to them when the game no longer has it.
+- Places for trying a version have grey blocks instead, since the meshes only exist in the owner's Roblox account. The approved place never has those blocks.
+
 ## Importing a game
 
 Code: `server/importing.ts`, `server/sessions.ts`; tests: `test/import.test.ts`.

@@ -19,6 +19,17 @@ function methods:SetAttribute(k, v) assert(v == nil or type(v) == "string" or ty
 function methods:GetAttributes() return table.clone(rawget(self, "_attrs")) end
 function methods:IsA(c) return self.ClassName == c or (c == "LuaSourceContainer" and KINDS[self.ClassName] == true) end
 function methods:Destroy() self.Parent = nil rawset(self, "_dead", true) end
+function methods:Clone()
+	local c = make(self.ClassName)
+	for k, v in pairs(rawget(self, "_props")) do if k ~= "Parent" then rawget(c, "_props")[k] = v end end
+	for k, v in pairs(rawget(self, "_attrs")) do rawget(c, "_attrs")[k] = v end
+	for _, k in rawget(self, "_kids") do k:Clone().Parent = c end
+	return c
+end
+function methods:GetPivot() assert(self.ClassName == "Model") return self.WorldPivot end
+function methods:PivotTo(cf) assert(self.ClassName == "Model") self.WorldPivot = cf end
+function methods:GetScale() return rawget(self, "_props").Scale or 1 end
+function methods:ScaleTo(s) assert(self.ClassName == "Model" and s > 0) self.Scale = s end
 function methods:GetPropertyChangedSignal() return signal() end
 local meta = {
 	__index = function(self, k)
@@ -79,13 +90,20 @@ services.AssetService = {
 	CreateMeshPartAsync = function(_, content) local p = make("MeshPart") p.MeshId = content return p end,
 }
 local function vec(...) local a = { ... } return { X = a[1], Y = a[2], Z = a[3], list = a } end
+local function frame(...)
+	local a = { ... }
+	for i, v in { 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1 } do a[i] = a[i] or v end
+	local f = vec(table.unpack(a))
+	function f:GetComponents() return table.unpack(self.list) end
+	return f
+end
 local env = {
 	game = setmetatable({ CreatorType = "User", CreatorId = 0, GetService = function(_, n) return services[n] or error("no service " .. n) end }, {}),
 	plugin = { GetSetting = function() return calls.settings end, SetSetting = function(_, _, v) calls.settings = v end, Unloading = signal(),
 		CreateToolbar = function() return { CreateButton = function() return { Click = signal(), SetActive = function() end } end } end,
 		CreateDockWidgetPluginGuiAsync = function() local w = make("Widget") w.Enabled = true calls.widget = w return w end },
 	settings = function() return { Studio = { Theme = { GetColor = function() return "color" end } } } end,
-	Instance = { new = new }, Vector3 = { new = vec }, Vector2 = { new = vec, zero = vec(0, 0) }, Color3 = { new = vec }, CFrame = { new = vec }, UDim2 = { new = vec, fromScale = vec }, UDim = { new = vec }, DockWidgetPluginGuiInfo = { new = vec },
+	Instance = { new = new }, Vector3 = { new = vec }, Vector2 = { new = vec, zero = vec(0, 0) }, Color3 = { new = vec }, CFrame = { new = frame }, UDim2 = { new = vec, fromScale = vec }, UDim = { new = vec }, DockWidgetPluginGuiInfo = { new = vec },
 	Content = { fromAssetId = function(i) return "asset:" .. i end, fromUri = function(u) return u end },
 	Enum = setmetatable({}, { __index = function() return setmetatable({}, { __index = function(_, k) return k end }) end }),
 	task = { spawn = function() end, wait = function() end }, -- the test turns the crank itself

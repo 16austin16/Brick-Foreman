@@ -19,6 +19,7 @@ import { record, usage, type Used } from './usage.ts';
 import { slug } from './slug.ts';
 import { keepUp } from './importing.ts';
 import { starterFiles } from './starter.ts';
+import { PLACEMENTS, checkPlacements, describe as describeWorld, placeable, placementsIn, withStandIns, world } from './placing.ts';
 import { SOURCES, gameModels, openModels, type Models } from './models.ts';
 import { openStyles, type Style, type Styles } from './styles.ts';
 import type { TrendsApi } from './trends.ts';
@@ -416,7 +417,9 @@ export class Engine extends EventEmitter {
           if (!full || !statSync(full, { throwIfNoEntry: false })?.isFile()) throw new Error('There is no such file in your project folder.');
           rmSync(full); return 'Deleted.';
         },
-      }, {
+      }, ...(t.role === 'scripter' ? [{
+        name: 'world_models', description: `The models of this game with their sizes, and where ${PLACEMENTS} puts them now. Also checks that file.`, schema: {}, run: async () => describeWorld(dir, game.path),
+      }] : []), {
         name: 'submit_for_review', description: 'Hand your finished work to the owner for review.',
         schema: { summary: z.string().describe('Two or three plain sentences: what the owner gets, and anything untested or missing'), how_to_check: z.string().describe('One or two sentences: what to look at or try'),
           method: z.string().max(6000).describe('Notes for making more like it, in case the owner loves it: for a model the real sizes and proportions, how it is built up, exact colours and materials, part names, order of steps; for code the structure and conventions. Short "- " lines') },
@@ -481,7 +484,7 @@ export class Engine extends EventEmitter {
     return [
       { name: 'open_studio', description: 'Open your version of the game in Roblox Studio. Waits until the other agents are done with Studio. Call it again after changing files to load them.', schema: {}, run: async () => {
         const s = desk.state(), busy = s.using && s.using.task !== id; if (busy) { line(`Waiting for Studio. ${s.using!.who} is using it`); this.event(t, 'step', `Waiting for Studio. ${s.using!.who} is using it for "${s.using!.title}"`); }
-        await desk.open(seat, async () => { line('Opening Studio'); const out = deskFile(cfg.dataDir, id); return this.buildLit(this.dir(id), out); });
+        await desk.open(seat, async () => { line('Opening Studio'); const out = deskFile(cfg.dataDir, id); return this.buildLit(this.dir(id), out, this.game(this.task(id).game_id).path); });
         line('Using Studio'); return 'Your version is open and it is your turn. Start with studio_play. Call close_studio as soon as you are done.';
       } },
       { name: 'studio_play', description: 'Start or stop playing the game in Studio.', schema: { on: z.boolean() }, run: ({ on }) => use('start_stop_play', { is_start: on }, 90_000) },
@@ -596,6 +599,10 @@ export class Engine extends EventEmitter {
       const name = f.path.split('/').pop()!.replace(/\.glb$/i, ''), times = SOURCES.map((type) => statSync(join(dir, 'Assets', 'Source', `${name}.${type}`), { throwIfNoEntry: false })).filter((x) => x?.size).map((x) => x!.mtimeMs);
       if (!times.length || (last && Math.max(...times) < last.created)) throw new Error(`The editable file of ${name} is ${times.length ? 'from before your last changes' : 'missing'}. ${this.settings.get().modeling === 'blender' ? `Call blender_export with the name ${name}` : `Call save_project {path: "Assets/Source/${name}.vforge"}`}, then hand it in again.`);
     }
+    if (files.some((x) => x.path === PLACEMENTS && x.status !== 'D')) {
+      const list = placementsIn(dir); checkPlacements(list, placeable(dir, this.game(t.game_id).path)); const kinds = new Set(list.map((p) => p.model)).size;
+      checks.push(`${list.length} model${list.length === 1 ? '' : 's'} placed in the world, of ${kinds} kind${kinds === 1 ? '' : 's'}; all of them exist`);
+    }
     if (files.some((x) => /\.(luau?|json)$/i.test(x.path)) && this.d.rojo) { await this.buildPlace(dir, join(this.d.cfg.dataDir, 'builds', `check-${taskId}.rbxl`)); checks.push('The project builds into a Roblox place file'); }
     if (last?.status === 'pending') db.update('reviews', last.id, { status: 'replaced' });
     db.run('INSERT INTO reviews(task_id, version, sha, base, summary, how_to_check, checks, method, created) VALUES(?,?,?,?,?,?,?,?,?)', taskId, version, sha, t.base, summary, howToCheck, JSON.stringify(checks), method, Date.now());
@@ -603,8 +610,8 @@ export class Engine extends EventEmitter {
     return version;
   }
   /** Built from a copy of the project with current lighting; ignore rules only work next to the game, so those keep the original. */
-  private async buildLit(dir: string, out: string) {
-    const lit = out.replace(/\.rbxlx?$/, '.project.json'); let made = false; try { const p = withLighting(markedProject(dir)); if (!p.globIgnorePaths) { writeFileSync(lit, JSON.stringify(p)); made = true; } } catch { /* the build itself says what is wrong */ }
+  private async buildLit(dir: string, out: string, /** The game's folder: shows placed models as blocks. Never for a place that is published. */ standIns?: string) {
+    const lit = out.replace(/\.rbxlx?$/, '.project.json'); let made = false; try { const p = withLighting(markedProject(dir)); if (standIns) withStandIns(p, dir, standIns); if (!p.globIgnorePaths) { writeFileSync(lit, JSON.stringify(p)); made = true; } } catch { /* the build itself says what is wrong */ }
     try { return await this.buildPlace(dir, out, made ? lit : undefined); } finally { if (made) rmSync(lit, { force: true }); }
   }
   private buildPlace(dir: string, out: string, project = join(dir, 'default.project.json')) {
@@ -709,13 +716,19 @@ export class Engine extends EventEmitter {
     }));
     return diffs;
   }
+  /** Where the models stand in one version, next to what the project file puts in the world. */
+  async reviewWorld(id: number) {
+    const r = this.review(id), { path } = this.game(this.task(r.task_id).game_id), text = (sha: string, f: string) => g.git(path, 'show', `${sha}:${f}`).catch(() => '');
+    const glbs = (await g.git(path, 'ls-tree', '-r', '--name-only', '-z', r.sha, '--', 'Assets/Models')).split('\0').filter((f) => /\.glb$/i.test(f));
+    try { return world(await text(r.sha, PLACEMENTS), await text(r.base, PLACEMENTS), await text(r.sha, 'default.project.json'), glbs); } catch (e: any) { throw new UserError(e.message); }
+  }
   reviewBlob(id: number, path: string) { const r = this.review(id); return g.gitFile(this.game(this.task(r.task_id).game_id).path, r.sha, path); }
   /** Build a place file to try in Studio: one review version, or the game as approved. */
   async testPlace(gameId: number, reviewId?: number) {
     if (!this.d.rojo) throw new UserError('Rojo is not installed, so a place file cannot be built');
     const game = this.game(gameId); let dir = game.path, name = game.path.split(/[\\/]/).pop()!;
     if (reviewId !== undefined) { const { t, r } = this.reviewable(reviewId); dir = this.dir(t.id); name += `-task${t.id}-v${r.version}`; }
-    try { return await this.buildLit(dir, join(this.d.cfg.dataDir, 'builds', `${name}.rbxl`)); }
+    try { return await this.buildLit(dir, join(this.d.cfg.dataDir, 'builds', `${name}.rbxl`), reviewId === undefined ? undefined : game.path); }
     catch (e: any) { throw new UserError(/being used|denied|os error (5|32)/i.test(e.message) ? 'That place is still open in Studio. Close it there first.' : e.message); }
   }
   // ---------------------------------------------------------------- styles

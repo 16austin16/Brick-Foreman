@@ -8,6 +8,7 @@ export type LiveTask = Task & { /** What the one doing it is called. */ agent: s
 export interface Message { id: number; role: 'user' | 'assistant' | 'app'; text: string; /** JSON list of the names of pasted pictures. */ pictures: string; created: number }
 export interface State { game: Game; leadBusy: boolean; leadSince: number | null; leadText: string; maxAgents: number; idle: { key: string; name: string; about: string; runsOn: string }[]; now: number; studio: DeskState; messages: Message[]; tasks: LiveTask[]; reviews: Review[]; questions: Question[]; decisions: { id: number; text: string }[] }
 export interface AgentEvent { id: number; kind: string; text: string; image: string | null; created: number }
+export interface World { placed: { name: string; model: string; cf: number[]; scale: number; change: 'new' | 'moved' | ''; path: string | null }[]; gone: string[]; parts: { cf: number[]; size: number[]; color: number[]; see: number }[] }
 export interface ReviewFile { status: string; path: string; diff: string | null }
 
 export async function api<T = any>(path: string, body?: unknown): Promise<T> {

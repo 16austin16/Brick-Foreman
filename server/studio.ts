@@ -9,10 +9,11 @@ import type { Db, Game } from './db.ts';
 import { readGlb, type Model } from './glb.ts';
 import * as g from './git.ts';
 import { readPlace, type Item } from './place.ts';
+import { placementsIn, type Placement } from './placing.ts';
 
 export const STUDIO_PORT = 4879;
 const FILE = 'BrickForeman.lua', OLD_FILE = 'RobloxGameMaker.lua'; // the app's name until 28 December 2026
-interface Version { rev: string; items: Item[]; skipped: string[]; models: { name: string; key: string; path: string }[]; problems: string[] }
+interface Version { rev: string; items: Item[]; skipped: string[]; models: { name: string; key: string; path: string }[]; /** Left out when the file cannot be read: then nothing is moved. */ placed?: Placement[]; problems: string[] }
 interface Seen { at: number; edited: string[]; models: number; note: string }
 export interface StudioState { installed: boolean; problem: string; connected: { game: number; edited: string[]; models: number; note: string }[] }
 
@@ -23,6 +24,17 @@ export function withLighting(project: any) {
   at.$properties = { ...own, ...('LightingStyle' in own ? {} : { LightingStyle: 'Realistic', PrioritizeLightingQuality: own.PrioritizeLightingQuality ?? true }), Technology: 'Future' }; return project;
 }
 const PARTS = new Set(['Part', 'MeshPart', 'WedgePart', 'CornerWedgePart', 'TrussPart', 'SpawnLocation', 'Seat', 'VehicleSeat', 'UnionOperation', 'Attachment']);
+/** Rotation numbers of a turn in degrees, as Orientation means it: around Y, then X, then Z. */
+export function turned(turn: number[]) {
+  const [x, y, z] = turn.map((d) => d * Math.PI / 180), [cx, sx, cy, sy, cz, sz] = [Math.cos(x), Math.sin(x), Math.cos(y), Math.sin(y), Math.cos(z), Math.sin(z)];
+  return [cy * cz + sy * sx * sz, -cy * sz + sy * sx * cz, sy * cx, cx * sz, cx * cz, -sx, -sy * cz + cy * sx * sz, sy * sz + cy * sx * cz, cy * cx].map((n) => Math.round(n * 1e6) / 1e6 + 0);
+}
+/** Where a part of the project file stands, however it is written there. */
+export function partFrame(properties: any): number[] {
+  const p = { ...properties }; placed(p); const cf = Array.isArray(p.CFrame) ? p.CFrame : p.CFrame?.CFrame;
+  if (Array.isArray(cf)) return cf.flat(3).length === 12 ? cf.flat(3) : [0, 0, 0, ...turned([0, 0, 0])];
+  return cf?.position ? [...cf.position, ...cf.orientation.flat()] : [0, 0, 0, ...turned([0, 0, 0])];
+}
 /** Rojo writes a part's Position and Orientation into the place, but Roblox only reads CFrame there: every part would end up in the middle of the world. */
 function placed(p: any) {
   const three = (v: any): number[] | null => { const x = Array.isArray(v) ? v : v?.Vector3; return Array.isArray(x) && x.length === 3 && x.every((n: any) => typeof n === 'number') ? x : null; };
@@ -99,7 +111,8 @@ export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; p
         await build(project, out);
         const read = readPlace(readFileSync(out, 'utf8')), m = modelsIn(x.path);
         if (await head(x) !== before && i < 5) continue; // something was approved while this was being read
-        const v = { rev: before, ...read, models: m.found, problems: m.problems }; versions.set(x.id, v); return v;
+        let placed: Placement[] | undefined; try { placed = placementsIn(x.path); } catch (e: any) { m.problems.push(e.message); }
+        const v = { rev: before, ...read, models: m.found, placed, problems: m.problems }; versions.set(x.id, v); return v;
       }
     })().finally(() => making.delete(x.id)));
     return making.get(x.id)!;
@@ -126,7 +139,7 @@ export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; p
         const v = await version(x), old = seen.get(x.id);
         const now: Seen = { at: Date.now(), edited: (q.get('edited') ?? '').split('\n').filter(Boolean).slice(0, 50), models: Math.max(0, Number(q.get('models')) || 0), note: (q.get('note') ?? '').slice(0, 300) };
         seen.set(x.id, now); if (!old || JSON.stringify({ ...old, at: 0 }) !== JSON.stringify({ ...now, at: 0 })) d.onChange();
-        return json(res, 200, q.get('rev') === v.rev ? { rev: v.rev } : { rev: v.rev, name: x.name, items: v.items, skipped: v.skipped, problems: v.problems, models: v.models.map(({ name, key }) => ({ name, key })) });
+        return json(res, 200, q.get('rev') === v.rev ? { rev: v.rev } : { rev: v.rev, name: x.name, items: v.items, skipped: v.skipped, problems: v.problems, models: v.models.map(({ name, key }) => ({ name, key })), placed: v.placed });
       }
       const key = q.get('key') ?? '', part = q.get('part') ?? '';
       if (url.pathname === '/model') return json(res, 200, { pieces: (await model(x, key)).pieces });

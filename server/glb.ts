@@ -63,6 +63,17 @@ function local(n: any): M4 {
   const [x, y, z, w] = n.rotation ?? [0, 0, 0, 1], [a, b, c] = n.scale ?? [1, 1, 1], [tx, ty, tz] = n.translation ?? [0, 0, 0];
   return [(1 - 2 * (y * y + z * z)) * a, 2 * (x * y + z * w) * a, 2 * (x * z - y * w) * a, 0, 2 * (x * y - z * w) * b, (1 - 2 * (x * x + z * z)) * b, 2 * (y * z + x * w) * b, 0, 2 * (x * z + y * w) * c, 2 * (y * z - x * w) * c, (1 - 2 * (x * x + y * y)) * c, 0, tx, ty, tz, 1];
 }
+/** How far a model reaches around its origin, without reading its surface. */
+export function glbBox(b: Buffer) {
+  const j = JSON.parse(b.toString('utf8', 20, 20 + b.readUInt32LE(12))), lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  const walk = (i: number, up: M4, depth: number) => {
+    if (depth > 64) throw new Error('its parts are nested too deep'); const node = j.nodes[i], m = mul(up, local(node));
+    if (node.mesh !== undefined) for (const pr of j.meshes[node.mesh].primitives) { const a = j.accessors[pr.attributes.POSITION], ends = [a.min, a.max]; for (let k = 0; k < 8; k++) { const [x, y, z] = [ends[k & 1][0], ends[k >> 1 & 1][1], ends[k >> 2][2]]; for (let c = 0; c < 3; c++) { const v = m[c] * x + m[c + 4] * y + m[c + 8] * z + m[c + 12]; lo[c] = Math.min(lo[c], v); hi[c] = Math.max(hi[c], v); } } }
+    for (const c of node.children ?? []) walk(c, m, depth + 1);
+  };
+  for (const i of j.scenes?.[j.scene ?? 0]?.nodes ?? j.nodes.map((_: unknown, k: number) => k)) walk(i, [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], 0);
+  if (![...lo, ...hi].every(Number.isFinite)) throw new Error('it has no geometry in it'); return { lo, hi };
+}
 const r5 = (v: number) => Math.round(v * 1e5) / 1e5;
 
 export function readGlb(b: Buffer): Model {

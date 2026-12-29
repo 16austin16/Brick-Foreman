@@ -53,6 +53,7 @@ test('the plugin keeps a place in step with the approved game and never takes aw
     fetch: async (url: string, key: string) => { requests++; try { const r = await fetch(url, { headers: { 'X-Game-Maker-Key': key } }); return `${r.status}\n${await r.text()}`; } catch { return ''; } },
     encode: encodeURIComponent, requests: () => String(requests),
     write: async (f: string, t: string) => { put(f, t); await commitAll(dir, 'w'); return ''; }, remove: async (f: string) => { rmSync(join(dir, f)); await commitAll(dir, 'r'); return ''; },
+    place: async (t: string) => { put('Assets/Placements.json', t); await commitAll(dir, 'pl'); return ''; },
     project: async (name: string, y: number) => { project.tree.Workspace[name] = { $className: 'Part', $properties: { Size: [1, y, 1], Anchored: true } }; put('default.project.json', JSON.stringify(project)); await commitAll(dir, 'p'); return ''; },
     model: async (name: string, which: string) => { put(`Assets/Models/${name}/${name}.glb`, which === 'cone' ? cone : textured); await commitAll(dir, 'm'); return ''; }, pieces: (w: string) => readGlb(w === 'cone' ? cone : textured).pieces.length,
     state: () => s.state().connected.map((c) => [c.edited.join(), ...(c.models ? [c.models] : []), c.game].join('/')).join(), close: () => { s.stop(); return ''; }, open: async () => { s = await x.open(); return ''; },
@@ -66,7 +67,7 @@ local env, calls, services, make = fake(host)
 local p = {}
 env.expose = function(t) for k, v in pairs(t) do p[k] = v end end
 local function start() ${plugin.replace(/^-- [^\n]*\n/gm, '')}
-expose({ tick = function() tick() end, edited = function() return table.concat(edited, ",") end }) end
+expose({ tick = function() tick() end, edited = function() return table.concat(edited, ",") end, missing = function() return table.concat(missing, ",") end }) end
 p.restart = function() start() end
 setfenv(start, setmetatable(env, { __index = getfenv() }))
 start()
