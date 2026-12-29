@@ -1,6 +1,6 @@
 // Agents use Studio at the same time, each in a window of its own, never one of the owner's, and wait when there is no room.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { after, describe, test } from 'node:test';
@@ -60,7 +60,7 @@ test('agents that write code get Studio, wait when there is no room, and always 
     const work = async () => {
       if (o.tools.some((t) => t.name === 'finish_check')) { await assert.rejects(use('open_studio'), /no tool/); await use('finish_check', { ok: true, report: 'Read it', fixes: '' }); return; }
       if (!o.tools.some((t) => t.name === 'submit_for_review')) return;
-      mkdirSync(join(o.cwd, 'src/server'), { recursive: true }); writeFileSync(join(o.cwd, `src/server/A${id}.server.luau`), 'print(1)\n'); await use('open_studio'); if (/One/.test(o.prompt)) for (let i = 0; i < 300 && !x.desk.state().waiting.length; i++) await wait(10); await use('studio_play', { on: true });
+      mkdirSync(join(o.cwd, 'src/server'), { recursive: true }); writeFileSync(join(o.cwd, `src/server/A${id}.server.luau`), 'print(1)\n'); await use('open_studio'); const made = join(cfg.dataDir, 'builds'); assert.match(readFileSync(join(made, readdirSync(made).find((f) => f.startsWith(`agent-test-${id}-`) && f.endsWith('.luau'))!), 'utf8'), /"quiet":"-- Only in the Studio copies/, 'the owner does not hear agents'); if (/One/.test(o.prompt)) for (let i = 0; i < 300 && !x.desk.state().waiting.length; i++) await wait(10); await use('studio_play', { on: true });
       assert.deepEqual(await use('studio_output'), [{ type: 'text', text: 'a (3 times)\nb' }]); assert.equal(((await use('studio_look', { side: 'Client' })) as any)[0].type, 'image'); await assert.rejects(async () => use('studio_walk', {}), /Say where/);
       if (/Forgets/.test(o.prompt)) return void await wait(50); await use('submit_for_review', { summary: 's', how_to_check: 'h', method: '', no_pictures: 'Nothing visible' }); assert.ok(!x.desk.state().using.some((u) => u.task === id), 'handing in closes it');
     };

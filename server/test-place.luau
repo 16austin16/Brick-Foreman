@@ -197,5 +197,11 @@ if work.maps and #work.maps > 0 then
 		end
 	end
 end
+if work.quiet then
+	local s: any = Instance.new("LocalScript")
+	s.Name = "BrickForemanMute"
+	s.Source = work.quiet
+	s.Parent = game:GetService("ReplicatedFirst")
+end
 ServerStorage:SetAttribute("BrickForemanReady", if problems > 0 then problems .. " things could not be made" else "ok")
 print("[Brick Foreman] Ready: " .. work.name .. ". Press Play to try it. This is a copy, so nothing you do here changes your game." .. (if problems > 0 then " " .. problems .. " things could not be made." else ""))

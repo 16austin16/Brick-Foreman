@@ -695,7 +695,7 @@ export class Engine extends EventEmitter {
         const { tests } = this.d, slot = slotOf(t.game_id, { task: id }), as = test_player ? openPlayer(this.dir(id), test_player) : undefined, game = this.game(this.task(id).game_id); let got: Awaited<ReturnType<Engine['prepare']>> | undefined, opened = 0; view = null;
         const drop = () => { if (got) for (const f of [got.path, got.script]) if (f) rmSync(f, { force: true }); };
         try { await desk.open(seat, async () => { line('Opening Studio'); opened = Date.now(); if (tests && !no_datastores) tests.saves.start(slot, as);
-          return got = await this.prepare(before ? game.path : this.dir(id), game, deskFile(cfg.dataDir, id).replace(/\.rbxlx$/, ''), t.title, slot, !no_datastores, true); }, (why) => { line(`Waiting for Studio: ${why}`); this.event(t, 'step', `Waiting for Studio: ${why}`); }); } catch (e: any) { drop(); this.blind.set(id, e.message); throw e; }
+          return got = await this.prepare(before ? game.path : this.dir(id), game, deskFile(cfg.dataDir, id).replace(/\.rbxlx$/, ''), t.title, slot, !no_datastores, true, true); }, (why) => { line(`Waiting for Studio: ${why}`); this.event(t, 'step', `Waiting for Studio: ${why}`); }); } catch (e: any) { drop(); this.blind.set(id, e.message); throw e; }
         const { saves, map, saved, script } = got!; line('Waiting for the map to load');
         const s = await settle(use, 'Edit', 60_000, !!script); if (script && s && !s.ready) throw new Error('Studio opened, but the map was not ready after a minute. Call open_studio once more; if it happens again, finish without it and say what you could not test.');
         if (map === 'none') this.blind.set(id, 'no map'); else this.blind.delete(id); view = { before: !!before, opened };
@@ -1040,7 +1040,7 @@ export class Engine extends EventEmitter {
     return names.flatMap((name) => { try { return [{ name, about: openPlayer(dir, name).about, fresh: mine.has(`${PLAYERS}/${name}.json`) }]; } catch { return []; } }).sort((a, b) => Number(b.fresh) - Number(a.fresh));
   }
   /** A place Studio can open to try one state of a game: the owner's own map where there is one, the real models in it, and test data for the datastores. */
-  private async prepare(dir: string, game: Game, out: string, name: string, slot: string, withSaves: boolean, /** Also run the script when only models need it. */ models: boolean) {
+  private async prepare(dir: string, game: Game, out: string, name: string, slot: string, withSaves: boolean, /** Also run the script when only models need it. */ models: boolean, /** Without sound. */ quiet = false) {
     const own = join(game.path, `${basename(game.path)}.rbxl`), map: 'files' | 'copy' | 'none' = !game.imported ? 'files' : existsSync(own) ? 'copy' : 'none', { tests } = this.d;
     await this.buildLit(dir, `${out}.rbxlx`, game.path); const raw = readFileSync(`${out}.rbxlx`, 'utf8'), { xml, found } = tests && withSaves ? withTestSaves(raw, { url: tests.url, key: tests.saves.key(slot) }) : { xml: raw, found: false };
     let stands: Stands | undefined; if (tests && (models || map === 'copy')) try {
@@ -1048,9 +1048,9 @@ export class Engine extends EventEmitter {
       if (list.length || existsSync(join(game.path, PLACEMENTS))) stands = { url: tests.url, key: tests.saves.key(slot), placed: list.flatMap(({ name, model, cf, scale, as }) => { const f = used.find((x) => x.name === model); return f ? [{ name, model, key: keys.get(f.path)!, cf, scale, as }] : []; }) };
     } catch { /* handing in says what is wrong with the list */ }
     const maps = await mapChanges(dir);
-    if (map !== 'copy') { if (found) writeFileSync(`${out}.rbxlx`, xml); if (!stands?.placed.length && !maps.length) return { path: `${out}.rbxlx`, saves: found, map, file: own }; writeFileSync(`${out}.luau`, placeScript(name, [], [], false, stands, maps)); return { path: `${out}.rbxlx`, script: `${out}.luau`, saves: found, map, file: own }; }
+    if (map !== 'copy') { if (found) writeFileSync(`${out}.rbxlx`, xml); if (!stands?.placed.length && !maps.length && !quiet) return { path: `${out}.rbxlx`, saves: found, map, file: own }; writeFileSync(`${out}.luau`, placeScript(name, [], [], false, stands, maps, quiet)); return { path: `${out}.rbxlx`, script: `${out}.luau`, saves: found, map, file: own }; }
     await this.buildLit(game.path, `${out}-before.rbxlx`); const before = readPlace(readFileSync(`${out}-before.rbxlx`, 'utf8')).items; for (const f of [`${out}-before.rbxlx`, `${out}.rbxlx`]) rmSync(f, { force: true });
-    copyFileSync(own, `${out}.rbxl`); writeFileSync(`${out}.luau`, placeScript(name, readPlace(xml).items, before, found, stands, maps));
+    copyFileSync(own, `${out}.rbxl`); writeFileSync(`${out}.luau`, placeScript(name, readPlace(xml).items, before, found, stands, maps, quiet));
     return { path: `${out}.rbxl`, script: `${out}.luau`, saves: found, map, saved: statSync(own).mtimeMs, file: own };
   }
   /** One version to try in Studio, with test data where the game uses datastores. A game whose map is not in its files is tried in a copy of the place saved next to them, which `script` turns into this version. */

@@ -31,8 +31,8 @@ function scripts(items: Item[]) { const out = new Map<string, string[]>(), walk 
 /** Models standing in the world, and where Studio gets their real shapes. */
 export interface Stands { url: string; key: string; placed: { name: string; model: string; key: string; cf: number[]; scale: number; as: string }[] }
 /** What Studio runs in a copy of the owner's place to turn it into this version. */
-export function placeScript(name: string, items: Item[], approved: Item[], saves: boolean, stands?: Stands, maps: { name: string; key: string; changes: any[] }[] = []) {
-  const now = scripts(items), json = JSON.stringify({ name, items, gone: [...scripts(approved)].filter(([k]) => !now.has(k)).map(([, p]) => p), saves: saves && SAVES, stands, maps: maps.map(({ name, key, changes }) => ({ name, key, changes })) });
+export function placeScript(name: string, items: Item[], approved: Item[], saves: boolean, stands?: Stands, maps: { name: string; key: string; changes: any[] }[] = [], /** No sound, for the copies of agents. */ quiet = false) {
+  const now = scripts(items), json = JSON.stringify({ name, items, gone: [...scripts(approved)].filter(([k]) => !now.has(k)).map(([, p]) => p), saves: saves && SAVES, stands, maps: maps.map(({ name, key, changes }) => ({ name, key, changes })), ...(quiet && { quiet: file('./mute.luau') }) });
   let eq = '='; while (json.includes(`]${eq}]`) || json.endsWith(`]${eq}`)) eq += '=';
   return file('./test-place.luau').replace('__MAPS__', () => file('./map-apply.luau')).replace('__WORK__', () => `[${eq}[${json}]${eq}]`);
 }
