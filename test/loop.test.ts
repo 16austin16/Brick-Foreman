@@ -65,6 +65,14 @@ test('approve puts exactly the reviewed version in the game, then starts what de
   await assert.rejects(x.engine.decide(x.pending(a).id, 'approve', ''), /no longer waiting/);
 });
 
+test('a model without a picture keeps the one the page draws, also where it is saved', async () => {
+  const x = setup(async () => {}), game = await x.engine.createGame('Test Drawn'), at = join(game.path, 'Assets/Models/Lamp/Lamp.glb'); mkdirSync(dirname(at), { recursive: true }); writeFileSync(at, GLB);
+  const lamp = async () => (await x.engine.gameLibrary(game.id)).find((i) => i.id === 'model-Lamp')!, { key, pictures } = await lamp(); assert.deepEqual(pictures, []); await x.engine.keep(game.id, 'model-Lamp');
+  assert.throws(() => x.engine.keepDrawn(key!, Buffer.from('<html></html>')), /not a JPG/); const jpg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(200)]);
+  assert.equal(x.engine.keepDrawn(key!, jpg), `/shots/model-${key}.jpg`); x.engine.keepDrawn(key!, jpg); assert.equal(x.engine.models.list()[0].pictures.length, 1, 'the saved copy gets it once');
+  assert.equal((await lamp()).pictures.length, 1); writeFileSync(at, `${GLB}    `); assert.deepEqual((await lamp()).pictures, [], 'a changed model needs a new one');
+});
+
 test('approved work can be undone and put back, unless later work changed the same lines', async () => {
   const x = setup(async (o, use) => { const n = /First/.test(o.prompt) ? 1 : /Edit/.test(o.prompt) ? 2 : 3; if (n < 3) write(o, 'src/shared/A.luau', `return ${n}\n`); else write(o, 'src/shared/C.luau', 'return 3\n'); await use('submit_for_review', SUB); });
   const game = await x.engine.createGame('Test Undo'), at = join(game.path, 'src/shared/A.luau'), ok = async (id: number) => { await x.until(id, 'review'); await x.engine.decide(x.pending(id).id, 'approve', ''); };

@@ -131,6 +131,10 @@ const routes: [string, RegExp, Handler][] = [
   ['POST', /^\/api\/models$/, async (q) => { const b = await body(q), m = wrap(() => engine.models.change(text(b.id), b)); send('library', {}); return m; }],
   ['POST', /^\/api\/models\/show$/, async (q) => { const b = await body(q), show = wrap(() => engine.models.source(text(b.id))); if (!process.send) throw new UserError(`It is at ${show}`); process.send({ show }); return {}; }],
   ['POST', /^\/api\/models\/remove$/, async (q) => { const b = await body(q); wrap(() => engine.models.remove(text(b.id))); send('library', {}); return {}; }],
+  ['POST', /^\/api\/models\/drawn\/[a-f0-9]{20}$/, async (q, _r, _i, url) => {
+    if (q.headers['content-type'] !== 'image/jpeg') throw new UserError('That is not a JPG picture');
+    const parts: Buffer[] = []; let size = 0; for await (const c of q) { size += c.length; if (size > 3e6) throw new UserError('That picture is too big'); parts.push(c); } if (size < 100) throw new UserError('That is not a JPG picture'); return engine.keepDrawn(url.pathname.slice(-20), Buffer.concat(parts));
+  }],
   ['GET', /^\/api\/games\/(\d+)\/library$/, (_q, _r, id) => engine.gameLibrary(id)],
   ['POST', /^\/api\/games\/(\d+)\/library\/(save|use)$/, async (q, _r, id, url) => { const item = text((await body(q)).item); return url.pathname.endsWith('save') ? { saved: await engine.keep(id, item) } : { file: await engine.useModel(id, item).catch((e) => { throw new UserError(e.message); }) }; }],
   ['POST', /^\/api\/styles$/, async (q) => {

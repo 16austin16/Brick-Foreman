@@ -44,6 +44,8 @@ export function openModels(root: string) {
   return {
     get, dir, glb, source: (id: string) => { const type = get(id).editable[0]; if (!type) throw new Error('This model was saved without its editable file'); return join(dir(id), `source.${type}`); }, picture: (id: string, name: string) => join(dir(id), 'pictures', name),
     list: () => readdirSync(all).filter((id) => existsSync(join(all, id, 'model.json'))).map(get).sort((a, b) => b.created - a.created),
+    /** Gives a saved model without pictures its first one. */
+    addPicture(id: string, path: string) { addPictures(dir(id), [path]); },
     /** Copies a model out of a game, so it stays the way it is now whatever happens there. */
     save(m: GameModel, i: { name: string; about: string; how: string; game: string }, pictures: string[]): SavedModel {
       const name = named(i.name), base = slug(name); let id = base; for (let n = 2; existsSync(join(all, id)); n++) id = `${base}-${n}`;

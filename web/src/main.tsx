@@ -424,18 +424,28 @@ function Fold({ id, title, count, show, children }: { id: string; title: string;
   const key = `fold-${id}`, [shut, setShut] = useState(() => localStorage.getItem(key) === '1'), open = show || !shut;
   return <section className="fold"><h2><button aria-expanded={open} disabled={show} onClick={() => { localStorage.setItem(key, shut ? '0' : '1'); setShut(!shut); }}><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>{title}{count !== undefined && <span className="muted">{count}</span>}</button></h2>{open && children}</section>;
 }
+/** A model that came without a picture: the app draws one as soon as its card is on screen. */
+function Drawn({ x }: { x: LibItem }) {
+  const box = useRef<HTMLDivElement>(null), near = useRef(false), [src, setSrc] = useState(''), [no, setNo] = useState(false), { key, glb } = x;
+  useEffect(() => {
+    if (!key || !glb) return; let on = true;
+    const o = new IntersectionObserver(([e]) => { near.current = e.isIntersecting; if (near.current) import('./picture.ts').then((m) => m.pictureOf(key, glb, () => on && near.current)).then((p) => { if (on && p) { setSrc(p); o.disconnect(); } }).catch(() => { if (on) { setNo(true); o.disconnect(); } }); }, { rootMargin: '300px' });
+    o.observe(box.current!); return () => { on = false; o.disconnect(); };
+  }, [key, glb]);
+  return src ? <img src={src} alt="" /> : <div className="noshot" ref={box}>{!key || !glb ? 'No picture yet' : no ? 'No picture could be made' : 'Making a picture…'}</div>;
+}
 function Grid({ items, base, empty, act }: { items: LibItem[]; base: string; empty: ReactNode; act?: (x: LibItem) => ReactNode }) {
   const [find, setFind] = useState(''), hit = items.filter((x) => `${x.name} ${x.about}`.toLowerCase().includes(find.trim().toLowerCase()));
   if (!items.length) return <div className="empty">{empty}</div>;
   return <>{items.length > 6 && <input className="find" type="search" aria-label="Find in the library" placeholder="Find" value={find} onChange={(e) => setFind(e.target.value)} />}
     {([['model', 'Models'], ['style', 'Design choices']] as const).map(([kind, title]) => { const l = hit.filter((x) => x.kind === kind); return l.length > 0 && <Fold key={kind} id={`${base}-${kind}`} title={title} count={l.length} show={!!find.trim()}><div className="cards">{l.map((x) => <div key={x.id} className="card"><a href={`#library/${base}/${encodeURIComponent(x.id)}`}>
-      {x.pictures[0] ? <img src={x.pictures[0]} alt="" loading="lazy" /> : kind === 'model' ? <div className="noshot">No picture yet</div> : <div className="excerpt" aria-hidden="true">{plain(x.guide.replace(/^#+ .*$/gm, '')).trim().slice(0, 260)}</div>}
+      {x.pictures[0] ? <img src={x.pictures[0]} alt="" loading="lazy" /> : kind === 'model' ? <Drawn x={x} /> : <div className="excerpt" aria-hidden="true">{plain(x.guide.replace(/^#+ .*$/gm, '')).trim().slice(0, 260)}</div>}
       <div className="card-body"><h3>{x.name}</h3>{x.about && <p className="line">{plain(x.about)}</p>}</div></a>{act && <div className="card-act">{act(x)}</div>}</div>)}</div></Fold>; })}
     {!hit.length && <p className="muted">Nothing matches "{find}".</p>}</>;
 }
 /** One thing, opened from its card. */
 function LibraryItem({ x, base, children, how }: { x: LibItem; base: string; children: ReactNode; how: string }) {
-  const [big, setBig] = useState(0), pic = x.pictures[big] ?? x.pictures[0], [threeD, set3d] = useState(!x.pictures.length);
+  const [big, setBig] = useState(0), pic = x.pictures[big] ?? x.pictures[0], [threeD, set3d] = useState(!!x.glb && x.pictures.length < 2);
   return <article className="lib-item"><Back to={`library/${base}`} name={LIBS.find(([k]) => k === base)![1]} />
     <header><div><p className="status">{x.kind === 'model' ? '3D model' : 'Design choice'}</p><h1>{x.name}</h1></div>{children}</header>
     <div className={pic || x.glb ? 'lib-main' : ''}>{(pic || x.glb) && <div className="lib-look"><div className="lib-big">{x.glb && threeD ? <Suspense fallback={<p className="viewer-msg">Loading…</p>}><Viewer url={x.glb} /></Suspense> : <a href={pic} target="_blank" rel="noreferrer"><img src={pic} alt={`${x.name}, picture ${big + 1}`} /></a>}</div>
@@ -457,7 +467,7 @@ function GameLibrary({ s, open }: { s: State; open: string | null }) {
 function SavedLibrary({ s, open }: { s: State | null; open: string | null }) {
   const lib = useLoad<Lib>(() => api('/styles'), 'styles'), [adding, setAdding] = useState<'' | 'learn' | 'write'>(''); useStream((k) => { if (k === 'library' || k === 'open') lib.reload(); });
   if (lib.error) return <p className="error">{lib.error}</p>; if (!lib.data) return null; const { models, styles, studies } = lib.data;
-  const items: LibItem[] = [...models.map((m): LibItem => ({ id: `model-${m.id}`, kind: 'model', name: m.name, about: m.about, guide: m.how, pictures: m.pictures.map((p) => `/models/${m.id}/${p}`), roles: [], careful: false, saved: null, glb: `/models/${m.id}.glb` })),
+  const items: LibItem[] = [...models.map((m): LibItem => ({ id: `model-${m.id}`, kind: 'model', name: m.name, about: m.about, guide: m.how, pictures: m.pictures.map((p) => `/models/${m.id}/${p}`), roles: [], careful: false, saved: null, key: m.key, glb: `/models/${m.id}.glb` })),
     ...styles.map((x): LibItem => ({ id: `style-${x.id}`, kind: 'style', name: x.name, about: x.about, guide: x.guide, pictures: x.pictures.map((p) => `/styles/${x.id}/${p}`), roles: x.roles, careful: x.careful, saved: null }))];
   const show = (id?: string) => { setAdding(''); goTo(id ? `library/saved/style-${id}` : 'library/saved'); };
   if (open) {
@@ -470,16 +480,20 @@ function SavedLibrary({ s, open }: { s: State | null; open: string | null }) {
     <Grid items={items} base="saved" empty={<><h2>Nothing saved yet</h2><p>Save a model or design choice from This game, let an agent learn how something is made in a project you already have, or write it down yourself.</p></>} /></>;
 }
 function SavedItem({ x, m, st, s }: { x: LibItem; m?: SavedModel; st?: Style; s: State | null }) {
-  const [mode, setMode] = useState<'' | 'edit' | 'remove' | 'share'>(''), [added, setAdded] = useState(''), [v, setV] = useState({ name: x.name, about: x.about, how: x.guide }), a = useAct();
+  const [mode, setMode] = useState<'' | 'edit' | 'remove' | 'share'>(''), [added, setAdded] = useState(''), [v, setV] = useState({ name: x.name, about: x.about, how: x.guide }), a = useAct(), at = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (mode !== 'share') return; const off = (e: PointerEvent) => { if (!at.current?.contains(e.target as Node)) setMode(''); }, key = (e: globalThis.KeyboardEvent) => { if (e.key === 'Escape') { setMode(''); at.current?.querySelector<HTMLElement>('[aria-expanded]')?.focus(); } };
+    addEventListener('pointerdown', off); addEventListener('keydown', key); return () => { removeEventListener('pointerdown', off); removeEventListener('keydown', key); };
+  }, [mode]);
   if (mode === 'edit' && st) return <StyleForm s={st} done={() => setMode('')} />;
   if (mode === 'edit') return <form className="new-game wide" onSubmit={(e) => { e.preventDefault(); a.act(async () => { await api('/models', { id: m!.id, ...v }); setMode(''); }); }}><h1>Edit model</h1>
     <div className="field"><label htmlFor="mn">Name</label><input id="mn" value={v.name} maxLength={80} onChange={(e) => setV({ ...v, name: e.target.value })} /></div><div className="field"><label htmlFor="ma">Description</label><textarea id="ma" rows={6} maxLength={2000} value={v.about} onChange={(e) => setV({ ...v, about: e.target.value })} /></div><div className="field"><label htmlFor="mh">How it is made</label><textarea id="mh" rows={14} maxLength={20000} value={v.how} onChange={(e) => setV({ ...v, how: e.target.value })} /></div>
     {a.note}<div className="row"><button className="primary" disabled={a.busy || !v.name.trim()}>Save</button><button type="button" onClick={() => setMode('')}>Cancel</button></div></form>;
   return <LibraryItem x={x} base="saved" how="How it is made"><div className="stack-end">
     {mode === 'remove' ? <><div className="row"><button className="danger" disabled={a.busy} onClick={() => a.act(async () => { await api(m ? '/models/remove' : '/styles/remove', { id: (m ?? st)!.id }); goTo('library/saved'); })}>Remove from library</button><button onClick={() => setMode('')}>Keep it</button></div><p className="muted small">Your games stay as they are.</p></>
-      : <div className="row">{m && s && <button className="primary" disabled={a.busy || !!added} onClick={() => a.act(async () => { setAdded((await api(`/games/${s.game.id}/library/use`, { item: m.id })).file); })}>{added ? 'Added' : `Add to ${s.game.name}`}</button>}<button onClick={() => { setV({ name: x.name, about: x.about, how: x.guide }); setMode('edit'); }}>Edit</button><button aria-expanded={mode === 'share'} onClick={() => setMode(mode === 'share' ? '' : 'share')}>Share</button><button className="danger-quiet" onClick={() => setMode('remove')}>Remove</button></div>}
-    {m && !mode && (m.editable.length ? <div className="row"><span className="muted">Saved with its editable {m.editable.map((e) => e === 'blend' ? 'Blender' : 'Vertex Forge').join(' and ')} file.</span><button className="quiet" disabled={a.busy} onClick={() => a.act(() => api('/models/show', { id: m.id }))}>Show the file</button></div> : <p className="muted">Only the finished model was saved. Its editable file was not in the game.</p>)}
-    {added && <p className="ok">It is in {s?.game.name} now, called {added}.</p>}{st && !mode && <p className="muted small">To use it, tell the orchestrator to follow "{x.name}".</p>}{mode === 'share' && <SharePanel item={x.id} close={() => setMode('')} />}{a.note}</div></LibraryItem>;
+      : <div className="share-at" ref={at}><div className="row">{m && s && <button className="primary" disabled={a.busy || !!added} onClick={() => a.act(async () => { setAdded((await api(`/games/${s.game.id}/library/use`, { item: m.id })).file); })}>{added ? 'Added' : `Add to ${s.game.name}`}</button>}<button onClick={() => { setV({ name: x.name, about: x.about, how: x.guide }); setMode('edit'); }}>Edit</button><button aria-expanded={mode === 'share'} onClick={() => setMode(mode === 'share' ? '' : 'share')}>Share</button><button className="danger-quiet" onClick={() => setMode('remove')}>Remove</button></div>{mode === 'share' && <SharePanel item={x.id} close={() => setMode('')} />}</div>}
+    {m && (!mode || mode === 'share') && (m.editable.length ? <div className="row"><span className="muted">Saved with its editable {m.editable.map((e) => e === 'blend' ? 'Blender' : 'Vertex Forge').join(' and ')} file.</span><button className="quiet" disabled={a.busy} onClick={() => a.act(() => api('/models/show', { id: m.id }))}>Show the file</button></div> : <p className="muted">Only the finished model was saved. Its editable file was not in the game.</p>)}
+    {added && <p className="ok">It is in {s?.game.name} now, called {added}.</p>}{st && (!mode || mode === 'share') && <p className="muted small">To use it, tell the orchestrator to follow "{x.name}".</p>}{a.note}</div></LibraryItem>;
 }
 type Shares = { signedIn: boolean; admin: boolean; sending: Sending | null; mine: Shared[]; waiting: Shared[]; approved: Shared[] };
 const mb = (n: number) => n < 1e5 ? `${Math.max(1, Math.round(n / 1e3))} KB` : `${(n / 1e6).toFixed(1)} MB`;

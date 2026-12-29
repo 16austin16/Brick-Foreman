@@ -32,7 +32,7 @@ import { blenderTools, type Blender } from './blender.ts';
 export class UserError extends Error {}
 export interface Deps { cfg: Config; db: Db; runner: Runner; codex?: Runner; trends: TrendsApi; vf: VertexForge; /** Where agents' connection to Vertex Forge is, or null when it is not installed. */ vfServer?: () => string | null; /** A hidden Blender whose scene stays in this file, or nowhere. */ blender?: (keep: string | null) => Blender; rojo?: string; /** Stands in for datastores when the owner tries a version. */ tests?: { url: string; saves: TestSaves }; /** Roblox Studio, for agents to try their work in. */ desk?: Desk; /** Turns a drawing into a PNG. */ draw?: (d: Drawing) => Promise<Buffer>; /** The models of every account that is ready. */ models?: () => Record<Provider, Model[]> }
 /** Something in one game that can be kept: a model, or how a piece was made. "saved" is its place in the library, once it is there. */
-export interface GameItem { id: string; kind: 'model' | 'style'; name: string; about: string; guide: string; pictures: string[]; roles: Role[]; careful: boolean; saved: string | null }
+export interface GameItem { id: string; kind: 'model' | 'style'; name: string; about: string; guide: string; pictures: string[]; roles: Role[]; careful: boolean; saved: string | null; /** Tells which model it is, whatever it is called. */ key?: string }
 export interface Study { id: number; folder: string; about: string; line: string; error: string | null; style: string | null }
 const signedOutOf = (e?: string): Provider | null => e === SIGNED_OUT ? 'claude' : e === SIGNED_OUT_CODEX ? 'codex' : null;
 type Live = { handle: RunHandle; since: number; checking?: boolean };
@@ -845,6 +845,13 @@ export class Engine extends EventEmitter {
     const s = this.styles.save(null, { name: t.title, about: `From "${t.title}" in ${this.game(t.game_id).name}.`, guide, roles: [t.role], careful: !!t.careful, from }, shots);
     this.emit('library', {}); return s;
   }
+  private drawn(key: string) { return join(this.d.cfg.dataDir, 'shots', `model-${key}.jpg`); }
+  /** Keeps the picture the page drew of a model that had none. A saved copy of the same model gets it too. */
+  keepDrawn(key: string, picture: Buffer): string {
+    if (picture.readUIntBE(0, 3) !== 0xffd8ff) throw new UserError('That is not a JPG picture'); const to = this.drawn(key); writeFileSync(to, picture);
+    for (const m of this.models.list()) if (m.key === key && !m.pictures.length) this.models.addPicture(m.id, to);
+    return `/shots/${basename(to)}`;
+  }
   /** Everything in a game worth keeping: its models, how each approved piece was made, and what was settled about it. */
   async gameLibrary(gameId: number): Promise<GameItem[]> {
     const game = this.game(gameId), { db } = this.d, saved = this.models.list(), styles = this.styles.list(), items: GameItem[] = [], shown = (files: string[]) => files.map((f) => `/shots/${f.split(/[\\/]/).pop()}`);
@@ -852,8 +859,8 @@ export class Engine extends EventEmitter {
     for (const r of done) if (!this.touched.has(r.id)) this.touched.set(r.id, (await g.changes(game.path, r.base, r.sha).catch(() => [])).filter((f) => f.status !== 'D').map((f) => f.path));
     for (const m of gameModels(game.path)) {
       const path = relative(game.path, m.path).replaceAll('\\', '/'), r = done.find((x) => this.touched.get(x.id)!.includes(path)), same = saved.find((x) => x.key === m.key), made = r && this.recipe(r);
-      const pictures = made?.shots.length ? shown(made.shots) : same?.pictures.map((p) => `/models/${same.id}/${p}`) ?? [];
-      items.push({ id: `model-${m.name}`, kind: 'model', name: made?.t.title ?? same?.name ?? m.name, about: r?.summary ?? same?.about ?? '', guide: r?.method ?? same?.how ?? '', pictures, roles: ['modeler'], careful: false, saved: same ? `model-${same.id}` : null });
+      const pictures = made?.shots.length ? shown(made.shots) : same?.pictures.length ? same.pictures.map((p) => `/models/${same.id}/${p}`) : existsSync(this.drawn(m.key)) ? shown([this.drawn(m.key)]) : [];
+      items.push({ id: `model-${m.name}`, kind: 'model', name: made?.t.title ?? same?.name ?? m.name, about: r?.summary ?? same?.about ?? '', guide: r?.method ?? same?.how ?? '', pictures, roles: ['modeler'], careful: false, saved: same ? `model-${same.id}` : null, key: m.key });
     }
     const kept = (from: string) => { const s = styles.find((x) => x.from === from); return s ? `style-${s.id}` : null; };
     for (const r of done) { const { t, guide, shots } = this.recipe(r); items.push({ id: `made-${r.id}`, kind: 'style', name: t.title, about: r.summary, guide, pictures: shown(shots), roles: [t.role], careful: !!t.careful, saved: kept(`review:${r.id}`) }); }
