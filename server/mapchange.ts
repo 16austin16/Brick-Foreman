@@ -21,7 +21,7 @@ const JSON_OUT = `local function out(v, deep)
 	elseif t == "boolean" then return tostring(v)
 	elseif t == "string" then return '"' .. string.gsub(v, '[%c"\\\\]', function(c) return string.format("\\\\u%04x", string.byte(c)) end) .. '"'
 	elseif t == "vector" then return "[" .. out(v.x, 0) .. "," .. out(v.y, 0) .. "," .. out(v.z, 0) .. "]"
-	elseif t ~= "table" then error("a " .. t .. " cannot be part of a map change", 0) end
+	elseif t ~= "table" then error("a " .. t .. " cannot be part of what it returns", 0) end
 	local parts = {}
 	if #v > 0 or next(v) == nil then for i = 1, #v do parts[i] = out(v[i], deep + 1) end return "[" .. table.concat(parts, ",") .. "]" end
 	for k, x in v do table.insert(parts, out(tostring(k), 0) .. ":" .. out(x, deep + 1)) end
@@ -85,16 +85,21 @@ export function checkMap(file: string, v: any): { about: string; changes: any[];
   return { about: v.about.trim().slice(0, 300), changes, says };
 }
 
+/** Runs a file of the project and gives what it returned. Nothing is run again when `known` has the id, which stands for the file and all it uses. */
+export async function returned(dir: string, path: string, known: { has: (id: string) => boolean }): Promise<{ id: string; value?: any }> {
+  const files = needs(dir, path), id = createHash('sha1').update(JSON.stringify(files)).digest('hex'); if (known.has(id)) return { id };
+  const r = await runLuau(`${JSON_OUT}return "${MARK}" .. out(require("${path}"), 0)`, files), i = r.text.lastIndexOf(MARK); if (!r.ok || i < 0) throw new Error(`${path}: ${r.text.slice(0, 1500)}`);
+  return { id, value: JSON.parse(r.text.slice(i + MARK.length)) };
+}
 const made = new Map<string, MapChange>();
 /** All map changes of a game folder, in the order they are made. */
 export async function mapChanges(dir: string): Promise<MapChange[]> {
   const at = join(dir, MAPS), out: MapChange[] = [];
   for (const f of existsSync(at) ? readdirSync(at, { withFileTypes: true }).filter((x) => x.isFile() && /\.luau$/i.test(x.name)).map((x) => x.name).sort() : []) {
     const path = `${MAPS}/${f}`; if (!FILE.test(f)) throw new Error(`${path}: name it like 01-Hills.luau, with the next free number. Files it needs go in another folder.`);
-    const files = needs(dir, path), id = createHash('sha1').update(JSON.stringify(files)).digest('hex'); let m = made.get(id);
+    const { id, value } = await returned(dir, path, made); let m = made.get(id);
     if (!m) {
-      const r = await runLuau(`${JSON_OUT}return "${MARK}" .. out(require("${path}"), 0)`, files), i = r.text.lastIndexOf(MARK); if (!r.ok || i < 0) throw new Error(`${path}: ${r.text.slice(0, 1500)}`);
-      const c = checkMap(path, JSON.parse(r.text.slice(i + MARK.length))); m = { name: f.replace(/\.luau$/i, ''), key: createHash('sha1').update(JSON.stringify(c.changes)).digest('hex').slice(0, 16), ...c };
+      const c = checkMap(path, value); m = { name: f.replace(/\.luau$/i, ''), key: createHash('sha1').update(JSON.stringify(c.changes)).digest('hex').slice(0, 16), ...c };
       if (made.size > 60) made.clear(); made.set(id, m);
     }
     out.push(m);

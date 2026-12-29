@@ -69,7 +69,7 @@ const made3d = programs({ dataDir: cfg.dataDir, mcpServer: cfg.vertexForge.mcpSe
 const studioSync = studio({ cfg, db, rojo, port: Number(process.env.GAME_MAKER_STUDIO_PORT) || undefined, onChange: () => send('studio', {}) });
 /** When Studio was last told to open a game's online place, so a second click does not open it twice. */
 const opening = new Map<number, number>();
-const onRoblox = roblox({ db, dataDir: cfg.dataDir, build: (id) => engine.testPlace(id), untouched: (g) => studioSync.untouched(g), changed: () => send('roblox', {}) });
+const onRoblox = roblox({ db, dataDir: cfg.dataDir, build: (id) => engine.testPlace(id), untouched: (g) => studioSync.untouched(g), animations: { list: (id) => engine.animationList(id), file: (id, name) => engine.animationFile(id, name), sent: (id, name, asset, key) => engine.animationSent(id, name, asset, key) }, changed: () => send('roblox', {}) });
 /** An older Claude Code runs the newest models but does not list them. */
 const withCurrent = (l: Model[]) => [...CLAUDE_MODELS.map((m) => l.find((x) => x.id === m.id) ?? m), ...l.filter((x) => !CLAUDE_MODELS.some((m) => m.id === x.id))];
 let codexList: Model[] = [], claudeList = CLAUDE_MODELS;
@@ -185,10 +185,10 @@ const routes: [string, RegExp, Handler][] = [
   ['POST', /^\/api\/games\/(\d+)\/roblox\/sell$/, async (q, _r, id) => { const b = await body(q); return onRoblox.sell(id, b).catch((e) => { throw new UserError(e.message); }); }],
   ['GET', /^\/api\/roblox-owners$/, (_q, _r, _i, url) => onRoblox.owners(url.searchParams.has('fresh')).catch((e) => { throw new UserError(e.message); })],
   ['GET', /^\/api\/game-icons$/, () => onRoblox.icons()],
-  ['POST', /^\/api\/games\/(\d+)\/roblox\/(link|unlink|save|push|picture|owner)$/, async (q, _r, id, url) => {
+  ['POST', /^\/api\/games\/(\d+)\/roblox\/(link|unlink|save|push|picture|owner|animate)$/, async (q, _r, id, url) => {
     const b = await body(q); try {
       switch (url.pathname.split('/').pop()) {
-        case 'link': await onRoblox.link(id, text(b.link)); break; case 'unlink': onRoblox.unlink(id); break; case 'owner': await onRoblox.owner(id, Number.isSafeInteger(b.group) ? b.group : null); break; case 'save': onRoblox.save(id, b); break; case 'push': onRoblox.push(id, b.replace === true); break;
+        case 'link': await onRoblox.link(id, text(b.link)); break; case 'unlink': onRoblox.unlink(id); break; case 'animate': onRoblox.animate(id, text(b.name)); break; case 'owner': await onRoblox.owner(id, Number.isSafeInteger(b.group) ? b.group : null); break; case 'save': onRoblox.save(id, b); break; case 'push': onRoblox.push(id, b.replace === true); break;
         case 'picture': return b.made !== undefined ? onRoblox.addMade(id, text(b.made), b.square === true) : onRoblox.addArt(id, text(b.path), b.square === true);
       } return {};
     } catch (e: any) { throw new UserError(e.message); }

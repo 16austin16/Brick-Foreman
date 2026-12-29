@@ -197,6 +197,32 @@ if work.maps and #work.maps > 0 then
 		end
 	end
 end
+-- the game's own animations, under ids that only this Studio window knows
+if work.anims then
+	local makeAnimation = (function() __ANIMATE__ end)()
+	local storage: any = game:GetService("ReplicatedStorage")
+	local folder = storage:FindFirstChild("Animations")
+	if not folder then
+		folder = Instance.new("Folder")
+		folder.Name = "Animations"
+		folder.Parent = storage
+	end
+	for _, a in work.anims do
+		local ok, id = pcall(function() return game:GetService("KeyframeSequenceProvider"):RegisterKeyframeSequence(makeAnimation(a)) end)
+		if not ok then
+			warn("[Brick Foreman] The animation " .. a.name .. " could not be made: " .. tostring(id))
+			problems += 1
+			continue
+		end
+		local anim = folder:FindFirstChild(a.name)
+		if not anim then
+			anim = Instance.new("Animation")
+			anim.Name = a.name
+			anim.Parent = folder
+		end
+		anim.AnimationId = id
+	end
+end
 if work.quiet then
 	local s: any = Instance.new("LocalScript")
 	s.Name = "BrickForemanMute"

@@ -27,6 +27,7 @@ import { readPlace } from './place.ts';
 import { placeScript, slotOf, withTestSaves, type Stands, type TestSaves } from './testplace.ts';
 import { complete, handed, look, MAX_SHOTS, pairs, settle, viewOf } from './looking.ts';
 import { checkScreen, type Device, DEVICES, leaveDevice, switchDevice } from './devices.ts';
+import { ANIM_IDS, ANIMATING, animationIds, animations, ANIMS, animationProject, isAnim, strip, STRIP_AWAY, STRIP_VIEW } from './animation.ts';
 import { storeCheck, storeFinds, storePage, storeTools, WITH_STORE } from './store.ts';
 import { MAX_SECONDS, MAX_VIDEOS, record as recordVideo } from './video.ts';
 import { keepUp } from './importing.ts';
@@ -597,7 +598,7 @@ export class Engine extends EventEmitter {
 
     const run = { submitted: false, already: '', didAnything: false, startedAt: Date.now() }, brief = t.role === 'scripter' && this.settings.get().brief, studio = t.role === 'scripter' ? this.studioTools(t, who.name) : []; let tooLong = 0;
     const handle = this.run(provider, {
-      cwd: dir, prompt: prompt + moved, resume: resume ?? undefined, system: `${WORKER[t.role]}${t.role === 'modeler' ? MODELING[inBlender ? 'blender' : 'vertex-forge'] : ''}${who.kind ? `\n\nIn this studio you are the ${who.name}.${who.about ? ` What you are for:\n${who.about}` : ''}` : ''}${t.role === 'scripter' ? `${studio.length ? `${WITH_STUDIO}${this.settings.get().store ? WITH_STORE : ''}` : NO_STUDIO}${LUAU}${brief ? BRIEFLY : ''}` : ''}${this.d.draw ? IMAGE_MAKER(t.role, inBlender) : ''}`, model, maxTurns: cfg.maxTurns, effort,
+      cwd: dir, prompt: prompt + moved, resume: resume ?? undefined, system: `${WORKER[t.role]}${t.role === 'modeler' ? MODELING[inBlender ? 'blender' : 'vertex-forge'] : ''}${who.kind ? `\n\nIn this studio you are the ${who.name}.${who.about ? ` What you are for:\n${who.about}` : ''}` : ''}${t.role === 'scripter' ? `${studio.length ? `${WITH_STUDIO}${ANIMATING}${this.settings.get().store ? WITH_STORE : ''}` : NO_STUDIO}${LUAU}${brief ? BRIEFLY : ''}` : ''}${this.d.draw ? IMAGE_MAKER(t.role, inBlender) : ''}`, model, maxTurns: cfg.maxTurns, effort,
       files: ['Read', 'Write', 'Edit', 'Glob', 'Grep'], gate: makeGate(dir, { write: true, vfTab: tab, read: this.lookable(t) }), hidden: tab ? hiddenVfTools(this.vfPath()) : undefined,
       mcp: tab ? this.vfServer() : undefined,
       tools: [this.askTool(game.id, t.id), ...studio, ...(blender ? blenderTools(blender, dir, join(cfg.dataDir, 'work'), true) : []), ...this.imageTools(t, dir), ...bigFiles(game, dir), {
@@ -750,6 +751,13 @@ export class Engine extends EventEmitter {
       { name: 'studio_check_screen', description: 'On the device you chose: finds buttons and texts that are off the screen, on top of each other, under the jump button, too small to press or read, or that a controller cannot reach. Gives a picture too. Call it with each menu open.', schema: {}, run: async () => { opened(); return [{ type: 'text', text: await checkScreen(use, screen(), device) }, ...await look(use, screen())]; } },
       { name: 'studio_measure', description: 'While not playing: what a straight line through the real map hits first, with the exact point. Straight down it gives the height of the ground; sideways the distance to a wall.', schema: { from: point, to: point }, run: ({ from, to }) => use('execute_luau', { datamodel_type: 'Edit', timeout: 10, code: `local a, b = Vector3.new(${from.join(', ')}), Vector3.new(${to.join(', ')}) local r = workspace:Raycast(a, b - a) if not r then return "Nothing in the way" end return string.format("%s (%s) at %.3f, %.3f, %.3f; its surface faces %.2f, %.2f, %.2f; %.3f studs from the start", r.Instance:GetFullName(), r.Instance.ClassName, r.Position.X, r.Position.Y, r.Position.Z, r.Normal.X, r.Normal.Y, r.Normal.Z, r.Distance)` }) },
       ...(this.settings.get().store ? storeTools(use, this.d.db, () => playing, { line }) : []),
+      { name: 'studio_animation', description: `Look at one of your animations from ${ANIMS}, while not playing: a row of figures from the start to the end, from the front below and from the side above. Right arm and leg are orange, left ones blue. Reads the file as it is now, so you need not open Studio again after a change.`, schema: { name: z.string().max(60).describe('Its file name without .luau') }, run: async ({ name }) => {
+        opened(); if (playing) throw new Error('Stop playing first, with studio_play off.'); const all = await animations(this.dir(id)), a = all.find((x) => x.name === name); if (!a) throw new Error(`There is no ${ANIMS}/${name}.luau${all.length ? `; there are ${all.map((x) => x.name).join(', ')}` : ''}.`);
+        try {
+          const said = (await use('execute_luau', { datamodel_type: 'Edit', code: strip(a), timeout: 45 }, 60_000)).map((x) => x.type === 'text' ? x.text : '').join(''), i = said.indexOf('{'); let got: any = {}; try { got = JSON.parse(said.slice(i, said.lastIndexOf('}') + 1)); } catch { throw new Error(said.slice(0, 400) || 'Studio did not answer'); } if (got.error) throw new Error(got.error);
+          const pic = (await use('screen_capture', { capture_id: `strip_${Date.now()}`, datamodel_type: 'Edit', camera_position: STRIP_VIEW.from, look_at_position: STRIP_VIEW.at }, 30_000)).filter((x) => x.type === 'image'), low: number[] = Array.isArray(got.low) ? got.low : [], off = low.some((y) => Math.abs(y) > 0.15);
+          return [{ type: 'text', text: `${a.name}: ${a.says}, moves ${a.parts.join(', ')}. Time runs from left to right.${a.odd.length ? ` Check this: ${a.odd.join('; ')}.` : ''}${off ? ` The lowest point of the figure is at these heights over the ground: ${low.join(', ')} studs. Unless it jumps or lies down, feet should stay near 0: correct it with LowerTorso move.` : ''}` }, ...pic];
+        } finally { await use('execute_luau', { datamodel_type: 'Edit', code: STRIP_AWAY, timeout: 10 }, 20_000).catch(() => {}); } } },
       { name: 'studio_output', description: 'What scripts printed, with warnings and errors.', schema: {}, run: async () => tidy(await use('get_console_output', {})) },
       { name: 'studio_look', description: 'A picture of what Studio shows: Client while playing, otherwise Edit. Give both from and at to look from another place.', schema: { side: z.enum(['Edit', 'Client']), from: point.optional(), at: point.optional() }, run: ({ side, from, at }) => look(use, side, from, at) },
       { name: 'studio_find', description: 'List what is in the running or open game.', schema: { side, path: z.string().optional().describe('Like Workspace.Coins'), keywords: z.string().optional(), type: z.string().optional().describe('ClassName'), depth: z.number().int().min(1).max(10).optional() }, run: ({ side, path, keywords, type, depth }) => use('search_game_tree', { datamodel_type: side, path, keywords, instance_type: type, max_depth: depth, head_limit: 100 }) },
@@ -896,6 +904,8 @@ export class Engine extends EventEmitter {
       const old = files.find((x) => isMap(x.path) && x.status !== 'A' && x.status !== 'D'); if (old) throw new Error(`${old.path} is approved already and may be in the owner's place, so it has to stay as it is. Put it back, and hand in the further change as a new file with the next number.`);
       const all = await mapChanges(dir); for (const f of files.filter((x) => isMap(x.path) && x.status === 'A')) { const m = all.find((x) => `${MAPS}/${x.name}.luau`.toLowerCase() === f.path.toLowerCase()); if (!m) continue; checks.push(`Map change ${m.name}: ${m.about} It ${m.says}.`, ...new Set(m.changes.filter((c) => c.op === 'store').map((c) => storeCheck(db, c, this.settings.get().store)))); }
     }
+    if (files.some((x) => x.path === ANIM_IDS)) throw new Error(`${ANIM_IDS} belongs to the app. Put it back as it was.`);
+    if (files.some((x) => isAnim(x.path) && x.status !== 'D')) { const all = await animations(dir), ids = animationIds(dir); for (const a of all.filter((a) => files.some((x) => x.path === `${ANIMS}/${a.name}.luau`))) checks.push(`Animation ${a.name}: ${a.about} ${a.says}. ${ids[a.name] ? 'It is on Roblox in its old form; after approving, press "Put it on Roblox" on the Roblox page again' : 'After approving, put it on Roblox with one click on the Roblox page; until then it only plays in test copies'}.`); }
     const code = files.filter((x) => x.status !== 'D' && /\.luau?$/i.test(x.path) && !isMap(x.path)).map((x) => readFileSync(join(dir, x.path), 'utf8')).join('\n'); for (const s of storeFinds(db).soundsIn(code)) checks.push(`Sound from the Creator Store: ${s.name}, by ${s.creator}. Listen to it: ${storePage(s.id)}`);
     const players = files.filter((x) => x.path.startsWith(`${PLAYERS}/`) && x.status !== 'D').map((x) => x.path.slice(PLAYERS.length + 1));
     for (const f of players) { if (!/^[^/]+\.json$/.test(f)) throw new Error(`${PLAYERS} is only for test players, one .json file each. Remove ${f}.`); openPlayer(dir, f.slice(0, -5)); }
@@ -1076,11 +1086,28 @@ export class Engine extends EventEmitter {
       const files = [...gameModels(dir), ...gameModels(game.path)], list = placementsIn(dir), used = files.filter((f, i) => files.findIndex((x) => x.name === f.name) === i && list.some((p) => p.model === f.name)), keys = tests.saves.offer(slot, used.map((f) => f.path));
       if (list.length || existsSync(join(game.path, PLACEMENTS))) stands = { url: tests.url, key: tests.saves.key(slot), placed: list.flatMap(({ name, model, cf, scale, as }) => { const f = used.find((x) => x.name === model); return f ? [{ name, model, key: keys.get(f.path)!, cf, scale, as }] : []; }) };
     } catch { /* handing in says what is wrong with the list */ }
-    const maps = await mapChanges(dir);
-    if (map !== 'copy') { if (found) writeFileSync(`${out}.rbxlx`, xml); if (!stands?.placed.length && !maps.length && !quiet) return { path: `${out}.rbxlx`, saves: found, map, file: own }; writeFileSync(`${out}.luau`, placeScript(name, [], [], false, stands, maps, quiet)); return { path: `${out}.rbxlx`, script: `${out}.luau`, saves: found, map, file: own }; }
+    const maps = await mapChanges(dir), anims = await animations(dir);
+    if (map !== 'copy') { if (found) writeFileSync(`${out}.rbxlx`, xml); if (!stands?.placed.length && !maps.length && !anims.length && !quiet) return { path: `${out}.rbxlx`, saves: found, map, file: own }; writeFileSync(`${out}.luau`, placeScript(name, [], [], false, stands, maps, quiet, anims)); return { path: `${out}.rbxlx`, script: `${out}.luau`, saves: found, map, file: own }; }
     await this.buildLit(game.path, `${out}-before.rbxlx`); const before = readPlace(readFileSync(`${out}-before.rbxlx`, 'utf8')).items; for (const f of [`${out}-before.rbxlx`, `${out}.rbxlx`]) rmSync(f, { force: true });
-    copyFileSync(own, `${out}.rbxl`); writeFileSync(`${out}.luau`, placeScript(name, readPlace(xml).items, before, found, stands, maps, quiet));
+    copyFileSync(own, `${out}.rbxl`); writeFileSync(`${out}.luau`, placeScript(name, readPlace(xml).items, before, found, stands, maps, quiet, anims));
     return { path: `${out}.rbxl`, script: `${out}.luau`, saves: found, map, saved: statSync(own).mtimeMs, file: own };
+  }
+  /** The approved animations of a game, and which of them are on Roblox as they are now. */
+  async animationList(gameId: number): Promise<{ name: string; about: string; says: string; state: 'new' | 'changed' | 'on'; asset: string | null }[]> {
+    const { path } = this.game(gameId), ids = animationIds(path); return (await animations(path)).map((a) => ({ name: a.name, about: a.about, says: a.says, asset: ids[a.name]?.asset ?? null, state: !ids[a.name] ? 'new' : ids[a.name].of === a.key ? 'on' : 'changed' }));
+  }
+  /** One approved animation as the file Roblox takes. */
+  async animationFile(gameId: number, name: string): Promise<{ file: string; key: string; about: string }> {
+    if (!this.d.rojo) throw new Error('Rojo is not installed, so the file for Roblox cannot be made'); const a = (await animations(this.game(gameId).path)).find((x) => x.name === name); if (!a) throw new Error('That animation is not in the game any more');
+    const base = join(this.d.cfg.dataDir, 'builds', `animation-${gameId}-${name}`), project = `${base}.project.json`; mkdirSync(join(this.d.cfg.dataDir, 'builds'), { recursive: true }); writeFileSync(project, JSON.stringify(animationProject(a)));
+    try { return { file: await this.buildPlace(this.game(gameId).path, `${base}.rbxm`, project), key: a.key, about: a.about }; } finally { rmSync(project, { force: true }); }
+  }
+  /** Writes down where Roblox put an animation, in the game's files, so that every copy of the game and Studio get it. */
+  animationSent(gameId: number, name: string, asset: string, key: string) {
+    return this.locked(gameId, async () => {
+      const game = this.game(gameId); await keepUp(game); mkdirSync(join(game.path, ANIMS), { recursive: true }); writeFileSync(join(game.path, ANIM_IDS), `${JSON.stringify({ ...animationIds(game.path), [name]: { asset, of: key } }, null, 2)}\n`);
+      await g.git(game.path, 'add', '--', ANIM_IDS); await g.git(game.path, 'commit', '-m', `Animation ${name} is on Roblox`, '--', ANIM_IDS); this.changed(gameId);
+    });
   }
   /** One version to try in Studio, with test data where the game uses datastores. A game whose map is not in its files is tried in a copy of the place saved next to them, which `script` turns into this version. */
   async tryVersion(reviewId: number, player?: string): Promise<{ path: string; script?: string; saves: boolean; map: 'files' | 'copy' | 'none'; saved?: number; file: string }> {
@@ -1218,7 +1245,7 @@ export function describe(tool: string, i: any, dir: string): string {
     case 'open_studio': return i.before ? 'Asking for Studio, to see the game as it is now' : 'Asking for Studio'; case 'close_studio': return 'Done with Studio'; case 'studio_play': return i.on ? 'Playing the game in Studio' : 'Stopped playing in Studio';
     case 'studio_output': return 'Reading the output in Studio'; case 'studio_look': return 'Looking at the game in Studio'; case 'studio_find': case 'studio_inspect': return 'Looking through the game in Studio';
     case 'studio_video': return `Recording a video for you: ${i.name ?? ''}`; case 'studio_device': return `Trying it on a ${i.device ?? 'phone'}`; case 'studio_check_screen': return 'Checking the screen';
-    case 'store_search': return `Searching the Creator Store for ${i.query ?? ''}`; case 'store_look': return 'Looking at something from the Creator Store';
+    case 'studio_animation': return `Looking at the animation ${i.name ?? ''}`; case 'store_search': return `Searching the Creator Store for ${i.query ?? ''}`; case 'store_look': return 'Looking at something from the Creator Store';
     case 'studio_run': return 'Checking a value in Studio'; case 'studio_picture': case 'studio_screenshot': return `Taking a picture for you: ${i.name ?? ''}`; case 'studio_measure': return 'Measuring in the map'; case 'studio_wait_loaded': return 'Waiting for the game to load'; case 'studio_walk': return 'Walking around in Studio'; case 'studio_keys': case 'studio_mouse': return 'Trying the controls in Studio';
     case 'Read': return `Reading ${file(i.file_path)}`;
     case 'Write': return `Writing ${file(i.file_path)}`;

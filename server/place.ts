@@ -24,6 +24,12 @@ function parse(xml: string): El {
 }
 
 const RENAMED: Record<string, string> = { size: 'Size', shape: 'Shape', Color3uint8: 'Color' };
+/** Rojo writes links to pictures, sounds and animations under their newest names, which hold an object. Scripts set the older ones, which take the link itself. */
+function linkName(cls: string, name: string) {
+  if (!name.endsWith('Content') || name === 'Content') return name; const one = name.slice(0, -7), sky = /^Skybox(Back|Front|Left|Right|Up|Down)$/.exec(one)?.[1];
+  if (sky) return `Skybox${{ Back: 'Bk', Front: 'Ft', Left: 'Lf', Right: 'Rt', Up: 'Up', Down: 'Dn' }[sky]}`; if (one === 'Texture') return cls === 'MeshPart' ? 'TextureID' : cls === 'SpecialMesh' || cls === 'FileMesh' || cls === 'Tool' ? 'TextureId' : one;
+  return ({ Animation: 'AnimationId', Audio: 'SoundId', Mesh: 'MeshId' } as Record<string, string>)[one] ?? one;
+}
 function prop(el: El): Prop | undefined {
   const num = (tag: string) => Number(el.kids.find((k) => k.tag === tag)?.text), nums = (...tags: string[]) => tags.map(num), t = el.text;
   const ok = (kind: Prop[0], v: number[]): Prop | undefined => v.every(Number.isFinite) ? [kind, v] : undefined;
@@ -51,7 +57,7 @@ export function readPlace(xml: string): { items: Item[]; skipped: string[] } {
       const name = x.attr.name;
       if (name === 'Name') it.n = x.text;
       else if (name === 'Source') it.s = x.text.replace(/\r\n?/g, '\n');
-      else { const v = prop(x); if (v) p[RENAMED[name] ?? name] = v; else miss.push(name); }
+      else { const v = prop(x); if (v) p[RENAMED[name] ?? (x.tag === 'Content' ? linkName(it.c, name) : name)] = v; else miss.push(name); }
     }
     path = path ? `${path}.${it.n}` : it.n;
     // Settings of the services themselves (light, gravity) belong to the owner once the place exists.

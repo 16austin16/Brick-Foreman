@@ -14,6 +14,7 @@ import * as g from './git.ts';
 import { readPlace, type Item } from './place.ts';
 import { mapChanges, type MapChange } from './mapchange.ts';
 import { placementsIn, type Placement } from './placing.ts';
+import { withAnimations } from './animation.ts';
 
 export const STUDIO_PORT = 4879;
 const FILE = 'BrickForeman.lua', OLD_FILE = 'RobloxGameMaker.lua'; // the app's name until 28 December 2026
@@ -61,7 +62,7 @@ export function markedProject(dir: string, mark?: string) {
     if (typeof n.$path === 'string') n.$path = path(n.$path); else if (n.$path?.optional) n.$path.optional = path(n.$path.optional);
     for (const [k, v] of Object.entries(n)) if (!k.startsWith('$')) absolute(v);
   };
-  absolute(project.tree);
+  absolute(project.tree); withAnimations(project, dir);
   if (!mark) return project;
   const at = project.tree.ServerStorage ??= {}; at.$attributes = { ...at.$attributes, GameMakerGame: mark };
   return project;
