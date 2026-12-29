@@ -18,7 +18,7 @@ A Windows app for making Roblox games with a team of AI agents. You talk to an o
 - **Character animations:** agents make new ones for players and NPCs, and you put them on Roblox with one click.
 - **Creator Store:** if you turn it on, agents may use free models and sounds. Every script is taken out of a model first.
 - **Import a game** you already have, from its folder or from a Claude Code or Codex session. The folder is backed up and the backup is checked first.
-- **Library:** keep models, and ways of making things, to use in any game. Share them if you like; an admin approves what others get to see.
+- **Library:** keep models, and ways of making things, to use in any game.
 - **Roblox page:** title, description, icon and images, and a button that publishes to your account or a group.
 - **Numbers:** how your published game is doing, from Roblox: players, how many come back, sales, where new players leave, and what to fix first.
 - **Trending:** live Roblox charts with graphs of how many people play each game, to help you come up with an idea.
@@ -68,7 +68,8 @@ Closing the window stops the agents. You can resume them later.
 ## Not there yet
 
 - The map of an imported game stays in Studio. Agents only see its files.
-- Shared things can be approved and taken down, but not yet browsed by everyone.
+- Sharing models with others is switched off in the download. It needs a [sharing service](share/README.md) set as `shareUrl` in `config.json`. Shared things can be approved and taken down there, but not yet browsed by everyone.
+- Without that service, the graphs on the Trending page only have what your own app noted while it was open.
 - The installer is not signed, so Windows warns about it.
 
 ## Problems and suggestions
