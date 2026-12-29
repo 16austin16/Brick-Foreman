@@ -110,6 +110,8 @@ local function sync(v: any, force: boolean): boolean
 	local changed, paths = false, {}
 	local used: { [Instance]: boolean } = {}
 	local problems: { string } = {}
+	local before: { [string]: boolean } = {} -- scripts as they were before approved work changed them
+	for _, f in v.before or {} do before[f] = true end
 	local gone: { [string]: string } = {}
 	pcall(function() gone = HttpService:JSONDecode(ServerStorage:GetAttribute(GONE) or "{}") end)
 	edited = {}
@@ -136,7 +138,7 @@ local function sync(v: any, force: boolean): boolean
 						local current, last = readSource(inst), inst:GetAttribute(SOURCE)
 						if current == item.s then
 							if last ~= fingerprint(item.s) then inst:SetAttribute(SOURCE, fingerprint(item.s)); changed = true end
-						elseif force or (last ~= nil and last == fingerprint(current)) then
+						elseif force or (last ~= nil and last == fingerprint(current)) or (last == nil and before[fingerprint(current)]) then
 							writeSource(inst, item.s)
 							inst:SetAttribute(SOURCE, fingerprint(item.s))
 							changed = true

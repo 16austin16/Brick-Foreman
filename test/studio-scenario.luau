@@ -82,4 +82,12 @@ app.model("Kit", "other") p.tick() button("Add 1 model") app.need("Kit", false) 
 
 -- the app closes and comes back
 app.close() p.tick() assert(string.find(panel(), "Open the app"), panel()) app.open() app.write("src/server/A.server.luau", "d") p.tick() eq(server:FindFirstChild("A").Source, "d", "catches up")
+-- an imported game whose client scripts were once taken for modules: the wrong copy goes, the real script gets the approved version, an edited one is kept
+local client = sps:FindFirstChild("Client") if not client then client = make("Folder", "Client") client.Parent = sps end
+local function was(name, text) local s = make("LocalScript", name) s.Source = text s.Parent = client return s end
+app.write("src/client/Hud.local.luau", "hud 1\n") app.write("src/client/Map.local.luau", "map 1\n") app.write("src/client/Hud.local.luau", "hud 2\n") app.write("src/client/Map.local.luau", "map 2\n") app.imported()
+local hud, map = was("Hud", "hud 1\n"), was("Map", "my own map")
+local wrong = make("ModuleScript", "Hud.local") wrong.Source = "hud 2\n" wrong:SetAttribute("GameMakerPath", "StarterPlayer.StarterPlayerScripts:StarterPlayerScripts.Client:Folder.Hud.local:ModuleScript") wrong:SetAttribute("GameMakerSource", app.print("hud 2\n")) wrong.Parent = client
+p.tick()
+eq(client:FindFirstChild("Hud.local"), nil, "the wrong copy is gone") eq(hud.Source, "hud 2\n", "the real one is up to date") eq(map.Source, "my own map", "the owner's edit is kept") assert(string.find(p.edited(), "Client.Map", 1, true), p.edited()) assert(not string.find(p.edited(), "Hud", 1, true), p.edited())
 click("Disconnect this place") app.write("src/server/A.server.luau", "e") p.tick() eq(server:FindFirstChild("A").Source, "d", "disconnected") eq(ss:GetAttribute("GameMakerGame"), nil, "mark removed") eq(#calls.warnings, 1, "warnings: " .. table.concat(calls.warnings, "; "))

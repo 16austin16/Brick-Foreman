@@ -3,9 +3,9 @@ import { testSaves } from './testplace.ts';
 import { execFile } from 'node:child_process';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { keyOf, modelsBefore } from './models.ts';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type ServerResponse } from 'node:http';
-import { basename, join, resolve } from 'node:path';
+import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import type { Config } from './config.ts';
 import type { Db, Game } from './db.ts';
 import { readGlb, type Model } from './glb.ts';
@@ -15,7 +15,7 @@ import { placementsIn, type Placement } from './placing.ts';
 
 export const STUDIO_PORT = 4879;
 const FILE = 'BrickForeman.lua', OLD_FILE = 'RobloxGameMaker.lua'; // the app's name until 28 December 2026
-interface Version { rev: string; items: Item[]; skipped: string[]; models: { name: string; key: string; path: string; /** It was in the game before it was imported. */ old?: boolean }[]; /** Left out when the file cannot be read: then nothing is moved. */ placed?: Placement[]; problems: string[] }
+interface Version { rev: string; /** What changed scripts were before, see earlier(). */ before: string[]; items: Item[]; skipped: string[]; models: { name: string; key: string; path: string; /** It was in the game before it was imported. */ old?: boolean }[]; /** Left out when the file cannot be read: then nothing is moved. */ placed?: Placement[]; problems: string[] }
 interface Seen { at: number; edited: string[]; models: number; /** Which ones; an older plugin only says how many. */ waiting: string[]; note: string }
 export interface StudioState { /** Games that saved something while a version was tried. */ testData: number[]; installed: boolean; problem: string; connected: { game: number; edited: string[]; models: number; waiting: string[]; /** The owner said the game does not need these. */ unneeded: string[]; note: string }[] }
 
@@ -46,19 +46,40 @@ function placed(p: any) {
     : [cy * cz, -cy * sz, sy, cx * sz + sx * sy * cz, cx * cz - sx * sy * sz, -sx * cy, sx * sz - cx * sy * cz, sx * cz + cx * sy * sz, cx * cy]; // Rotation: X, then Y, then Z
   p.CFrame = [...(at ?? [0, 0, 0]), ...m.map((n) => Math.round(n * 1e6) / 1e6 + 0)]; delete p.Position; delete p.Orientation; delete p.Rotation;
 }
-/** default.project.json of a game, ready to be built from another folder, with the mark that tells the plugin which game it is. */
+/** default.project.json of a game, ready to be built with `outside`, with the mark that tells the plugin which game it is. */
 export function markedProject(dir: string, mark?: string) {
   const project = JSON.parse(readFileSync(join(dir, 'default.project.json'), 'utf8'));
+  // Rojo reads every rule about file names, such as which scripts run on the player's side, from the project file's own folder. The game is linked in there as "game".
+  const path = (p: string) => { const full = resolve(dir, p), rel = relative(resolve(dir), full); return !rel ? 'game' : rel.startsWith('..') || isAbsolute(rel) ? full : `game/${rel.replaceAll('\\', '/')}`; }, rule = (p: unknown) => typeof p === 'string' ? `game/${p.replace(/^\.?\//, '')}` : p;
+  if (Array.isArray(project.globIgnorePaths)) project.globIgnorePaths = project.globIgnorePaths.map(rule);
+  if (Array.isArray(project.syncRules)) project.syncRules = project.syncRules.map((r: any) => ({ ...r, pattern: rule(r.pattern), ...(r.exclude !== undefined ? { exclude: rule(r.exclude) } : {}) }));
   const absolute = (n: any) => {
     if (!n || typeof n !== 'object') return;
     if (PARTS.has(n.$className) && n.$properties) placed(n.$properties);
-    if (typeof n.$path === 'string') n.$path = resolve(dir, n.$path); else if (n.$path?.optional) n.$path.optional = resolve(dir, n.$path.optional);
+    if (typeof n.$path === 'string') n.$path = path(n.$path); else if (n.$path?.optional) n.$path.optional = path(n.$path.optional);
     for (const [k, v] of Object.entries(n)) if (!k.startsWith('$')) absolute(v);
   };
   absolute(project.tree);
   if (!mark) return project;
   const at = project.tree.ServerStorage ??= {}; at.$attributes = { ...at.$attributes, GameMakerGame: mark };
   return project;
+}
+
+/** Builds a changed project file without putting it into the game's folder: it stands in one of its own, next to a link to the game. */
+export async function outside<T>(dir: string, out: string, project: object, build: (file: string) => Promise<T>): Promise<T> {
+  const at = `${out}.build`, link = join(at, 'game'), file = join(at, 'default.project.json');
+  const clear = () => { if (lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink()) unlinkSync(link); rmSync(file, { force: true }); if (existsSync(at)) rmdirSync(at); }; // only ever the link, never what it leads to
+  clear(); mkdirSync(at, { recursive: true });
+  try { symlinkSync(resolve(dir), link, 'junction'); writeFileSync(file, JSON.stringify(project)); return await build(file); } finally { try { clear(); } catch (e: any) { console.error(`Clearing ${at}: ${e.message}`); } }
+}
+/** The same as the plugin's: tells whether two scripts are the same without sending them. */
+export function fingerprint(s: string) { const b = Buffer.from(s.replace(/\r\n?/g, '\n')); let h = 5381; for (const x of b) h = (h * 33 + x) % 4294967296; return `${b.length}:${h}`; }
+/** What scripts of an imported game were before approved work changed them. A script in the place that still is one of these was not edited by the owner. */
+async function earlier(x: Game): Promise<string[]> {
+  if (!x.imported) return [];
+  const raw = await g.git(x.path, 'log', '--format=', '--raw', '--no-abbrev', '--no-renames', '--diff-filter=MD', '-n', '300', '--', '*.lua', '*.luau').catch(() => ''), blobs = [...new Set([...raw.matchAll(/^:\d+ \d+ ([0-9a-f]{40,64}) /gm)].map((m) => m[1]))].slice(0, 400), out: string[] = [];
+  for (let i = 0; i < blobs.length; i += 8) out.push(...await Promise.all(blobs.slice(i, i + 8).map(async (b) => fingerprint(await g.git(x.path, 'cat-file', 'blob', b)))));
+  return [...new Set(out)];
 }
 
 /** Games that are tried before they are approved reach their test data here. */
@@ -110,15 +131,13 @@ export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; p
     if (!making.has(x.id)) making.set(x.id, (async () => {
       const out = join(cfg.dataDir, 'builds', `sync-${x.id}.rbxlx`);
       for (let i = 0; ; i++) {
-        const before = await head(x), copy = `${out}.project.json`; let project = join(x.path, 'default.project.json');
-        // Ignore rules only work next to the game, and Rojo itself says best what is wrong with a broken file.
-        try { const p = markedProject(x.path); if (!p.globIgnorePaths) { writeFileSync(copy, JSON.stringify(p)); project = copy; } } catch { /* see above */ }
-        await build(project, out);
+        const before = await head(x); let p: object | undefined; try { p = markedProject(x.path); } catch { /* Rojo itself says best what is wrong with a broken file */ }
+        await (p ? outside(x.path, out, p, (f) => build(f, out)) : build(join(x.path, 'default.project.json'), out));
         const read = readPlace(readFileSync(out, 'utf8')), m = modelsIn(x.path);
         if (await head(x) !== before && i < 5) continue; // something was approved while this was being read
         let placed: Placement[] | undefined; try { placed = placementsIn(x.path); } catch (e: any) { m.problems.push(e.message); }
         const own = modelsBefore(db, x);
-        const v = { rev: before, ...read, models: m.found.map((y) => ({ ...y, old: own.has(y.key) })), placed, problems: m.problems }; versions.set(x.id, v); return v;
+        const v = { rev: before, before: await earlier(x), ...read, models: m.found.map((y) => ({ ...y, old: own.has(y.key) })), placed, problems: m.problems }; versions.set(x.id, v); return v;
       }
     })().finally(() => making.delete(x.id)));
     return making.get(x.id)!;
@@ -153,7 +172,7 @@ export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; p
         const v = await version(x), old = seen.get(x.id), give = offered(x.id, v);
         const now: Seen = { at: Date.now(), edited: (q.get('edited') ?? '').split('\n').filter(Boolean).slice(0, 50), models: Math.max(0, Number(q.get('models')) || 0), waiting: (q.get('waiting') ?? '').split('\n').filter((n) => give.models.some((m) => m.name === n)), note: (q.get('note') ?? '').slice(0, 300) };
         seen.set(x.id, now); if (!old || JSON.stringify({ ...old, at: 0 }) !== JSON.stringify({ ...now, at: 0 })) d.onChange();
-        return json(res, 200, q.get('rev') === give.rev ? { rev: give.rev } : { rev: give.rev, name: x.name, items: v.items, skipped: v.skipped, problems: v.problems, models: give.models.map(({ name, key, old }) => ({ name, key, ...(old ? { old } : {}) })), placed: v.placed });
+        return json(res, 200, q.get('rev') === give.rev ? { rev: give.rev } : { rev: give.rev, name: x.name, before: v.before, items: v.items, skipped: v.skipped, problems: v.problems, models: give.models.map(({ name, key, old }) => ({ name, key, ...(old ? { old } : {}) })), placed: v.placed });
       }
       const key = q.get('key') ?? '', part = q.get('part') ?? '';
       if (url.pathname === '/model') return json(res, 200, { pieces: (await model(x, key)).pieces });
@@ -199,8 +218,8 @@ export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; p
       // Yours from the first time you save it. Until then it is only a copy of the game's files, so it is made again from the newest ones, unless it is open now.
       if (existsSync(file) && (!untouched(x) || existsSync(`${file}.lock`))) return file;
       if (x.imported) throw new Error(`The map of this game is not in its files, so opening it from here would show an empty place. Connect your online place instead, or save a copy of it as ${file}.`);
-      const project = join(cfg.dataDir, 'builds', `place-${x.id}.project.json`); writeFileSync(project, JSON.stringify(withLighting(markedProject(x.path, mark(x.id)))));
-      try { await build(project, file); } catch (e) { if (existsSync(file) && /being used|denied|os error (5|32)/i.test(String(e))) return file; throw e; }
+      const project = withLighting(markedProject(x.path, mark(x.id)));
+      try { await outside(x.path, join(cfg.dataDir, 'builds', `place-${x.id}`), project, (f) => build(f, file)); } catch (e) { if (existsSync(file) && /being used|denied|os error (5|32)/i.test(String(e))) return file; throw e; }
       writeFileSync(note(x.id), print(file)); return file;
     },
     untouched, tests: { url: testUrl(port), saves },

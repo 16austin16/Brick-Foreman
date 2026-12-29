@@ -1,9 +1,9 @@
 // The real Studio plugin in a stand-in Studio, against the real sync server, Rojo and git. No Roblox Studio, no account.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { after, test } from 'node:test';
 import { deflateSync } from 'node:zlib';
 import { LuauState } from 'luau-web';
@@ -14,7 +14,7 @@ import { decodePng, readGlb } from '../server/glb.ts';
 import { commitAll } from '../server/git.ts';
 import { readPlace } from '../server/place.ts';
 import { findRojo } from '../server/rojo.ts';
-import { markedProject, studio, withLighting } from '../server/studio.ts';
+import { fingerprint, markedProject, outside, studio, withLighting } from '../server/studio.ts';
 
 const cleanup: (() => void)[] = []; after(() => cleanup.reverse().forEach((f) => f()));
 const read = (f: string) => readFileSync(new URL(f, import.meta.url), 'utf8');
@@ -46,7 +46,7 @@ test('the plugin keeps a place in step with the approved game and never takes aw
   const x = await setup(47_891), dir = x.game.path; let s = await x.open(), requests = 0;
   const put = (f: string, t: string | Buffer) => { mkdirSync(dirname(join(dir, f)), { recursive: true }); writeFileSync(join(dir, f), t); }, project = JSON.parse(readFileSync(join(dir, 'default.project.json'), 'utf8'));
   project.tree.ReplicatedStorage.Remotes = { $className: 'Folder', Buy: { $className: 'RemoteEvent' } };
-  put('default.project.json', JSON.stringify(project)); put('src/server/Main.server.luau', "print('one <&> ]]> two')\r\n"); put('src/client/Gui.client.luau', 'gui'); put('src/shared/Data.json', '{"a":1}'); await commitAll(dir, 'start');
+  project.syncRules = [{ pattern: '*.local.luau', use: 'clientScript', suffix: '.local.luau' }]; put('default.project.json', JSON.stringify(project)); put('src/server/Main.server.luau', "print('one <&> ]]> two')\r\n"); put('src/client/Gui.client.luau', 'gui'); put('src/shared/Data.json', '{"a":1}'); await commitAll(dir, 'start');
   s.install(); const plugin = readFileSync(join(x.root, 'plugins', 'BrickForeman.lua'), 'utf8'); assert.ok(s.installed() && !plugin.includes('__KEY__'));
   const cone = model({ node: { translation: [0, 0, 0] } }), textured = model({ texture: true }), older = model({ node: { translation: [0, 2, 0] } });
   const app: Record<string, any> = {
@@ -57,7 +57,7 @@ test('the plugin keeps a place in step with the approved game and never takes aw
     project: async (name: string, y: number) => { project.tree.Workspace[name] = { $className: 'Part', $properties: { Size: [1, y, 1], Anchored: true } }; put('default.project.json', JSON.stringify(project)); await commitAll(dir, 'p'); return ''; },
     model: async (name: string, which: string) => { put(`Assets/Models/${name}/${name}.glb`, which === 'cone' ? cone : which === 'older' ? older : which === 'other' ? model({ node: { translation: [0, 3, 0] } }) : textured); await commitAll(dir, 'm'); return ''; }, pieces: (w: string) => readGlb(w === 'cone' ? cone : textured).pieces.length,
     need: async (n: string, yes: boolean) => { try { await s.need(x.game as any, [n], yes); return s.state().connected.map((c) => c.unneeded.join()).join(); } catch (e: any) { return e.message; } }, waits: () => s.state().connected.map((c) => c.waiting.join()).join(),
-    imported: () => { x.db.update('games', x.game.id, { imported: JSON.stringify({ at: Date.now() + 1 }) }); return ''; },
+    print: (t: string) => fingerprint(t), imported: () => { x.db.update('games', x.game.id, { imported: JSON.stringify({ at: Date.now() + 1 }) }); return ''; },
     state: () => s.state().connected.map((c) => [c.edited.join(), ...(c.models ? [c.models] : []), c.game].join('/')).join(), close: () => { s.stop(); return ''; }, open: async () => { s = await x.open(); return ''; },
   };
   const names = Object.keys(app), lua = await LuauState.createAsync(Object.fromEntries(names.map((n) => [`app_${n}`, app[n]])));
@@ -97,7 +97,8 @@ test('the game\'s own place carries its mark, stays new until the owner saves it
   writeFileSync(join(x.root, 'data', 'builds', 'copy.txt'), ''); const before = readFileSync(file); assert.ok(before.includes('GameMakerGame'));
   const project = join(x.game.path, 'default.project.json'), p = JSON.parse(readFileSync(project, 'utf8')); p.tree.Workspace.Coin = { $className: 'Part' }; writeFileSync(project, JSON.stringify(p)); await commitAll(x.game.path, 'coin');
   assert.ok(s.untouched(x.game)); writeFileSync(`${file}.lock`, ''); await s.place(x.game); assert.deepEqual(readFileSync(file), before, 'open in Studio: left alone'); rmSync(`${file}.lock`); await s.place(x.game); assert.notDeepEqual(readFileSync(file), before, 'what was approved since is in it');
-  const note = join(x.root, 'data', 'builds', `place-${x.game.id}.print`); rmSync(note); assert.ok(!s.untouched(x.game)); await s.lookBack(); assert.ok(s.untouched(x.game), 'recognized from before this was written down');
+  // Then the app left the project it built from next to the note, with full paths in it.
+  const note = join(x.root, 'data', 'builds', `place-${x.game.id}.print`), first = note.replace('.print', '.project.json'); writeFileSync(first, JSON.stringify(markedProject(x.game.path)).replaceAll('"game/', `"${x.game.path.replaceAll('\\', '/')}/`)); execFileSync(findRojo()!, ['build', first, '-o', join(x.game.path, `${basename(x.game.path)}.rbxl`)], { stdio: 'ignore', windowsHide: true }); rmSync(note); assert.ok(!s.untouched(x.game)); await s.lookBack(); assert.ok(s.untouched(x.game), 'recognized from before this was written down');
   writeFileSync(file, 'the owner saved this'); assert.ok(!s.untouched(x.game)); assert.equal(await s.place(x.game), file); assert.equal(readFileSync(file, 'utf8'), 'the owner saved this');
   assert.equal(execFileSync('git', ['-C', x.game.path, 'status', '--porcelain'], { encoding: 'utf8' }), '', 'the place is not part of the game files'); s.stop();
 });
@@ -114,7 +115,7 @@ test('models: moved, turned and mirrored parts, pictures, and clear refusals', (
 
 test('places say which lighting they use, so Studio does not take them for old ones', async () => {
   const x = await setup(47_897), s = await x.open(), file = join(x.game.path, 'default.project.json'), before = readFileSync(file, 'utf8'), builds = join(x.root, 'data', 'builds'), light = (project: string, built = false) => { const out = built ? project : join(x.root, 'light.rbxlx'); if (!built) execFileSync(findRojo()!, ['build', project, '-o', out], { stdio: 'ignore', windowsHide: true }); return [...readFileSync(out, 'utf8').matchAll(/name="(LightingStyle|PrioritizeLightingQuality|Technology|Brightness)">(\w+)</g)].map((m) => `${m[1]}=${m[2]}`).sort(); };
-  await s.place(x.game); const now = ['Brightness=2', 'LightingStyle=0', 'PrioritizeLightingQuality=true', 'Technology=4']; assert.deepEqual(light(join(builds, `place-${x.game.id}.project.json`)), now);
+  await s.place(x.game); assert.deepEqual(readdirSync(builds).filter((f) => f.endsWith('.build')), [], 'nothing is left behind'); const now = ['Brightness=2', 'LightingStyle=0', 'PrioritizeLightingQuality=true', 'Technology=4']; await outside(x.game.path, join(builds, 'l'), withLighting(markedProject(x.game.path)), async (f) => assert.deepEqual(light(f), now));
   assert.ok(existsSync(await x.engine.testPlace(x.game.id))); const made = await (x.engine as any).buildLit(x.game.path, join(x.root, 'made.rbxlx')); assert.deepEqual(light(made, true), now); assert.ok(!existsSync(join(x.root, 'made.project.json')), 'the copy is cleared away'); assert.equal(readFileSync(file, 'utf8'), before, 'the game itself is not changed'); s.stop();
   const own = (p: object) => withLighting({ tree: { Lighting: { $properties: p } } }).tree.Lighting.$properties; assert.deepEqual(own({ Technology: 'Voxel' }), { Technology: 'Voxel' }); assert.deepEqual(own({ LightingStyle: 'Soft' }), { LightingStyle: 'Soft', Technology: 'Future' }, 'what the game chose stays'); assert.equal(withLighting({ tree: {} }).tree.Lighting.$properties.LightingStyle, 'Realistic');
   writeFileSync(file, '{ broken'); await assert.rejects(x.engine.testPlace(x.game.id), /does not build/);
@@ -125,4 +126,15 @@ test('parts stand where the project file says, however it says it', async () => 
   assert.deepEqual(p.tree.Workspace.Baseplate.$properties.CFrame.slice(0, 3), [0, -8, 0]); Object.assign(p.tree.Workspace, { A: part({ Position: [1, 2, 3] }), B: part({ Position: { Vector3: [4, 5, 6] }, Orientation: [0, 90, 0] }), C: part({ CFrame: [7, 8, 9, 1, 0, 0, 0, 1, 0, 0, 0, 1] }), D: { $className: 'Folder', E: part({ Rotation: [90, 0, 0] }) } }); writeFileSync(file, JSON.stringify(p));
   const w = markedProject(x.game.path).tree.Workspace, cf = (n: any) => n.$properties.CFrame; assert.deepEqual(cf(w.A), [1, 2, 3, 1, 0, 0, 0, 1, 0, 0, 0, 1]); assert.deepEqual(cf(w.B), [4, 5, 6, 0, 0, 1, 0, 1, 0, -1, 0, 0]); assert.deepEqual(cf(w.C).slice(0, 3), [7, 8, 9]); assert.deepEqual(cf(w.D.E), [0, 0, 0, 1, 0, 0, 0, 0, -1, 0, 1, 0]); assert.equal(w.A.$properties.Position, undefined);
   await (x.engine as any).buildLit(x.game.path, out); const made = readFileSync(out, 'utf8'); assert.match(made, /<CoordinateFrame name="CFrame">\s*<X>1<\/X>\s*<Y>2<\/Y>\s*<Z>3<\/Z>/); assert.ok(!made.includes('name="Position"'));
+});
+
+test('the rules a game has for its file names count when it is built from elsewhere, and its folder is only linked', async () => {
+  const x = await setup(47_901), dir = x.game.path, file = join(dir, 'default.project.json'), p = JSON.parse(readFileSync(file, 'utf8')), put = (f: string) => { mkdirSync(dirname(join(dir, f)), { recursive: true }); writeFileSync(join(dir, f), `return "${f}"`); };
+  for (const f of ['src/client/Hud.local.luau', 'src/client/deep/Menu.local.luau', 'src/server/Old.legacy.luau', 'src/shared/Skip.luau', 'src/shared/Keep.luau', 'src/shared/Odd.local.luau']) put(f);
+  p.syncRules = [{ pattern: '*.local.luau', use: 'clientScript', suffix: '.local.luau', exclude: 'src/shared/**' }, { pattern: 'src/server/*.legacy.luau', use: 'legacyServerScript', suffix: '.legacy.luau' }]; p.globIgnorePaths = ['src/shared/Skip.luau']; writeFileSync(file, JSON.stringify(p));
+  const kinds = (f: string) => [...readFileSync(f, 'utf8').matchAll(/<Item class="(\w*Script)"[^>]*>\s*<Properties>(?:(?!<\/Properties>)[^])*?<string name="Name">([^<]*)</g)].map((m) => `${m[1]} ${m[2]}`).sort();
+  const own = join(x.root, 'own.rbxlx'); execFileSync(findRojo()!, ['build', file, '-o', own], { stdio: 'ignore', windowsHide: true }); const want = kinds(own); for (const k of ['LocalScript Hud', 'LocalScript Menu', 'Script Old', 'ModuleScript Keep']) assert.ok(want.includes(k), k); assert.ok(!want.some((k) => /Skip/.test(k)));
+  const out = join(x.root, 'away.rbxlx'); await (x.engine as any).buildLit(dir, out); assert.deepEqual(kinds(out), want, 'the same as next to the game'); assert.ok(!existsSync(`${out}.build`));
+  // A link left by a crash is taken away, never what it leads to.
+  mkdirSync(`${out}.build`); symlinkSync(dir, join(`${out}.build`, 'game'), 'junction'); await assert.rejects(outside(dir, out, p, async () => { throw new Error('stopped'); }), /stopped/); assert.ok(!existsSync(`${out}.build`)); assert.ok(existsSync(join(dir, 'src/client/deep/Menu.local.luau'))); assert.deepEqual(kinds(out), want);
 });

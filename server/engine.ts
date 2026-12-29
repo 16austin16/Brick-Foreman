@@ -1,5 +1,5 @@
 import type { ForSale, Sell, Store } from './roblox.ts';
-import { markedProject, withLighting } from './studio.ts';
+import { markedProject, outside, withLighting } from './studio.ts';
 import { execFile } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { homedir } from 'node:os';
@@ -745,10 +745,10 @@ export class Engine extends EventEmitter {
     this.event(t, 'submit', `Handed in version ${version}`); this.changed(t.game_id);
     return version;
   }
-  /** Built from a copy of the project with current lighting; ignore rules only work next to the game, so those keep the original. */
+  /** Built from a copy of the project with current lighting. */
   private async buildLit(dir: string, out: string, /** The game's folder: shows placed models as blocks. Never for a place that is published. */ standIns?: string) {
-    const lit = out.replace(/\.rbxlx?$/, '.project.json'); let made = false; try { const p = withLighting(markedProject(dir)); if (standIns) withStandIns(p, dir, standIns); if (!p.globIgnorePaths) { writeFileSync(lit, JSON.stringify(p)); made = true; } } catch { /* the build itself says what is wrong */ }
-    try { return await this.buildPlace(dir, out, made ? lit : undefined); } finally { if (made) rmSync(lit, { force: true }); }
+    let p: any; try { p = withLighting(markedProject(dir)); if (standIns) withStandIns(p, dir, standIns); } catch { return this.buildPlace(dir, out); } // the build itself says what is wrong
+    return outside(dir, out, p, (f) => this.buildPlace(dir, out, f));
   }
   private buildPlace(dir: string, out: string, project = join(dir, 'default.project.json')) {
     return new Promise<string>((ok, no) => execFile(this.d.rojo!, ['build', project, '-o', out], { windowsHide: true, timeout: 60_000 }, (e, so, se) =>
