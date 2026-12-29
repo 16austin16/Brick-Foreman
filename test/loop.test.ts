@@ -369,11 +369,14 @@ test('an agent makes an image from its own pictures, and approved ones can go to
 
 test('the orchestrator draws in the chat, and its drawing can become the icon', async () => {
   const png = Buffer.alloc(33); png.write('89504e470d0a1a0a', 'hex'); png.writeUInt32BE(512, 16); png.writeUInt32BE(512, 20); const jobs: any[] = [];
-  const x = setup(async () => {}, { draw: async (d: any) => { jobs.push(d); return png; } }), game = await x.engine.createGame('Drawn', undefined, 'Hi'), tool = x.runs[0].tools.find((t) => t.name === 'make_image')!, svg = (h = '') => `<svg viewBox="0 0 9 9">${h && `<image href="${h}"/>`}</svg>`, size = { caption: 'A coin', width: 512, height: 512 };
+  const x = setup(async () => {}, { draw: async (d: any) => { jobs.push(d); return png; } }), game = await x.engine.createGame('Drawn', undefined, 'Hi'), tool = x.runs[0].tools.find((t) => t.name === 'make_image')!, svg = (h = '') => `<svg viewBox="0 0 9 9">${h && `<image href="${h}"/>`}</svg>`, size = { caption: 'A coin', width: 512, height: 512, for_roblox_page: true };
   await assert.rejects(async () => tool.run({ ...size, svg: svg('C:/Windows/win.ini') }), /cannot be used/); assert.equal(((await tool.run({ ...size, svg: svg() })) as any)[1].type, 'image');
   const m = x.db.get<any>(`SELECT * FROM messages WHERE game_id=? AND pictures<>'[]'`, game.id), [name] = JSON.parse(m.pictures); assert.deepEqual([m.role, m.text], ['assistant', 'A coin']);
   await tool.run({ ...size, svg: svg(join(x.engine.pictureDir(game.id), name) + ':cut') }); assert.equal(jobs[1].pictures[0].cut, true); assert.deepEqual(gameImages(game.path), [], 'the game files stay as they are');
   const page = roblox({ db: x.db, dataDir: x.cfg.dataDir, build: async () => '', changed: () => {} } as any); const p = await page.page(game.id); assert.equal(p.made.length, 2); assert.ok(p.made[0].square); assert.match(page.addMade(game.id, name, true).id, /^file:.*png$/); assert.throws(() => page.addMade(game.id, '../t.db', true), /no longer there/);
+  await tool.run({ ...size, caption: 'A map', for_roblox_page: false, svg: svg() }); assert.deepEqual((await page.page(game.id)).made.map((m) => m.page), [false, true, true], 'a map stays in the chat, but a pass can still use it'); assert.deepEqual((x.engine.state(game.id).messages as any[]).filter((m) => m.pictures !== '[]').map((m) => m.page), [1, 1, 0]);
+  // Drawings from before this was written down are told apart by their size.
+  png.writeUInt32BE(1600, 16); const map = x.engine.addPicture(game.id, png).name; x.db.run('UPDATE messages SET page=NULL'); x.db.run(`UPDATE messages SET pictures=? WHERE text='A map'`, JSON.stringify([map])); x.engine.oldDrawings(); assert.deepEqual((x.engine.state(game.id).messages as any[]).filter((m) => m.pictures !== '[]').map((m) => m.page), [1, 1, 0]);
 });
 
 test('with Blender chosen, modelers and the Reviewer work in a hidden Blender instead of Vertex Forge', async () => {

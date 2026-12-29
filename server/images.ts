@@ -11,6 +11,8 @@ export function imageSize(b: Buffer): [number, number] | null {
   if (b.length > 4 && b.readUInt16BE(0) === 0xffd8) for (let i = 2; i + 9 < b.length && b[i] === 0xff; i += 2 + b.readUInt16BE(i + 2)) if (b[i + 1] >= 0xc0 && b[i + 1] <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(b[i + 1])) return [b.readUInt16BE(i + 7), b.readUInt16BE(i + 5)];
   return null;
 }
+/** Agents' images, and chat drawings from before they said what they are for: only an icon and a page picture have these sizes, and pictures for checking a model do not. */
+export function madeForPage(file: string) { const size = existsSync(file) && imageSize(readFileSync(file)); return !!size && ['512x512', '1920x1080'].includes(size.join('x')); }
 /** Images made for a game and approved: they can become its icon or one of its pictures on Roblox. */
 export function gameImages(dir: string) {
   const at = join(dir, IMAGES); if (!existsSync(at)) return [];

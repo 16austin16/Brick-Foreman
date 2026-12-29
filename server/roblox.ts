@@ -1,7 +1,7 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, extname, join } from 'node:path';
 import type { Db, Game } from './db.ts';
-import { gameImages, imageSize } from './images.ts';
+import { gameImages, imageSize, madeForPage } from './images.ts';
 import { gameModels } from './models.ts';
 
 /** A picture of the game: "asset:1" is on Roblox, "file:a.png" is still only on this PC. url is null while Roblox checks it. */
@@ -9,7 +9,7 @@ export interface Art { id: string; url: string | null }
 /** The place the owner builds in on Roblox. A game this app made there is kept as a file here and only sent there, so that one does not count. */
 export const onlinePlace = (g: Game): { universe: number; place: number } | null => { const s: Saved = g.roblox ? JSON.parse(g.roblox) : {}; return s.universe && s.place && !s.made ? { universe: s.universe, place: s.place } : null; };
 export interface RobloxPage {
-  linked: { universe: number; place: number } | null; title: string; about: string; icon: string | null; /** Roblox does not show the new icon yet. */ iconWait: boolean; images: Art[]; /** Made by agents and approved. */ made: { name: string; url: string; square: boolean }[];
+  linked: { universe: number; place: number } | null; title: string; about: string; icon: string | null; /** Roblox does not show the new icon yet. */ iconWait: boolean; images: Art[]; /** Made by agents and approved. */ made: { name: string; url: string; square: boolean; /** Meant for the Roblox page; the others can still be the icon of a pass or product. */ page: boolean }[];
   info: { by: string; players: number; visits: number; favorites: number; updated: string } | null; visibility: 'public' | 'private' | null;
   /** What would be pushed: the place kept for Studio, or one built from the files when there is none. */
   place: { from: 'studio' | 'files'; saved: number | null; models: number }; pushed: { at: number; version: number } | null; /** Built in its place on Roblox, so publishing from here would replace that; possible is false when there is no map here to replace it with. */ online: { possible: boolean } | null;
@@ -42,7 +42,7 @@ export function roblox({ db, dataDir, build, changed, untouched = () => false, a
   const busy = new Map<number, string>(), problem = new Map<number, string>(), cache = new Map<string, { at: number; value: Promise<any> }>();
   const game = (id: number) => { const g = db.get<Game>('SELECT * FROM games WHERE id=?', id); if (!g) throw new Error('No such game'); return g; };
   /** What the orchestrator drew in the chat, newest first. */
-  const drawnInChat = (id: number) => db.all<{ pictures: string }>(`SELECT pictures FROM messages WHERE game_id=? AND role='assistant' AND pictures<>'[]' ORDER BY id DESC LIMIT 12`, id).flatMap((m) => (JSON.parse(m.pictures) as string[]).flatMap((name) => { const file = join(dataDir, 'pasted', String(id), name), size = existsSync(file) && imageSize(readFileSync(file)); return size ? [{ name, file, square: size[0] === size[1] }] : []; }));
+  const drawnInChat = (id: number) => db.all<{ pictures: string; page: number | null }>(`SELECT pictures, page FROM messages WHERE game_id=? AND role='assistant' AND pictures<>'[]' ORDER BY id DESC LIMIT 40`, id).flatMap((m) => (JSON.parse(m.pictures) as string[]).flatMap((name) => { const file = join(dataDir, 'pasted', String(id), name), size = existsSync(file) && imageSize(readFileSync(file)); return size ? [{ name, file, square: size[0] === size[1], page: !!m.page }] : []; }));
   /** The place the owner saved in Studio. One that is still as the app made it does not count: it may be older than what was approved since. */
   const studioPlace = (g: Game) => { const f = join(g.path, `${basename(g.path)}.rbxl`); return existsSync(f) && !untouched(g) ? f : null; };
   const saved = (g: Game): Saved => g.roblox ? JSON.parse(g.roblox) : {};
@@ -118,7 +118,7 @@ export function roblox({ db, dataDir, build, changed, untouched = () => false, a
   return {
     async page(id: number): Promise<RobloxPage> {
       const g = game(id), s = saved(g), from = studioPlace(g), mine = (x: string): Art => ({ id: x, url: x.startsWith('file:') ? `/art/${id}/${x.slice(5)}` : null });
-      const out: RobloxPage = { linked: s.universe ? { universe: s.universe, place: s.place! } : null, title: s.title ?? g.name, about: s.about ?? '', icon: s.icon ? mine(s.icon).url : null, iconWait: false, images: (s.images ?? []).map(mine), made: [...gameImages(g.path).map((x) => ({ name: x.name, square: x.square, url: `/games/${id}/images/${encodeURIComponent(x.name)}` })), ...drawnInChat(id).map((x) => ({ name: x.name, square: x.square, url: `/pasted/${id}/${x.name}` }))], info: null, visibility: null,
+      const out: RobloxPage = { linked: s.universe ? { universe: s.universe, place: s.place! } : null, title: s.title ?? g.name, about: s.about ?? '', icon: s.icon ? mine(s.icon).url : null, iconWait: false, images: (s.images ?? []).map(mine), made: [...gameImages(g.path).map((x) => ({ name: x.name, square: x.square, page: madeForPage(join(g.path, x.path)), url: `/games/${id}/images/${encodeURIComponent(x.name)}` })), ...drawnInChat(id).map((x) => ({ name: x.name, square: x.square, page: x.page, url: `/pasted/${id}/${x.name}` }))], info: null, visibility: null,
         place: { from: from ? 'studio' : 'files', saved: from ? statSync(from).mtimeMs : null, models: gameModels(g.path).length }, pushed: s.pushed ?? null, online: onlinePlace(g) && { possible: !g.imported || !!from }, key: keyInfo, busy: busy.get(id) ?? '', problem: problem.get(id) ?? '', group: s.group ?? null, unsent: !!s.universe && (s.title !== undefined || !!s.icon || !!s.images), known: !s.universe };
       if (!s.universe) return out;
       const u = s.universe, [info, icon, shown, own, order] = await Promise.all([look(`https://games.roblox.com/v1/games?universeIds=${u}`).then((r) => r.data?.[0]?.id === 0 ? null : r.data?.[0], () => null), look(iconUrl(u), s.sent ? 10_000 : undefined).then((r) => r.data?.[0], () => null),

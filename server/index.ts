@@ -280,7 +280,7 @@ server.listen(cfg.port, '127.0.0.1', () => {
   const { port } = server.address() as { port: number };
   own.add(`localhost:${port}`).add(`127.0.0.1:${port}`);
   if (process.send) process.send({ port }); else console.log(`Brick Foreman: http://localhost:${port}`);
-  void studioSync.start(); void studioSync.lookBack(); engine.tick(); accounts.claude.check(); accounts.codex.check(); if (!process.send) void sharing.check();
+  engine.oldDrawings(); void studioSync.start(); void studioSync.lookBack(); engine.tick(); accounts.claude.check(); accounts.codex.check(); if (!process.send) void sharing.check();
 });
 let closing = false;
 const close = () => { if (closing) return; closing = true; sharing.stop(); accounts.claude.stop(); studioSync.stop(); engine.shutdown(); const t0 = Date.now(); setInterval(() => { if (engine.idle() || Date.now() - t0 > 6000) process.exit(0); }, 100); };

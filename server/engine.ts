@@ -11,7 +11,7 @@ import { newGameId, type Db, type Game, type Question, type Review, type Role, t
 import { hiddenVfTools, inside, makeGate, VF_LOOK } from './gate.ts';
 import type { Content } from './filetools.ts';
 import * as g from './git.ts';
-import { drawing, IMAGES, imageSize, type Drawing } from './images.ts';
+import { drawing, IMAGES, imageSize, madeForPage, type Drawing } from './images.ts';
 import { bigFiles, LEFT_OUT, leftOut, lostWork } from './leftout.ts';
 import { PLAYERS, PLAYER_NAME, openPlayer, playerNames, readPlayer } from './testplayers.ts';
 import { deskFile, type Desk } from './desk.ts';
@@ -100,8 +100,8 @@ export class Engine extends EventEmitter {
   private notePics(r: Review, gameId: number) { return (JSON.parse(r.note_pics || '[]') as string[]).map((p) => join(this.pictureDir(gameId), p)); }
   /** Folders outside its own copy that an agent may look at: the pictures of its styles, and what the owner pasted. */
   private lookable(t: Task) { return [...this.taskStyles(t).map((s) => this.styles.dir(s.id)), this.pictureDir(t.game_id)]; }
-  private say(gameId: number, role: 'user' | 'assistant' | 'app', text: string, pictures: string[] = []) {
-    this.d.db.run('INSERT INTO messages(game_id, role, text, pictures, created) VALUES(?,?,?,?,?)', gameId, role, text, JSON.stringify(pictures), Date.now()); this.changed(gameId);
+  private say(gameId: number, role: 'user' | 'assistant' | 'app', text: string, pictures: string[] = [], /** The pictures were made for the game's Roblox page. */ page = false) {
+    this.d.db.run('INSERT INTO messages(game_id, role, text, pictures, page, created) VALUES(?,?,?,?,?,?)', gameId, role, text, JSON.stringify(pictures), page ? 1 : 0, Date.now()); this.changed(gameId);
   }
   /** Changes to a game's folder happen one at a time. */
   private locked<T>(gameId: number, fn: () => Promise<T>): Promise<T> {
@@ -555,13 +555,17 @@ export class Engine extends EventEmitter {
   private looks(taskId: number) { return this.d.db.all<{ image: string }>(`SELECT image FROM events WHERE task_id=? AND kind='image' AND text<>'${MADE}' ORDER BY id DESC LIMIT 20`, taskId).map((e) => join(this.d.cfg.dataDir, 'shots', e.image)); }
   private making = new Set<number>();
   /** The orchestrator draws right in the chat; nothing goes into the game's files. */
+  oldDrawings() {
+    for (const m of this.d.db.all<{ id: number; game_id: number; pictures: string }>(`SELECT id, game_id, pictures FROM messages WHERE page IS NULL AND role='assistant' AND pictures<>'[]'`))
+      this.d.db.run('UPDATE messages SET page=? WHERE id=?', (JSON.parse(m.pictures) as string[]).some((p) => madeForPage(join(this.pictureDir(m.game_id), p))) ? 1 : 0, m.id);
+  }
   private chatImageTool(gameId: number): AppTool[] {
     const { draw } = this.d; if (!draw) return []; const dirs = [this.game(gameId).path, this.pictureDir(gameId)];
     return [{ name: 'make_image', description: 'Draw an image from SVG. The owner sees it in the chat right away, and you get to see it too.',
-      schema: { caption: z.string().max(300).describe('One short line shown under it'), width: z.number().int().min(16).max(1920), height: z.number().int().min(16).max(1920), svg: z.string().max(200_000).describe('A complete <svg> with a viewBox. <image href="..."/> can put in a picture from this chat or the game folder by its path; add :cut to the path to leave out a plain background around the thing in it') },
-      run: async ({ caption, width, height, svg }) => {
+      schema: { caption: z.string().max(300).describe('One short line shown under it'), for_roblox_page: z.boolean().default(false).describe("True only when this is made to be the game's icon or one of the pictures on its Roblox page. Then the owner can put it there with one click. Leave it out for maps, plans, sketches, layouts, ideas, and icons of passes and products"), width: z.number().int().min(16).max(1920), height: z.number().int().min(16).max(1920), svg: z.string().max(200_000).describe('A complete <svg> with a viewBox. <image href="..."/> can put in a picture from this chat or the game folder by its path; add :cut to the path to leave out a plain background around the thing in it') },
+      run: async ({ caption, width, height, svg, for_roblox_page }) => {
         const png = await draw(drawing(svg, width, height, () => undefined, (p) => dirs.filter((d) => existsSync(d)).map((d) => inside(d, isAbsolute(p) ? p : join(d, p))).find((f) => f && existsSync(f)) ?? null)), { name } = this.addPicture(gameId, png);
-        this.say(gameId, 'assistant', caption, [name]);
+        this.say(gameId, 'assistant', caption, [name], for_roblox_page);
         return [{ type: 'text', text: `The owner sees it now. Its path: ${join(this.pictureDir(gameId), name)}` }, { type: 'image', data: png.toString('base64'), mime: 'image/png' }];
       } }];
   }
