@@ -68,7 +68,7 @@ function App() {
         <button className="quiet" onClick={() => setCreating(true)}>New game</button>
       </div>
       <nav aria-label="Screens">{PAGES.map(([p, label]) => <a key={p} href={`#${p}`} aria-current={route.page === p ? 'page' : undefined} onClick={() => setCreating(false)}><span>{label}</span>{badge[p]}</a>)}</nav>
-      <div className="side-foot">{s && <><button disabled={place.busy} onClick={() => place.act(() => api(`/games/${id}/place`, {}).catch((e) => { if (/map of this game is not/.test(e.message)) setOnline(true); else throw e; }))}>{place.busy ? 'Building…' : 'Open game in Studio'}</button><StudioLine id={id!} s={studio.data} there={builtOnline(s.game)} online={() => setOnline(true)} />{place.note}</>}<UsageRing accounts={auth.data} /></div>
+      <div className="side-foot">{s && <><OpenGame key={id} id={id!} place={place} noMap={() => setOnline(true)}><StudioLine id={id!} s={studio.data} there={builtOnline(s.game)} online={() => setOnline(true)} /></OpenGame>{place.note}</>}<UsageRing accounts={auth.data} /></div>
     </header>
     <main>
       <SignInBar accounts={auth.data} set={set.data} />
@@ -207,6 +207,18 @@ function Job({ who, name, about, set, accounts, busy, save }: { who: Who; name: 
 interface StudioState { installed: boolean; problem: string; /** Games that saved something while a version was tried. */ testData: number[]; connected: { game: number; edited: string[]; models: number; note: string }[] }
 /** Linked to a game its owner already had on Roblox, so that is the place to build in. The same rule as onlinePlace in server/roblox.ts. */
 const builtOnline = (g: Game) => { const r = JSON.parse((g as { roblox?: string | null }).roblox ?? '{}'); return !!(r.universe && r.place && !r.made); };
+type Tried = { saves: boolean; map: 'files' | 'copy' | 'none'; saved?: number; file: string };
+/** Opens the place the owner builds in, or a separate copy of the approved game to test it with a save. */
+function OpenGame({ id, place, noMap, children }: { children: ReactNode; id: number; place: ReturnType<typeof useAct>; noMap: () => void }) {
+  const players = useLoad<{ name: string; about: string }[]>(() => api(`/games/${id}/test-players`), id), [as, setAs] = useState(''), [got, setGot] = useState<Tried | null>(null);
+  useStream((k, v) => { if (k === 'open' || (k === 'change' && v.gameId === id)) players.reload(); });
+  const who = players.data?.find((p) => `as ${p.name}` === as), test = as === 'own' || !!who;
+  const open = () => place.act(async () => { setGot(null); if (test) setGot(await api(`/games/${id}/place`, { test: true, player: who?.name })); else await api(`/games/${id}/place`, {}).catch((e) => { if (/map of this game is not/.test(e.message)) noMap(); else throw e; }); });
+  return <><button disabled={place.busy} onClick={open}>{place.busy ? 'Building…' : who ? `Test as ${who.name}` : test ? 'Test in Studio' : 'Open game in Studio'}</button>
+    <div className="play-as"><label htmlFor="play-as">Play as</label><select id="play-as" value={test ? as : ''} onChange={(e) => { setAs(e.target.value); setGot(null); }}><option value="">No save</option><option value="own">My test save</option>{players.data?.map((p) => <option key={p.name} value={`as ${p.name}`}>{p.name}</option>)}{players.data?.length === 0 && <option disabled>No others yet: ask the orchestrator</option>}</select></div>
+    {test && !got && <p>{who ? `${who.about.replace(/[.\s]+$/, '')}. ` : 'Goes on where your last test stopped. '}Opens a separate copy to test in. Nothing you build there is kept.</p>}
+    {got && <p role="status">{got.map === 'copy' ? <>This is a copy of your place, saved {when(got.saved!)}. Wait until Studio's Output says "Ready", then press Play.</> : got.map === 'none' ? <>This test has no map. In your place in Studio, choose File, Download a Copy, save it as <span className="path">{got.file}</span>, and test again.</> : 'Press Play in Studio. Nothing you build there is kept.'}{!got.saves && as !== '' && ' No datastores were found in the game\'s files, so the save may not show.'}</p>}{!test && children}</>;
+}
 /** Under "Open game in Studio": is this game open there, and does it need anything from you? */
 function StudioLine({ id, s, there, online }: { id: number; s?: StudioState | null; there: boolean; online: () => void }) {
   const c = s?.connected.find((x) => x.game === id);
@@ -737,7 +749,7 @@ function BeforeAfter({ r }: { r: Review }) {
       <button className="ba-view" title="Click to switch between before and after" onClick={() => setBig({ ...big, k: big.k === 'before' ? 'after' : 'before' })}><img src={`/shots/${p.before}`} alt={big.k === 'before' ? `${p.name}, before` : ''} hidden={big.k !== 'before'} /><img src={`/shots/${p.after}`} alt={big.k === 'after' ? `${p.name}, after` : ''} hidden={big.k !== 'after'} /></button></dialog>}</section>;
 }
 function TryIt({ game, r, placed }: { game: Game; r: Review; placed: boolean }) {
-  const a = useAct(), clear = useAct(), [got, setGot] = useState<{ saves: boolean; map: 'files' | 'copy' | 'none'; saved?: number; file: string } | null>(null), st = useLoad<StudioState>(() => api('/studio'), 'studio');
+  const a = useAct(), clear = useAct(), [got, setGot] = useState<Tried | null>(null), st = useLoad<StudioState>(() => api('/studio'), 'studio');
   const players = useLoad<{ name: string; about: string; fresh: boolean }[]>(() => api(`/reviews/${r.id}/test-players`), `${r.id}`), [as, setAs] = useState(''), who = players.data?.find((p) => p.name === as);
   useStream((k) => { if (k === 'studio' || k === 'open') st.reload(); });
   return <div>{!!players.data?.length && <div className="try-as"><label htmlFor="try-as">Play as</label><select id="try-as" value={who ? as : ''} onChange={(e) => setAs(e.target.value)}><option value="">Your own test progress</option>{players.data.map((p) => <option key={p.name} value={p.name}>{p.name}{p.fresh ? ' (made for this)' : ''}</option>)}</select>

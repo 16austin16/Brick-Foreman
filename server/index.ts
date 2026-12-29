@@ -190,14 +190,14 @@ const routes: [string, RegExp, Handler][] = [
   ['POST', /^\/api\/games\/(\d+)\/chat\/unread$/, async (q, _r, id) => { await body(q); engine.sendUnread(id); return {}; }],
   ['POST', /^\/api\/games\/(\d+)\/chat\/stop$/, async (q, _r, id) => { await body(q); engine.stopLead(id); return {}; }],
   ['POST', /^\/api\/games\/(\d+)\/place$/, async (q, _r, id) => {
-    const b = await body(q), there = b.reviewId === undefined && b.file !== true && onlinePlace(engine.game(id));
+    const b = await body(q), there = b.reviewId === undefined && b.test !== true && b.file !== true && onlinePlace(engine.game(id));
     if (there) {
       if (studioSync.state().connected.some((c) => c.game === id)) throw new UserError('A place of this game is already open in Studio.');
       if (Date.now() - (opening.get(id) ?? 0) < 20_000) throw new UserError('Studio is already opening it.');
       opening.set(id, Date.now()); await openOnline(there).catch((e) => { opening.delete(id); throw new UserError(e.message); }); return { online: true };
     }
-    if (b.reviewId !== undefined) {
-      const v = await engine.tryVersion(Number(b.reviewId), typeof b.player === 'string' && b.player ? b.player : undefined); if (v.script) await openPrepared(v.path, v.script).catch((e) => { throw new UserError(e.message); }); else execFile('explorer.exe', [v.path]);
+    if (b.reviewId !== undefined || b.test === true) {
+      const as = typeof b.player === 'string' && b.player ? b.player : undefined, v = b.test === true ? await engine.tryGame(id, as) : await engine.tryVersion(Number(b.reviewId), as); if (v.script) await openPrepared(v.path, v.script).catch((e) => { throw new UserError(e.message); }); else execFile('explorer.exe', [v.path]);
       return { saves: v.saves, map: v.map, saved: v.saved, file: v.file };
     }
     const p = studioSync.installed() ? await studioSync.place(engine.game(id)).catch((e) => { throw new UserError(e.message); }) : await engine.testPlace(id); execFile('explorer.exe', [p]); return { path: p }; }],
@@ -211,6 +211,7 @@ const routes: [string, RegExp, Handler][] = [
   ['POST', /^\/api\/tasks\/(\d+)\/stop$/, async (q, _r, id) => { await body(q); engine.stop(id); return {}; }],
   ['POST', /^\/api\/tasks\/(\d+)\/resume$/, async (q, _r, id) => { await body(q); engine.resume(id); return {}; }],
   ['GET', /^\/api\/reviews\/(\d+)\/files$/, (_q, _r, id) => engine.reviewFiles(id)],
+  ['GET', /^\/api\/games\/(\d+)\/test-players$/, (_q, _r, id) => engine.gamePlayers(id)],
   ['GET', /^\/api\/reviews\/(\d+)\/test-players$/, (_q, _r, id) => engine.testPlayers(id)],
   ['GET', /^\/api\/reviews\/(\d+)\/world$/, (_q, _r, id) => engine.reviewWorld(id)],
   ['GET', /^\/api\/reviews\/(\d+)\/blob$/, (_q, res, id, url) => {

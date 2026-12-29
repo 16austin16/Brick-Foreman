@@ -50,10 +50,13 @@ export function claudeAccount(d: { db: Db; dataDir: string; changed: (s: ClaudeS
     version = versions.get(id)!; if (!version || older(version, MIN_VERSION)) return 'old';
     try { const s = JSON.parse(await ask(exe, ['auth', 'status', '--json'])); payPerUse = !!s.authMethod && s.authMethod !== 'claude.ai'; return s.loggedIn === true ? 'in' : 'out'; } catch { return 'out'; }
   }
-  async function check() {
-    const mine = ++round, found = await look();
-    if (mine === round) { state = found; tell(); } // a newer check, or a change of choice, knows better
-    return state === 'in';
+  let newest: Promise<boolean>;
+  function check(): Promise<boolean> {
+    const mine = ++round;
+    return newest = (async () => {
+      const found = await look(); if (mine !== round) return newest; // a newer check, or a change of choice, knows better
+      state = found; tell(); return state === 'in';
+    })();
   }
   const set = async (m: ClaudeMode) => { mode = m; state = 'checking'; d.db.run(`INSERT INTO settings(key, value) VALUES('claude', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, m); await check(); };
   // Installing, updating and signing in happen outside this app, so keep looking until it worked.

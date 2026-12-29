@@ -279,7 +279,8 @@ export class Engine extends EventEmitter {
       } else if (r.error) this.say(gameId, 'app', `The orchestrator stopped: ${r.error}${didAnything ? '' : ' Your message was not lost.'}`);
       if (!didAnything) { if (r.ok) this.wasRead(gameId, held); else this.d.db.update('games', gameId, { session_id: game.session_id, provider: game.provider }); }
       this.changed(gameId);
-      if (!r.error && (!r.stopped || this.leadAgain.has(gameId))) this.runLead(gameId); // only if something is unread
+      // Only if something is unread, and never again right after a run that did nothing at all.
+      if (!r.error && (r.stopped ? this.leadAgain.has(gameId) : r.ok || didAnything)) this.runLead(gameId);
     });
   }
   stopLead(gameId: number) { this.lead.get(gameId)?.stop(); }
@@ -876,6 +877,18 @@ export class Engine extends EventEmitter {
       if (player && tests) tests.saves.start(slot, openPlayer(this.dir(t.id), player));
       return await this.prepare(this.dir(t.id), game, out, `${t.title}, version ${r.version}`, slot, true, true);
     } catch (e: any) { throw this.stillOpen(e); }
+  }
+  /** The test players of the approved game. */
+  gamePlayers(gameId: number): { name: string; about: string }[] { const { path } = this.game(gameId); return playerNames(path).flatMap((name) => { try { return [{ name, about: openPlayer(path, name).about }]; } catch { return []; } }); }
+  /** The approved game in a separate copy with test data, as a test player or with the owner's own test progress. */
+  async tryGame(gameId: number, player?: string): Promise<Awaited<ReturnType<Engine['tryVersion']>>> {
+    if (!this.d.rojo) throw new UserError('Rojo is not installed, so a place file cannot be built');
+    const game = this.game(gameId), out = join(this.d.cfg.dataDir, 'builds', `${basename(game.path)}-test`), { tests } = this.d, slot = slotOf(game.id, player ? 'player' : undefined);
+    return this.locked(gameId, async () => { try {
+      for (const f of ['.rbxl', '.rbxlx']) if (existsSync(`${out}${f}.lock`)) throw new UserError('The last test is still open in Studio. Close it there first.');
+      const as = player ? openPlayer(game.path, player) : undefined; if (as && tests) tests.saves.start(slot, as);
+      return await this.prepare(game.path, game, out, `${game.name}${player ? `, as ${player}` : ''}`, slot, true, true);
+    } catch (e: any) { throw this.stillOpen(e); } });
   }
   // ---------------------------------------------------------------- styles
   /** How a reviewed piece was made: its maker's notes, what the owner asked to change, and pictures. */

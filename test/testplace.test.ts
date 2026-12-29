@@ -122,6 +122,10 @@ test('an agent keeps what its test saved as a test player, and the owner starts 
   await playWith(await code('Old'), 'join() assert(ds:GetDataStore("P"):GetAsync("Player_1234567").cash == 5, "starts over when opened again")');
   await playWith(await code(), 'assert(ds:GetDataStore("P"):GetAsync("mine") == 1, "the own progress is still there")');
   await assert.rejects(x.engine.tryVersion(r.id, '../Old'), /no test player/);
+  // The approved game, in a copy of its own, once the save is part of it.
+  assert.deepEqual(x.engine.gamePlayers(x.game.id), []); await assert.rejects(x.engine.tryGame(x.game.id, 'Old'), /no test player/); await x.engine.decide(r.id, 'approve', ''); assert.deepEqual(x.engine.gamePlayers(x.game.id), [{ name: 'Old', about: 'Just started.' }]);
+  const all = await x.engine.tryGame(x.game.id, 'Old'), test = sources(readPlace(readFileSync(all.path, 'utf8')).items)['ReplicatedStorage.BrickForemanTestData']; assert.ok(all.saves && /-test\.rbxlx$/.test(all.path)); await playWith(test, 'join() assert(ds:GetDataStore("P"):GetAsync("Player_1234567").cash == 5)');
+  writeFileSync(`${all.path}.lock`, ''); await assert.rejects(x.engine.tryGame(x.game.id), /still open in Studio/);
   // What an agent's test saved, without the account that played it.
   const own = withTestSaves('<roblox version="4">\n  <Item class="Script" referent="1">\n    <Properties>\n      <string name="Source">game:GetService("DataStoreService")</string>\n    </Properties>\n  </Item>\n</roblox>', { url: x.s.tests.url, key: saves.key(slot) }).xml, mod = sources(readPlace(own).items)['ReplicatedStorage.BrickForemanTestData'];
   saves.start(slot); assert.throws(() => saves.capture(slot, 'x'), /not saved anything/);
