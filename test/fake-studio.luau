@@ -17,7 +17,7 @@ function methods:FindFirstChild(n) for _, c in rawget(self, "_kids") do if c.Nam
 function methods:GetAttribute(k) return rawget(self, "_attrs")[k] end
 function methods:SetAttribute(k, v) assert(v == nil or type(v) == "string" or type(v) == "boolean" or type(v) == "number" or (type(v) == "table" and v.list)) rawget(self, "_attrs")[k] = v end
 function methods:GetAttributes() return table.clone(rawget(self, "_attrs")) end
-function methods:IsA(c) return self.ClassName == c or (c == "LuaSourceContainer" and KINDS[self.ClassName] == true) end
+function methods:IsA(c) return self.ClassName == c or (c == "LuaSourceContainer" and KINDS[self.ClassName] == true) or (c == "BasePart" and (self.ClassName == "Part" or self.ClassName == "MeshPart")) end
 function methods:Destroy() self.Parent = nil rawset(self, "_dead", true) end
 function methods:Clone()
 	local c = make(self.ClassName)
@@ -89,7 +89,12 @@ services.AssetService = {
 	CreateAssetAsync = function(_, o, kind, p) if calls.refuse then return "ModerationRejected", nil end table.insert(calls.uploads, { kind = kind, name = p.Name, tris = o.tris }) return "Success", 1000 + #calls.uploads end,
 	CreateMeshPartAsync = function(_, content, how) local p = make("MeshPart") p.MeshId = content p.Shape = how and how.CollisionFidelity return p end,
 }
-local function vec(...) local a = { ... } return { X = a[1], Y = a[2], Z = a[3], list = a } end
+local vec
+local between = { __sub = function(a, b) return vec(a.X - b.X, a.Y - b.Y, a.Z - b.Z) end }
+vec = function(...)
+	local a = { ... }
+	return setmetatable({ X = a[1], Y = a[2], Z = a[3], list = a, Magnitude = if type(a[3]) == "number" then math.sqrt(a[1] ^ 2 + a[2] ^ 2 + a[3] ^ 2) else nil }, between)
+end
 local function frame(...)
 	local a = { ... }
 	for i, v in { 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1 } do a[i] = a[i] or v end

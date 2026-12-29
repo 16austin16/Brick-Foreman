@@ -43,6 +43,8 @@ function startStudio(file: string, script?: string): Window {
 
 /** A window with a small game takes about 3 GB while it plays; the rest is for the owner's own programs. */
 const WINDOW_GB = 3, SPARE_GB = 4;
+/** Closes the player list, and a player's menu opened from it. The short wait lets it leave the screen. */
+const LIST_AWAY = `local S = game:GetService("StarterGui") if S:GetCoreGuiEnabled(Enum.CoreGuiType.PlayerList) then S:SetCoreGuiEnabled(Enum.CoreGuiType.PlayerList, false) task.wait(0.15) end return "ok"`;
 /** Roblox Studio for agents. Each gets a window of its own with its own version in it, never one of the owner's. They play at the same time, and wait only when this PC is short of memory. */
 export function studioDesk(d: DeskDeps) {
   type Turn = Seat & { since: number; last: number; over?: boolean; closing?: Promise<void>; link?: Link; window?: Window; id?: string; file?: string; script?: string; calls: number; /** The windows of a test with several players. */ many?: Together; starting?: boolean; /** Runs in the window before it closes. */ parting?: string };
@@ -109,7 +111,9 @@ export function studioDesk(d: DeskDeps) {
         if (name === 'get_console_output') { const all: Content[] = []; for (const [who, id] of [['Server', server], ...players.map((p, i) => [`Player${i + 1}`, p])]) all.push({ type: 'text', text: `--- ${who}` }, ...await send(id)); return all; }
         return send(side === 'Server' ? server : side === 'Edit' ? t.id! : players[at]);
       };
-      t.calls++; try { return await go(); } catch (e) { if (mine(task) !== t) throw new Error(why.get(task) ?? 'Studio was closed.'); throw e; } finally { t.calls--; t.last = Date.now(); }
+      // Roblox's own player list lies over the game and takes clicks meant for it. It is in no picture, so an agent could not even see why nothing happens.
+      const click = name === 'user_mouse_input' ? () => t.link!.call('execute_luau', { datamodel_type: 'Client', code: LIST_AWAY, timeout: 5, studio_id: t.many ? t.many.players[t.many.at] : t.id! }, 8_000).then(() => {}, () => {}) : null;
+      t.calls++; try { await click?.(); return await go(); } catch (e) { if (mine(task) !== t) throw new Error(why.get(task) ?? 'Studio was closed.'); throw e; } finally { t.calls--; t.last = Date.now(); }
     },
     /** Plays with several players at once, each in a window of its own. Ends like any other test. */
     async together(task: number, players: number) {

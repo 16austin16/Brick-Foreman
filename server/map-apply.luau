@@ -17,8 +17,8 @@ local function spot(inst: any): Vector3?
 	return nil
 end
 -- everything with this path; names in a map are often used many times
-local function named(path: any): { any }
-	local at: { any } = { world }
+local function named(path: any, root: any): { any }
+	local at: { any } = { root }
 	for _, name in path do
 		local next = {}
 		for _, p in at do for _, c in p:GetChildren() do if c.Name == name then table.insert(next, c) end end end
@@ -27,8 +27,9 @@ local function named(path: any): { any }
 	return at
 end
 local function target(op: any): (any, string?)
-	local name, all = table.concat(op.path, "."), named(op.path)
-	if #all == 0 then return nil, "Workspace." .. name .. " is not in this place" end
+	local root: any = if op.root then game:GetService(op.root) else world
+	local name, all = (op.root or "Workspace") .. "." .. table.concat(op.path, "."), named(op.path, root)
+	if #all == 0 then return nil, name .. " is not in this place" end
 	local inst = all[1]
 	if op.near then
 		local best = 60
@@ -38,15 +39,16 @@ local function target(op: any): (any, string?)
 			local d = if at then (at - v3(op.near)).Magnitude else math.huge
 			if d <= best then best, inst = d, c end
 		end
-		if not inst then return nil, "Workspace." .. name .. " does not stand near " .. table.concat(op.near, ", ") end
+		if not inst then return nil, name .. " does not stand near " .. table.concat(op.near, ", ") end
 	elseif #all > 1 then
-		return nil, #all .. " things are called Workspace." .. name .. ", so the change has to say near which spot"
+		return nil, #all .. " things are called " .. name .. ", so the change has to say near which spot"
 	end
 	if inst:IsA("Terrain") or inst:IsA("Camera") then return nil, name .. " cannot be changed like this" end
-	if (op.op == "move" or op.op == "copy") and not spot(inst) then return nil, "Workspace." .. name .. " is a " .. inst.ClassName .. ", which has no place to move from" end
+	if op.root and inst:IsA("LuaSourceContainer") then return nil, name .. " is a script, which a map change leaves alone" end
+	if (op.op == "move" or op.op == "copy") and not spot(inst) then return nil, name .. " is a " .. inst.ClassName .. ", which has no place to move from" end
 	local up = inst
-	while up and up ~= world do
-		if up:GetAttribute("GameMakerPath") or up:GetAttribute("GameMakerPlaced") then return nil, "Workspace." .. name .. " comes from the game's files, so it has to be changed there" end
+	while up and up ~= root do
+		if up:GetAttribute("GameMakerPath") or up:GetAttribute("GameMakerPlaced") or up:GetAttribute("GameMakerModel") then return nil, name .. " comes from the game's files, so it has to be changed there" end
 		up = up.Parent
 	end
 	return inst
