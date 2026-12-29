@@ -1,0 +1,162 @@
+-- Puts one map change into the open place. Used by the Studio plugin and by test copies. A change is only data; these are all the things it can do.
+local HttpService = game:GetService("HttpService")
+local world: any = game:GetService("Workspace")
+local FIELDS = { Color = true, Material = true, Transparency = true, Reflectance = true, CanCollide = true, CastShadow = true, Size = true, Name = true }
+
+local function v3(v: any): Vector3 return Vector3.new(v[1], v[2], v[3]) end
+local function frame(v: any): CFrame return CFrame.new(table.unpack(v)) end
+local function setAll(inst: any, props: any)
+	for k, v in pairs(props) do
+		if FIELDS[k] then inst[k] = if k == "Color" then Color3.new(v[1], v[2], v[3]) elseif k == "Size" then v3(v) elseif k == "Material" then (Enum.Material :: any)[v] else v end
+	end
+end
+local function spot(inst: any): Vector3?
+	if inst:IsA("BasePart") then return inst.Position elseif inst:IsA("Model") then return inst:GetPivot().Position end
+	return nil
+end
+-- everything with this path; names in a map are often used many times
+local function named(path: any): { any }
+	local at: { any } = { world }
+	for _, name in path do
+		local next = {}
+		for _, p in at do for _, c in p:GetChildren() do if c.Name == name then table.insert(next, c) end end end
+		at = next
+	end
+	return at
+end
+local function target(op: any): (any, string?)
+	local name, all = table.concat(op.path, "."), named(op.path)
+	if #all == 0 then return nil, "Workspace." .. name .. " is not in this place" end
+	local inst = all[1]
+	if op.near then
+		local best = 60
+		inst = nil
+		for _, c in all do
+			local at = spot(c)
+			local d = if at then (at - v3(op.near)).Magnitude else math.huge
+			if d <= best then best, inst = d, c end
+		end
+		if not inst then return nil, "Workspace." .. name .. " does not stand near " .. table.concat(op.near, ", ") end
+	elseif #all > 1 then
+		return nil, #all .. " things are called Workspace." .. name .. ", so the change has to say near which spot"
+	end
+	if inst:IsA("Terrain") or inst:IsA("Camera") then return nil, name .. " cannot be changed like this" end
+	if (op.op == "move" or op.op == "copy") and not spot(inst) then return nil, "Workspace." .. name .. " is a " .. inst.ClassName .. ", which has no place to move from" end
+	local up = inst
+	while up and up ~= world do
+		if up:GetAttribute("GameMakerPath") or up:GetAttribute("GameMakerPlaced") then return nil, "Workspace." .. name .. " comes from the game's files, so it has to be changed there" end
+		up = up.Parent
+	end
+	return inst
+end
+
+local function heights(op: any)
+	local rows, step, cx, cz = op.rows, op.step, op.corner[1], op.corner[2]
+	local nx, nz = #rows[1], #rows
+	local x0, x1 = math.floor(cx / 4), math.ceil((cx + (nx - 1) * step) / 4)
+	local z0, z1 = math.floor(cz / 4), math.ceil((cz + (nz - 1) * step) / 4)
+	local top, low = op.clear or op.base, op.base
+	for _, r in rows do for _, h in r do if h then top = math.max(top, h) end end end
+	local y0, y1 = math.floor((low - 2) / 4), math.ceil(top / 4) + 1
+	local ground, under, air = (Enum.Material :: any)[op.material], (Enum.Material :: any)[op.under or op.material], Enum.Material.Air
+	-- the height in the middle of a column, between the four points around it; false outside, or where one of them is left alone
+	local function at(x: number, z: number): any
+		local fx, fz = (x * 4 + 2 - cx) / step, (z * 4 + 2 - cz) / step
+		if fx < 0 or fz < 0 or fx > nx - 1 or fz > nz - 1 then return false end
+		local i, k = math.min(math.floor(fx), nx - 2), math.min(math.floor(fz), nz - 2)
+		local a, b, c, d = rows[k + 1][i + 1], rows[k + 1][i + 2], rows[k + 2][i + 1], rows[k + 2][i + 2]
+		if not (a and b and c and d) then return false end
+		local u, v = fx - i, fz - k
+		return (a * (1 - u) + b * u) * (1 - v) + (c * (1 - u) + d * u) * v - 2 -- Roblox draws the ground about 2 studs above what is filled
+	end
+	for bx = x0, x1 - 1, 32 do
+		for bz = z0, z1 - 1, 32 do
+			local ex, ez = math.min(bx + 32, x1), math.min(bz + 32, z1)
+			local region = Region3.new(Vector3.new(bx * 4, y0 * 4, bz * 4), Vector3.new(ex * 4, y1 * 4, ez * 4))
+			local mats, occs = world.Terrain:ReadVoxels(region, 4)
+			for x = 1, ex - bx do
+				for z = 1, ez - bz do
+					local h = at(bx + x - 1, bz + z - 1)
+					if h then
+						for y = 1, y1 - y0 do
+							local full = math.clamp((h - (y0 + y - 1) * 4) / 4, 0, 1)
+							if op.mode ~= "raise" then
+								mats[x][y][z] = if full > 0 then (if h - (y0 + y) * 4 > 8 then under else ground) else air
+								occs[x][y][z] = full
+							elseif full > 0 and (mats[x][y][z] == air or mats[x][y][z] == Enum.Material.Water or occs[x][y][z] < full) then
+								mats[x][y][z] = if h - (y0 + y) * 4 > 8 then under else ground
+								occs[x][y][z] = full
+							end
+						end
+					end
+				end
+			end
+			world.Terrain:WriteVoxels(region, 4, mats, occs)
+		end
+		task.wait()
+	end
+end
+
+-- Everything it needs is looked up first, so a change that does not fit this place changes nothing.
+return function(change: any)
+	local wrong, found = {}, {}
+	for i, op in change.changes do
+		if op.path then
+			local inst, why = target(op)
+			if inst then found[i] = inst elseif #wrong < 8 then table.insert(wrong, why :: string) end
+		end
+	end
+	if #wrong > 0 then error(table.concat(wrong, "; "), 0) end
+	local folder: any = nil
+	local function into(): any
+		if folder then return folder end
+		local all: any = world:FindFirstChild("MapChanges")
+		if not all then
+			all = Instance.new("Folder")
+			all.Name = "MapChanges"
+			all.Parent = world
+		end
+		folder = Instance.new("Folder")
+		folder.Name = change.name
+		folder.Parent = all
+		return folder
+	end
+	local terrain = world.Terrain
+	for i, op in change.changes do
+		local inst = found[i]
+		if op.op == "fill" then
+			local m = (Enum.Material :: any)[op.material]
+			if op.shape == "ball" then terrain:FillBall(v3(op.cf), op.size[1] / 2, m)
+			elseif op.shape == "cylinder" then terrain:FillCylinder(frame(op.cf), op.size[2], op.size[1] / 2, m)
+			elseif op.shape == "wedge" then terrain:FillWedge(frame(op.cf), v3(op.size), m)
+			else terrain:FillBlock(frame(op.cf), v3(op.size), m) end
+		elseif op.op == "heights" then heights(op)
+		elseif op.op == "repaint" then
+			terrain:ReplaceMaterial(Region3.new(v3(op.lo), v3(op.hi)):ExpandToGrid(4), 4, (Enum.Material :: any)[op.from], (Enum.Material :: any)[op.material])
+		elseif op.op == "remove" then inst.Parent = nil -- not Destroy, which Undo could not bring back
+		elseif op.op == "move" then inst:PivotTo(if op.cf then frame(op.cf) else inst:GetPivot() + v3(op.by))
+		elseif op.op == "copy" then
+			local new = inst:Clone()
+			if op.name then new.Name = op.name end
+			new:PivotTo(frame(op.cf))
+			new.Parent = into()
+		elseif op.op == "set" then
+			if op.inside then for _, p in inst:GetDescendants() do if p:IsA("BasePart") then setAll(p, op.properties) end end else setAll(inst, op.properties) end
+		elseif op.op == "part" then
+			local new: any = Instance.new(if op.shape == "Wedge" then "WedgePart" elseif op.shape == "CornerWedge" then "CornerWedgePart" else "Part")
+			new.Name = op.name
+			new.Anchored = true
+			if op.shape == "Ball" or op.shape == "Cylinder" then new.Shape = (Enum.PartType :: any)[op.shape] end
+			new.TopSurface, new.BottomSurface = Enum.SurfaceType.Smooth, Enum.SurfaceType.Smooth
+			setAll(new, op.properties)
+			new.CFrame = frame(op.cf)
+			new.Parent = into()
+		end
+		if i % 200 == 0 then task.wait() end
+	end
+	-- written down in the place itself, so Undo also takes this back
+	local storage, done = game:GetService("ServerStorage"), {}
+	pcall(function() done = HttpService:JSONDecode(storage:GetAttribute("GameMakerMaps") or "{}") end)
+	done[change.name] = change.key
+	storage:SetAttribute("GameMakerMaps", HttpService:JSONEncode(done))
+end

@@ -220,6 +220,14 @@ test('the owner deletes settled rules, accepts a clean-up in part and puts it ba
   // A lost conversation starts from the chat, and is told what no longer counts.
   x.db.update('games', id, { provider: '' }); x.engine.chat(id, 'Again'); assert.match(lead[3].prompt, /taking over[^]*They no longer apply, whatever was said[^]*- Nobody presses Play[^]*Again/); assert.doesNotMatch(lead[3].prompt.split('They no longer apply')[1], /Cars cost 100/); end(); await idle();
 });
+test('a map change is checked when it is handed in, and an approved one stays as it is', async () => {
+  const f = 'Assets/MapChanges/01-Hill.luau', hill = (about: string) => `return { about = "${about}", changes = { { op = "fill", at = { 0, 0, 0 }, size = { 8, 8, 8 }, material = "Grass" }, { op = "remove", path = "Workspace.Shed" } } }`;
+  const x = setup(async (o, use) => {
+    if (/Second/.test(o.prompt)) { write(o, f, hill('Another hill.')); await assert.rejects(use('submit_for_review', SUB), /approved already[^]*next number/); await git(o.cwd, 'checkout', o.cwd ? 'HEAD~1' : '', '--', f); write(o, f.replace('01', '02'), hill('Another hill.')); return void await use('submit_for_review', SUB); }
+    write(o, f, 'return { about = "Hill" }'); await assert.rejects(use('check_map_changes', {}), /must return/); await assert.rejects(use('submit_for_review', SUB), /must return/); write(o, f, hill('A hill.')); assert.equal(await use('check_map_changes', {}), '01-Hill: A hill. It changes the ground in 1 step, removes 1 thing.'); await use('submit_for_review', SUB); });
+  const game = await x.engine.createGame('Hills'), a = x.add(game.id, 'First'); await x.until(a, 'review'); assert.match(x.pending(a).checks, /Map change 01-Hill: A hill\./); await x.engine.decide(x.pending(a).id, 'approve', '');
+  const b = x.add(game.id, 'Second'); await x.until(b, 'review'); assert.match(x.pending(b).checks, /02-Hill: Another/); assert.doesNotMatch(x.pending(b).checks, /01-Hill/);
+});
 test('a task whose work is already in the game ends as done, and what needed it can start', async () => {
   let first = true;
   const x = setup(async (o, use) => {

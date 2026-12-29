@@ -229,7 +229,7 @@ const routes: [string, RegExp, Handler][] = [
   ['GET', /^\/api\/reviews\/(\d+)\/blob$/, (_q, res, id, url) => {
     const path = url.searchParams.get('path') ?? '', type = TYPES[extname(path).toLowerCase()];
     const p = engine.reviewBlob(id, path);
-    res.writeHead(200, { 'Content-Type': type && /image\/(png|jpeg)|model/.test(type) ? type : 'application/octet-stream', 'Cache-Control': 'private, max-age=3600' });
+    res.writeHead(200, { 'Content-Type': type && /image\/(png|jpeg|svg)|model/.test(type) ? type : 'application/octet-stream', 'Cache-Control': 'private, max-age=3600', ...(/svg/.test(type ?? '') ? { 'Content-Security-Policy': "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:" } : {}) }); // an svg opened by itself may not run scripts
     p.on('error', () => res.destroy()); p.stderr.resume(); p.stdout.pipe(res);
   }],
   ['POST', /^\/api\/reviews\/(\d+)\/decide$/, async (q, _r, id) => {

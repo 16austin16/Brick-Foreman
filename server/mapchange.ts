@@ -1,0 +1,101 @@
+// Changes to a game's map (terrain, buildings), handed in as files. A file is a small Luau program that returns a list of steps.
+// It runs outside Roblox, so what reaches Studio is only data, checked here and carried out by map-apply.luau.
+import { createHash } from 'node:crypto';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { join, relative } from 'node:path';
+import { inside } from './gate.ts';
+import { runLuau } from './luau.ts';
+import { turned } from './studio.ts';
+
+export const MAPS = 'Assets/MapChanges';
+export const isMap = (path: string) => path.startsWith(`${MAPS}/`) && !path.slice(MAPS.length + 1).includes('/') && /\.luau$/i.test(path);
+const FILE = /^\d{2,3}-[A-Za-z0-9_-]{1,50}\.luau$/, GROUND = 'Asphalt Basalt Brick Cobblestone Concrete CrackedLava Glacier Grass Ground Ice LeafyGrass Limestone Mud Pavement Rock Salt Sand Sandstone Slate Snow WoodPlanks Water Air'.split(' ');
+const SOLID = 'Plastic SmoothPlastic Neon Wood WoodPlanks Marble Slate Concrete Granite Brick Pebble Cobblestone Rock Sandstone Basalt CrackedLava Limestone Pavement CorrodedMetal DiamondPlate Foil Metal Grass LeafyGrass Sand Fabric Snow Mud Ground Asphalt Salt Ice Glacier Glass ForceField Cardboard Carpet CeramicTiles ClayRoofTiles RoofShingles Leather Plaster Rubber'.split(' ');
+export interface MapChange { name: string; key: string; about: string; changes: any[]; /** In words, for the owner. */ says: string }
+
+/** Turns a table into JSON inside the sandbox. */
+const JSON_OUT = `local function out(v, deep)
+	if deep > 12 then error("too deeply nested", 0) end
+	local t = type(v)
+	if t == "number" then if v ~= v or v == math.huge or v == -math.huge then error("a number is not a real number", 0) end return string.format("%.7g", v)
+	elseif t == "boolean" then return tostring(v)
+	elseif t == "string" then return '"' .. string.gsub(v, '[%c"\\\\]', function(c) return string.format("\\\\u%04x", string.byte(c)) end) .. '"'
+	elseif t == "vector" then return "[" .. out(v.x, 0) .. "," .. out(v.y, 0) .. "," .. out(v.z, 0) .. "]"
+	elseif t ~= "table" then error("a " .. t .. " cannot be part of a map change", 0) end
+	local parts = {}
+	if #v > 0 or next(v) == nil then for i = 1, #v do parts[i] = out(v[i], deep + 1) end return "[" .. table.concat(parts, ",") .. "]" end
+	for k, x in v do table.insert(parts, out(tostring(k), 0) .. ":" .. out(x, deep + 1)) end
+	return "{" .. table.concat(parts, ",") .. "}"
+end
+`, MARK = '@@map@@';
+
+/** The file and everything it asks for by name, wherever in the project that is. */
+function needs(dir: string, first: string) {
+  const out = new Map<string, string>(), add = (p: string, from: string) => {
+    const full = [p, `${p}.luau`, `${p}.lua`].map((x) => inside(dir, join(dir, x))).find((f) => f && statSync(f, { throwIfNoEntry: false })?.isFile()); if (!full) throw new Error(`${from} needs ${p}, which is not in the project. Give paths from the project folder.`);
+    const path = relative(dir, full).replaceAll('\\', '/'); if (out.has(path)) return; if (out.size >= 60) throw new Error(`${first} needs too many files`);
+    const text = readFileSync(full, 'utf8'); if (text.length > 5e6) throw new Error(`${path} is too large`); out.set(path, text);
+    if (/\.luau?$/i.test(path)) for (const m of text.matchAll(/\b(?:require|read)\s*\(?\s*["']([^"'\n]+)["']/g)) add(m[1].replace(/^\.\//, ''), path);
+  };
+  add(first, first); return [...out].map(([path, text]) => ({ path, text }));
+}
+
+const list = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+/** Only known steps with sensible numbers get through; whatever else is in there is an error, so nothing is silently left out. */
+export function checkMap(file: string, v: any): { about: string; changes: any[]; says: string } {
+  const top = (why: string): never => { throw new Error(`${file}: ${why}`); };
+  if (!v || typeof v !== 'object' || typeof v.about !== 'string' || !v.about.trim() || !Array.isArray(v.changes)) top('must return { about = "one sentence for the owner", changes = { ... } }');
+  if (!v.changes.length) top('has no changes'); if (v.changes.length > 5000) top(`has ${v.changes.length} changes; 5000 is the most`);
+  let cells = 0, volume = 0; const count: Record<string, number> = {};
+  const changes = v.changes.map((c: any, i: number) => {
+    const bad = (why: string): never => top(`change ${i + 1}${typeof c?.op === 'string' ? ` (${c.op})` : ''}: ${why}`); if (!c || typeof c !== 'object' || Array.isArray(c)) bad('must be a table with "op"');
+    const num = (x: unknown, most = 50_000): x is number => typeof x === 'number' && Number.isFinite(x) && Math.abs(x) <= most, three = (x: unknown, most?: number): x is number[] => Array.isArray(x) && x.length === 3 && x.every((y) => num(y, most));
+    const only = (...keys: string[]) => { const x = Object.keys(c).find((k) => k !== 'op' && !keys.includes(k)); if (x) bad(`does not know "${x}"; there are ${keys.join(', ')}`); };
+    const spot = (k: string): number[] => three(c[k]) ? c[k] : bad(`"${k}" is { x, y, z } in studs`), size = (most = 2048): number[] => three(c.size, most) && c.size.every((x: number) => x > 0) ? c.size : bad(`"size" is { x, y, z } in studs, each above 0 and at most ${most}`);
+    const cf = () => { const t = c.turn ?? 0; if (!num(t) && !three(t)) bad('"turn" is degrees around the up axis, or { x, y, z } degrees'); return [...spot('at'), ...turned(num(t) ? [0, t, 0] : t)]; };
+    const one = (x: unknown, from: string[], k = 'material'): string => typeof x === 'string' && from.includes(x) ? x : bad(`"${k}" is one of ${from.join(', ')}`);
+    const path = () => { const p = typeof c.path === 'string' ? c.path.split('.') : c.path; if (!Array.isArray(p) || !p.every((x) => typeof x === 'string' && x)) bad('"path" is like "Workspace.City.Tower", or a list of names when a name has a dot in it'); if (p[0] === 'Workspace') p.shift(); if (!p.length) bad('"path" has to name something inside Workspace'); if (c.near !== undefined) spot('near'); return { path: p, ...(c.near ? { near: c.near } : {}) }; };
+    const props = (x: any, need = false) => { const o: any = {}; if (!x || typeof x !== 'object' || Array.isArray(x)) bad('"properties" is a table'); for (const [k, y] of Object.entries<any>(x)) {
+      if (k === 'Color') o.Color = Array.isArray(y) && y.length === 3 && y.every((n) => num(n, 255) && n >= 0) ? y.map((n) => n / 255) : bad('"Color" is { r, g, b } from 0 to 255'); else if (k === 'Material') o.Material = one(y, SOLID, 'Material');
+      else if (k === 'Transparency' || k === 'Reflectance') o[k] = num(y, 1) && y >= 0 ? y : bad(`"${k}" is from 0 to 1`); else if (k === 'CanCollide' || k === 'CastShadow') o[k] = typeof y === 'boolean' ? y : bad(`"${k}" is true or false`);
+      else if (k === 'Size') o.Size = three(y, 2048) && y.every((n) => n > 0) ? y : bad('"Size" is { x, y, z }'); else if (k === 'Name') o.Name = typeof y === 'string' && y && y.length <= 100 ? y : bad('"Name" is a text'); else bad(`cannot set "${k}"; there are Color, Material, Transparency, Reflectance, CanCollide, CastShadow, Size and Name`); }
+      if (need && !Object.keys(o).length) bad('"properties" is empty'); return o; };
+    count[c.op] = (count[c.op] ?? 0) + 1;
+    switch (c.op) {
+      case 'fill': { only('shape', 'at', 'size', 'turn', 'material'); const shape = one(c.shape ?? 'block', ['block', 'ball', 'cylinder', 'wedge'], 'shape'), s = size(); volume += s[0] * s[1] * s[2]; return { op: 'fill', shape, cf: cf(), size: s, material: one(c.material, GROUND) }; }
+      case 'heights': {
+        only('corner', 'step', 'rows', 'base', 'clear', 'material', 'under', 'mode'); if (!Array.isArray(c.corner) || c.corner.length !== 2 || !c.corner.every((x: unknown) => num(x))) bad('"corner" is { x, z } of the first height');
+        if (![4, 8, 16, 32].includes(c.step)) bad('"step" is 4, 8, 16 or 32 studs between two heights'); const r = c.rows; if (!Array.isArray(r) || r.length < 2 || !Array.isArray(r[0]) || r[0].length < 2 || r.some((x: any) => !Array.isArray(x) || x.length !== r[0].length)) bad('"rows" is a list of rows along x, one for each step along z, all of the same length, at least 2 by 2');
+        if (!r.every((x: any[]) => x.every((h) => h === false || num(h, 4000)))) bad('a height is a number, or false to leave the ground there as it is'); if (!num(c.base, 4000)) bad('"base" is the height the ground is filled from'); if (c.clear !== undefined && !num(c.clear, 4000)) bad('"clear" is the height up to which old ground above the new one is taken away');
+        const highest = r.flat().reduce((m: number, h: any) => h === false ? m : Math.max(m, h), c.clear ?? c.base); if (r.flat().some((h: any) => h !== false && h < c.base)) bad('"base" has to be below every height'); const n = (r.length - 1) * (r[0].length - 1) * (c.step / 4) ** 2; cells += n; volume += n * 16 * (highest - c.base);
+        return { op: 'heights', corner: c.corner, step: c.step, rows: r, base: c.base, ...(c.clear !== undefined ? { clear: c.clear } : {}), material: one(c.material, GROUND), ...(c.under !== undefined ? { under: one(c.under, GROUND, 'under') } : {}), mode: one(c.mode ?? 'set', ['set', 'raise'], 'mode') }; }
+      case 'repaint': { only('from_corner', 'to_corner', 'from', 'material'); const a = spot('from_corner'), b = spot('to_corner'), lo = a.map((x, k) => Math.min(x, b[k])), hi = a.map((x, k) => Math.max(x, b[k])); volume += hi.reduce((m, x, k) => m * (x - lo[k]), 1); return { op: 'repaint', lo, hi, from: one(c.from, GROUND, 'from'), material: one(c.material, GROUND) }; }
+      case 'remove': only('path', 'near'); return { op: 'remove', ...path() };
+      case 'move': only('path', 'near', 'at', 'turn', 'by'); if (c.by !== undefined && c.at !== undefined) bad('give "at" with "turn", or only "by"'); return { op: 'move', ...path(), ...(c.by !== undefined ? { by: spot('by') } : { cf: cf() }) };
+      case 'copy': only('path', 'near', 'at', 'turn', 'name'); if (c.name !== undefined && (typeof c.name !== 'string' || !c.name)) bad('"name" is a text'); return { op: 'copy', ...path(), cf: cf(), ...(c.name ? { name: c.name } : {}) };
+      case 'set': only('path', 'near', 'properties', 'inside'); return { op: 'set', ...path(), properties: props(c.properties, true), ...(c.inside ? { inside: true } : {}) };
+      case 'part': only('name', 'shape', 'at', 'size', 'turn', 'properties'); if (typeof c.name !== 'string' || !c.name) bad('"name" is a text'); return { op: 'part', name: c.name, shape: one(c.shape ?? 'Block', ['Block', 'Ball', 'Cylinder', 'Wedge', 'CornerWedge'], 'shape'), cf: cf(), properties: { Material: 'SmoothPlastic', ...props(c.properties ?? {}), Size: size() } };
+      default: return bad('"op" is one of fill, heights, repaint, remove, move, copy, set, part');
+    }
+  });
+  if (cells > 1_000_000) top('shapes more than 16 million square studs of ground at once; split it into several files'); if (volume > 8e8) top('fills too much ground at once; split it into several files, or raise "base"');
+  const n = (k: string) => count[k] ?? 0, ground = n('fill') + n('heights') + n('repaint'), says = [ground && `changes the ground in ${list(ground, 'step')}`, n('part') && `adds ${list(n('part'), 'part')}`, n('copy') && `copies ${list(n('copy'), 'thing')}`, n('move') && `moves ${list(n('move'), 'thing')}`, n('set') && `changes how ${list(n('set'), 'thing looks', 'things look')}`, n('remove') && `removes ${list(n('remove'), 'thing')}`].filter(Boolean).join(', ');
+  return { about: v.about.trim().slice(0, 300), changes, says };
+}
+
+const made = new Map<string, MapChange>();
+/** All map changes of a game folder, in the order they are made. */
+export async function mapChanges(dir: string): Promise<MapChange[]> {
+  const at = join(dir, MAPS), out: MapChange[] = [];
+  for (const f of existsSync(at) ? readdirSync(at, { withFileTypes: true }).filter((x) => x.isFile() && /\.luau$/i.test(x.name)).map((x) => x.name).sort() : []) {
+    const path = `${MAPS}/${f}`; if (!FILE.test(f)) throw new Error(`${path}: name it like 01-Hills.luau, with the next free number. Files it needs go in another folder.`);
+    const files = needs(dir, path), id = createHash('sha1').update(JSON.stringify(files)).digest('hex'); let m = made.get(id);
+    if (!m) {
+      const r = await runLuau(`${JSON_OUT}return "${MARK}" .. out(require("${path}"), 0)`, files), i = r.text.lastIndexOf(MARK); if (!r.ok || i < 0) throw new Error(`${path}: ${r.text.slice(0, 1500)}`);
+      const c = checkMap(path, JSON.parse(r.text.slice(i + MARK.length))); m = { name: f.replace(/\.luau$/i, ''), key: createHash('sha1').update(JSON.stringify(c.changes)).digest('hex').slice(0, 16), ...c };
+      if (made.size > 60) made.clear(); made.set(id, m);
+    }
+    out.push(m);
+  }
+  return out;
+}

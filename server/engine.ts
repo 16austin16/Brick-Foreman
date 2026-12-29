@@ -18,6 +18,7 @@ import { deskFile, type Desk } from './desk.ts';
 import { CAN_DO, LUAU, BRIEFLY, IMAGE_MAKER, MODELING, NO_STUDIO, ORCHESTRATOR, REVIEWER, ROLE_NAMES, STUDY, WITH_STUDIO, WORKER } from './prompts.ts';
 import { SIGNED_OUT, SIGNED_OUT_CODEX, type AgentEvent, type AppTool, type Limit, type RunHandle, type Runner } from './runner.ts';
 import { luauTool } from './luau.ts';
+import { isMap, mapChanges, MAPS } from './mapchange.ts';
 import { openRules, type Rule, type RulePlan } from './rules.ts';
 import { atLeastXhigh, EFFORTS, MAX_AGENTS, openSettings, PROVIDER_NAMES, type Ai, type Kind, type Model, type Provider, type Settings } from './settings.ts';
 import { record, usage, type Used, type PlanLimit } from './usage.ts';
@@ -606,6 +607,9 @@ export class Engine extends EventEmitter {
       }, ...(t.role === 'scripter' ? [{
         ...luauTool(dir),
       }, {
+        name: 'check_map_changes', description: `Reads the files in ${MAPS} the way the app does, and says what is wrong or what they will do. Then look at them with open_studio.`, schema: {},
+        run: async () => (await mapChanges(dir)).map((m) => `${m.name}: ${m.about} It ${m.says}.`).join('\n') || `There is nothing in ${MAPS} yet.`,
+      }, {
         name: 'world_models', description: `The models of this game with their sizes, and where ${PLACEMENTS} puts them now. Also checks that file.`, schema: {}, run: async () => describeWorld(dir, game.path),
       }] : []), {
         name: 'submit_for_review', description: 'Hand your finished work to the owner for review.',
@@ -860,6 +864,10 @@ export class Engine extends EventEmitter {
       const list = placementsIn(dir); checkPlacements(list, placeable(dir, this.game(t.game_id).path)); const kinds = new Set(list.map((p) => p.model)).size;
       checks.push(`${list.length} model${list.length === 1 ? '' : 's'} placed in the world, of ${kinds} kind${kinds === 1 ? '' : 's'}; all of them exist`);
     }
+    if (files.some((x) => isMap(x.path) && x.status !== 'D')) {
+      const old = files.find((x) => isMap(x.path) && x.status !== 'A' && x.status !== 'D'); if (old) throw new Error(`${old.path} is approved already and may be in the owner's place, so it has to stay as it is. Put it back, and hand in the further change as a new file with the next number.`);
+      const all = await mapChanges(dir); for (const f of files.filter((x) => isMap(x.path) && x.status === 'A')) { const m = all.find((x) => `${MAPS}/${x.name}.luau`.toLowerCase() === f.path.toLowerCase()); if (m) checks.push(`Map change ${m.name}: ${m.about} It ${m.says}.`); }
+    }
     const players = files.filter((x) => x.path.startsWith(`${PLAYERS}/`) && x.status !== 'D').map((x) => x.path.slice(PLAYERS.length + 1));
     for (const f of players) { if (!/^[^/]+\.json$/.test(f)) throw new Error(`${PLAYERS} is only for test players, one .json file each. Remove ${f}.`); openPlayer(dir, f.slice(0, -5)); }
     if (players.length) checks.push(`${players.length} test player${players.length === 1 ? '' : 's'} to try it as: ${players.map((f) => f.slice(0, -5)).join(', ')}`);
@@ -1039,9 +1047,10 @@ export class Engine extends EventEmitter {
       const files = [...gameModels(dir), ...gameModels(game.path)], list = placementsIn(dir), used = files.filter((f, i) => files.findIndex((x) => x.name === f.name) === i && list.some((p) => p.model === f.name)), keys = tests.saves.offer(slot, used.map((f) => f.path));
       if (list.length || existsSync(join(game.path, PLACEMENTS))) stands = { url: tests.url, key: tests.saves.key(slot), placed: list.flatMap(({ name, model, cf, scale, as }) => { const f = used.find((x) => x.name === model); return f ? [{ name, model, key: keys.get(f.path)!, cf, scale, as }] : []; }) };
     } catch { /* handing in says what is wrong with the list */ }
-    if (map !== 'copy') { if (found) writeFileSync(`${out}.rbxlx`, xml); if (!stands?.placed.length) return { path: `${out}.rbxlx`, saves: found, map, file: own }; writeFileSync(`${out}.luau`, placeScript(name, [], [], false, stands)); return { path: `${out}.rbxlx`, script: `${out}.luau`, saves: found, map, file: own }; }
+    const maps = await mapChanges(dir);
+    if (map !== 'copy') { if (found) writeFileSync(`${out}.rbxlx`, xml); if (!stands?.placed.length && !maps.length) return { path: `${out}.rbxlx`, saves: found, map, file: own }; writeFileSync(`${out}.luau`, placeScript(name, [], [], false, stands, maps)); return { path: `${out}.rbxlx`, script: `${out}.luau`, saves: found, map, file: own }; }
     await this.buildLit(game.path, `${out}-before.rbxlx`); const before = readPlace(readFileSync(`${out}-before.rbxlx`, 'utf8')).items; for (const f of [`${out}-before.rbxlx`, `${out}.rbxlx`]) rmSync(f, { force: true });
-    copyFileSync(own, `${out}.rbxl`); writeFileSync(`${out}.luau`, placeScript(name, readPlace(xml).items, before, found, stands));
+    copyFileSync(own, `${out}.rbxl`); writeFileSync(`${out}.luau`, placeScript(name, readPlace(xml).items, before, found, stands, maps));
     return { path: `${out}.rbxl`, script: `${out}.luau`, saves: found, map, saved: statSync(own).mtimeMs, file: own };
   }
   /** One version to try in Studio, with test data where the game uses datastores. A game whose map is not in its files is tried in a copy of the place saved next to them, which `script` turns into this version. */
@@ -1187,6 +1196,7 @@ export function describe(tool: string, i: any, dir: string): string {
     case 'delete_file': return `Deleting ${file(i.path)}`;
     case 'ask_owner': return `Asking you: ${i.question}`;
     case 'submit_for_review': return 'Handing the work in';
+    case 'check_map_changes': return 'Checking the map change';
     case 'run_luau': return 'Running a calculation';
     case 'nothing_to_change': return 'Reporting that nothing has to change';
     case 'finish_check': return 'Giving its verdict';

@@ -5,6 +5,7 @@
 --   * A script you changed here is left alone until you say otherwise.
 --   * Approved models are put where the game says. One you moved, or took out, stays as you left it until the game has a new place for it.
 --   * Models are added when you click "Add models", because Roblox stores their meshes in your account.
+--   * Approved changes to the map wait until you click "Put it in". Each is one step in Undo.
 --   * Models a game had before you imported it count as already in your place.
 -- It only talks to the app on this computer and never sends your place anywhere.
 
@@ -36,6 +37,8 @@ local latest: any = nil -- the newest version of the game the app sent
 local edited: { string } = {} -- scripts changed here, not overwritten
 local waiting: { any } = {} -- models that are not in the place yet
 local assumed = 0 -- models from before the import, taken as already in this place
+local maps: { any } = {} -- approved changes to the map that are not in this place yet
+local sureMap = "" -- the one the owner clicked once
 local missing: { string } = {} -- placed in the game, but not in this place
 local due = false -- models still have to be put in the world
 local keepWorld = false -- the owner just connected a place of their own: its map is theirs
@@ -341,6 +344,33 @@ local function record(name: string, fn: () -> boolean): boolean
 	return true
 end
 
+-- ------------------------------------------------------------------ changes to the map
+local applyMap = (function() __MAPS__ end)()
+local MAPS_DONE = "GameMakerMaps" -- on ServerStorage: which map changes are in this place
+local function mapsDone(): any
+	local ok, done = pcall(function() return HttpService:JSONDecode(ServerStorage:GetAttribute(MAPS_DONE) or "{}") end)
+	return if ok and type(done) == "table" then done else {}
+end
+local function findMaps()
+	local done = mapsDone()
+	maps = {}
+	for _, m in if latest and latest.maps then latest.maps else {} do if not done[m.name] then table.insert(maps, m) end end
+end
+local function putMap(m: any)
+	if busy then return end
+	busy, sureMap, note = true, "", "Changing the map: " .. m.about
+	render()
+	local d, err = get("/map", { game = ServerStorage:GetAttribute(MARK) :: string, name = m.name, key = m.key })
+	if not d then note = err or "" else
+		local ok, done = pcall(record, "Map change " .. m.name, function() applyMap(d) return true end)
+		note = if not ok then "The map was not changed: " .. tostring(done) elseif not done then "Studio was busy with another change. Click again." else ""
+	end
+	busy = false
+	if note ~= "" then warn("[Brick Foreman] " .. note) end
+	findMaps()
+	render()
+end
+
 -- ------------------------------------------------------------------ models
 local function shelf(): Instance
 	local f = ReplicatedStorage:FindFirstChild("Models")
@@ -592,6 +622,29 @@ render = function()
 		row("TextLabel", "They go into ReplicatedStorage, Models. Their meshes and pictures are uploaded to your Roblox account. If the game does not need some of them, say so in Brick Foreman, under Open game in Studio.")
 		if not busy then row("TextButton", if #waiting == 1 then "Add 1 model" else "Add " .. #waiting .. " models").Activated:Connect(addModels) end
 	end
+	for _, m in maps do
+		row("TextLabel", "Map change: " .. m.about, true)
+		if sureMap == m.name then
+			row("TextLabel", "Save a copy of your place first: File, Download a Copy. This " .. m.says .. ". It is one step in Undo until you close Studio.")
+			row("TextButton", "I have a copy, change my map").Activated:Connect(function() putMap(m) end)
+			row("TextButton", "Not now").Activated:Connect(function() sureMap = "" render() end)
+		else
+			row("TextLabel", "Approved, but not in this place yet. Nothing changes until you click.")
+			if not busy then
+				row("TextButton", "Put it in").Activated:Connect(function() sureMap = m.name render() end)
+				row("TextButton", "My map already has this").Activated:Connect(function()
+					record("Map change " .. m.name .. " is here", function()
+						local done = mapsDone()
+						done[m.name] = m.key
+						ServerStorage:SetAttribute(MAPS_DONE, HttpService:JSONEncode(done))
+						return true
+					end)
+					findMaps()
+					render()
+				end)
+			end
+		end
+	end
 	if assumed > 0 then
 		row("TextLabel", (if assumed == 1 then "1 model was" else assumed .. " models were") .. " in the game when you imported it, so " .. (if assumed == 1 then "it counts" else "they count") .. " as already in this place.")
 		row("TextButton", if assumed == 1 then "It is not in this place" else "They are not in this place").Activated:Connect(function() ServerStorage:SetAttribute(NOT_HERE, true) findModels() render() end)
@@ -620,7 +673,7 @@ render = function()
 	end
 	row("TextButton", "Disconnect this place").Activated:Connect(function()
 		ServerStorage:SetAttribute(MARK, nil)
-		rev, latest, edited, waiting, missing, due, note = "", nil, {}, {}, {}, false, ""
+		rev, latest, edited, waiting, maps, missing, due, note = "", nil, {}, {}, {}, {}, false, ""
 		render()
 	end)
 end
@@ -636,10 +689,12 @@ tick = function()
 	local mark = ServerStorage:GetAttribute(MARK)
 	if type(mark) ~= "string" or busy or asking then return end
 	asking = true
-	local before = rev .. note .. assumed .. "/" .. #waiting .. #edited .. "/" .. #missing
+	local before = rev .. note .. assumed .. "/" .. #waiting .. #edited .. "/" .. #missing .. "/" .. #maps
+	local mapNames = {}
+	for _, m in maps do table.insert(mapNames, m.name) end
 	local names = {}
 	for i = 1, math.min(#waiting, 150) do names[i] = waiting[i].name end
-	local v, err = get("/sync", { game = mark, rev = rev, edited = table.concat(edited, "\n"), models = tostring(#waiting), waiting = table.concat(names, "\n"), note = note })
+	local v, err = get("/sync", { game = mark, rev = rev, edited = table.concat(edited, "\n"), models = tostring(#waiting), waiting = table.concat(names, "\n"), maps = table.concat(mapNames, "\n"), note = note })
 	asking = false
 	if ServerStorage:GetAttribute(MARK) ~= mark or busy then return end
 	if not v then
@@ -666,7 +721,8 @@ tick = function()
 		end
 	end
 	findModels()
-	if before ~= rev .. note .. assumed .. "/" .. #waiting .. #edited .. "/" .. #missing then render() end
+	findMaps()
+	if before ~= rev .. note .. assumed .. "/" .. #waiting .. #edited .. "/" .. #missing .. "/" .. #maps then render() end
 end
 
 local alive = true

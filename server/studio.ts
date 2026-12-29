@@ -11,13 +11,14 @@ import type { Db, Game } from './db.ts';
 import { readGlb, type Model } from './glb.ts';
 import * as g from './git.ts';
 import { readPlace, type Item } from './place.ts';
+import { mapChanges, type MapChange } from './mapchange.ts';
 import { placementsIn, type Placement } from './placing.ts';
 
 export const STUDIO_PORT = 4879;
 const FILE = 'BrickForeman.lua', OLD_FILE = 'RobloxGameMaker.lua'; // the app's name until 28 December 2026
-interface Version { rev: string; /** What changed scripts were before, see earlier(). */ before: string[]; items: Item[]; skipped: string[]; models: { name: string; key: string; path: string; /** It was in the game before it was imported. */ old?: boolean }[]; /** Left out when the file cannot be read: then nothing is moved. */ placed?: Placement[]; problems: string[] }
-interface Seen { at: number; edited: string[]; models: number; /** Which ones; an older plugin only says how many. */ waiting: string[]; note: string }
-export interface StudioState { /** Games that saved something while a version was tried. */ testData: number[]; installed: boolean; problem: string; connected: { game: number; edited: string[]; models: number; waiting: string[]; /** The owner said the game does not need these. */ unneeded: string[]; note: string }[] }
+interface Version { rev: string; /** What changed scripts were before, see earlier(). */ before: string[]; items: Item[]; skipped: string[]; models: { name: string; key: string; path: string; /** It was in the game before it was imported. */ old?: boolean }[]; /** Left out when the file cannot be read: then nothing is moved. */ placed?: Placement[]; maps: MapChange[]; problems: string[] }
+interface Seen { at: number; edited: string[]; models: number; /** Which ones; an older plugin only says how many. */ waiting: string[]; /** Approved map changes that are not in the place yet. */ maps: string[]; note: string }
+export interface StudioState { /** Games that saved something while a version was tried. */ testData: number[]; installed: boolean; problem: string; connected: { game: number; edited: string[]; models: number; waiting: string[]; maps: string[]; /** The owner said the game does not need these. */ unneeded: string[]; note: string }[] }
 
 /** A place file that says nothing about its lighting counts as an old "Compatibility" one, and Studio shows a message about that each time.
  *  So places get Roblox's current lighting, unless the game chose its own. Syncing leaves this out: plugins may not set it. */
@@ -91,7 +92,7 @@ export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; p
   const own: { key: string; id: string } = saved ? JSON.parse(saved.value) : { key: randomBytes(24).toString('hex'), id: randomBytes(5).toString('hex') };
   if (!saved) db.run(`INSERT INTO settings(key, value) VALUES('studio', ?)`, JSON.stringify(own));
   const saves = testSaves(cfg.dataDir, own.key, () => d.onChange());
-  const source = () => readFileSync(new URL('./studio-plugin.luau', import.meta.url), 'utf8').replace('__PORT__', String(port)).replace('__KEY__', own.key);
+  const source = () => readFileSync(new URL('./studio-plugin.luau', import.meta.url), 'utf8').replace('__PORT__', String(port)).replace('__KEY__', own.key).replace('__MAPS__', () => readFileSync(new URL('./map-apply.luau', import.meta.url), 'utf8'));
   const installed = () => { try { return readFileSync(target, 'utf8').includes(own.key); } catch { return false; } };
   const mark = (id: number) => `${own.id}-${id}`, seen = new Map<number, Seen>(); let problem = '';
   const game = (m: string | null) => { const id = m?.startsWith(`${own.id}-`) ? Number(m.slice(own.id.length + 1)) : NaN; return Number.isInteger(id) ? db.get<Game>('SELECT * FROM games WHERE id=?', id) : undefined; };
@@ -136,8 +137,9 @@ export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; p
         const read = readPlace(readFileSync(out, 'utf8')), m = modelsIn(x.path);
         if (await head(x) !== before && i < 5) continue; // something was approved while this was being read
         let placed: Placement[] | undefined; try { placed = placementsIn(x.path); } catch (e: any) { m.problems.push(e.message); }
+        let maps: MapChange[] = []; try { maps = await mapChanges(x.path); } catch (e: any) { m.problems.push(e.message); }
         const own = modelsBefore(db, x);
-        const v = { rev: before, before: await earlier(x), ...read, models: m.found.map((y) => ({ ...y, old: own.has(y.key) })), placed, problems: m.problems }; versions.set(x.id, v); return v;
+        const v = { rev: before, before: await earlier(x), ...read, models: m.found.map((y) => ({ ...y, old: own.has(y.key) })), placed, maps, problems: m.problems }; versions.set(x.id, v); return v;
       }
     })().finally(() => making.delete(x.id)));
     return making.get(x.id)!;
@@ -170,11 +172,12 @@ export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; p
       const x = game(q.get('game')); if (!x) return json(res, 404, { error: 'This place belongs to a game that is not in this copy of Brick Foreman', unknown: true });
       if (url.pathname === '/sync') {
         const v = await version(x), old = seen.get(x.id), give = offered(x.id, v);
-        const now: Seen = { at: Date.now(), edited: (q.get('edited') ?? '').split('\n').filter(Boolean).slice(0, 50), models: Math.max(0, Number(q.get('models')) || 0), waiting: (q.get('waiting') ?? '').split('\n').filter((n) => give.models.some((m) => m.name === n)), note: (q.get('note') ?? '').slice(0, 300) };
+        const now: Seen = { at: Date.now(), edited: (q.get('edited') ?? '').split('\n').filter(Boolean).slice(0, 50), models: Math.max(0, Number(q.get('models')) || 0), waiting: (q.get('waiting') ?? '').split('\n').filter((n) => give.models.some((m) => m.name === n)), maps: (q.get('maps') ?? '').split('\n').filter((n) => v.maps.some((m) => m.name === n)), note: (q.get('note') ?? '').slice(0, 300) };
         seen.set(x.id, now); if (!old || JSON.stringify({ ...old, at: 0 }) !== JSON.stringify({ ...now, at: 0 })) d.onChange();
-        return json(res, 200, q.get('rev') === give.rev ? { rev: give.rev } : { rev: give.rev, name: x.name, before: v.before, items: v.items, skipped: v.skipped, problems: v.problems, models: give.models.map(({ name, key, old }) => ({ name, key, ...(old ? { old } : {}) })), placed: v.placed });
+        return json(res, 200, q.get('rev') === give.rev ? { rev: give.rev } : { rev: give.rev, name: x.name, before: v.before, items: v.items, skipped: v.skipped, problems: v.problems, models: give.models.map(({ name, key, old }) => ({ name, key, ...(old ? { old } : {}) })), placed: v.placed, maps: v.maps.map(({ name, key, about, says }) => ({ name, key, about, says })) });
       }
       const key = q.get('key') ?? '', part = q.get('part') ?? '';
+      if (url.pathname === '/map') { const m = (await version(x)).maps.find((y) => y.name === q.get('name') && y.key === key); return m ? json(res, 200, { name: m.name, key: m.key, changes: m.changes }) : json(res, 404, { error: 'That map change is no longer the same. Try again.' }); }
       if (url.pathname === '/model') return json(res, 200, { pieces: (await model(x, key)).pieces });
       if (url.pathname === '/mesh') { const m = (await model(x, key)).meshes.get(part); return m ? json(res, 200, m) : json(res, 404, { error: 'No such mesh' }); }
       if (url.pathname === '/image') { const m = (await model(x, key)).images.get(part); return m ? json(res, 200, { w: m.w, h: m.h, rgba: m.rgba.toString('base64') }) : json(res, 404, { error: 'No such picture' }); }
