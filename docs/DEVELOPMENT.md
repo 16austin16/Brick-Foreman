@@ -46,6 +46,10 @@ A game is a Rojo project with git history. Each task gets its own git worktree i
 - The plugin tells the app which shapes are on Roblox (`data/uploaded.json`). Test copies use those, so they also show while playing. Shapes that were not added yet only show in Edit.
 - `create_task` refuses a complicated model without `references`, pictures of the real thing, unless the orchestrator says why none are needed.
 
+## When an agent runs out of steps
+
+One run of an agent has 150 steps (`maxTurns`); a step is one answer of the model, however many tools it uses in it. Codex has no such count, so there it is three tool calls per step. With 25 and with 8 steps left, the agent hears after its next tool call that it should hand in what it has (`stepWarnings` in `server/runner.ts`, `nearEnd` in `server/engine.ts`). Work it handed in before the end counts. If it still runs out, the task shows as failed, its files and conversation are kept, and Resume gives it new steps.
+
 ## Agents in Studio
 
 Code: `server/desk.ts`; tests: `test/desk.test.ts`. Each agent gets its own Studio window with its own version, up to the number of agents that may work at once. Windows are started one after another, because two that start at the same moment get in each other's way and one never connects. Once open, they are used at the same time. When less than about 7 GB of memory is free, the next agent waits. The places are not published, so DataStores, purchases and web requests do not work there.

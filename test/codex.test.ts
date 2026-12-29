@@ -50,12 +50,13 @@ test('a Codex agent has only our tools, every call passes the gate, and it can b
   assert.deepEqual((asked.at(-1).tools ?? []).map((t: any) => t.name ?? t.type).sort(), names);
   during = () => assert.ok(handle.push('Also make it blue')); steps.push(call('submit_for_review', { summary: 'x' }, 6)); assert.equal((await go('Third', (id as any).id)).error, undefined);
   assert.deepEqual(events.filter((e) => e.kind === 'read'), [{ kind: 'read', texts: ['Also make it blue'] }], 'the app hears that a message sent meanwhile was handed over'); assert.match(JSON.stringify(asked.at(-1).input), /Also make it blue/);
+  const near: string[] = []; for (let i = 0; i < 10; i++) steps.push(call('Read', { file_path: i === 8 ? 'none.luau' : 'a.luau' }, 20 + i)); await run({ cwd: dir, prompt: 'Many', system: 'x', model: 'gpt-test', maxTurns: 4, files: ['Read'], gate: makeGate(dir, { write: true }), tools: [], onEvent: () => {}, nearEnd: (left) => { near.push(`${left}`); return 'Hand in now.'; } }).done; assert.deepEqual(near, ['3']); assert.equal(JSON.stringify(asked.at(-1).input).split('Hand in now.').length, 2, 'told once, also when that call failed');
   steps.push('used up'); const none = await go('Fourth', (id as any).id); assert.equal(none.ok, false); assert.deepEqual(none.limit, { resets: null }, none.error);
 });
 
 test('sessions Codex itself wrote are read right', { skip: !exe && 'Codex is not downloaded' }, async () => {
-  const home = join(root, 'codex'), list = await codexSessions(home); assert.deepEqual(list.map((s) => [s.cwd, s.summary]), [[join(root, 'game'), 'Do the task']]);
-  assert.deepEqual((await codexSaid(list[0].sessionId, home))!.map((x) => `${x.role}: ${x.text}`), ['user: Do the task', 'assistant: Finished.', 'user: One more thing', 'assistant: Finished.', 'user: Third', 'user: Also make it blue', 'assistant: Finished.', 'user: Fourth']);
+  const home = join(root, 'codex'), list = await codexSessions(home); assert.deepEqual(list.map((s) => [s.cwd, s.summary]), [[join(root, 'game'), 'Many'], [join(root, 'game'), 'Do the task']], 'newest first');
+  assert.deepEqual((await codexSaid(list[1].sessionId, home))!.map((x) => `${x.role}: ${x.text}`), ['user: Do the task', 'assistant: Finished.', 'user: One more thing', 'assistant: Finished.', 'user: Third', 'user: Also make it blue', 'assistant: Finished.', 'user: Fourth']);
 });
 
 test('how full the plan is comes from Codex, and an account without a plan has none', { skip: !exe && 'Codex is not downloaded', timeout: 60_000 }, async () => {

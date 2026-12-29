@@ -14,6 +14,8 @@ export type AgentEvent =
 export interface RunOptions {
   cwd: string; prompt: string; resume?: string; system: string; model: string; maxTurns: number; files: string[];
   tools: AppTool[]; mcp?: Record<string, McpServerConfig>; gate: Gate; hidden?: string[]; effort?: string; onEvent: (e: AgentEvent) => void;
+  /** What to tell it when few steps are left, once in good time and once right before the end. Nothing is said when this gives nothing. */
+  nearEnd?: (left: number, last: boolean) => string;
 }
 export interface RunResult { ok: boolean; stopped: boolean; error?: string; /** The conversation to go on with is gone: Claude Code clears away old ones by itself. */ lost?: boolean; /** Of the whole session, earlier runs included. */ used?: Total; /** It ended because the plan's usage is used up. */ limit?: Limit; undelivered: string[] }
 /** When it is back, if they said so, and the one kind of model it is about. */
@@ -25,6 +27,12 @@ export const GONE = /no conversation found|no rollout found/i;
 export interface RunHandle { push(text: string): boolean; stop(): void; done: Promise<RunResult> }
 export type Runner = (o: RunOptions) => RunHandle;
 
+export const OUT_OF_STEPS = 'Reached the step limit for one run.';
+/** Says when to warn: with 25 and with 8 steps left, earlier in proportion for short runs. `per` is how many counted things make one step. */
+export function stepWarnings(max: number, say: RunOptions['nearEnd'], per = 1) {
+  const soon = Math.min(25, Math.floor(max / 4)), last = Math.min(8, Math.floor(max / 10)); let told = 0;
+  return (used: number) => { const left = max * per - used, now = left <= last * per ? 2 : left <= soon * per ? 1 : 0; if (now <= told) return ''; told = now; return say?.(Math.max(left, 0), now === 2) ?? ''; };
+}
 export const SIGNED_OUT = 'You are not signed in to Claude.', SIGNED_OUT_CODEX = 'You are not signed in to Codex.';
 
 /** Agents get a clean environment: when the app is started from another Claude session, that session's settings must not leak in. */
@@ -76,8 +84,11 @@ export const claudeRunner = (program: ClaudeProgram): Runner => (o) => {
   const abort = new AbortController();
   const queue: string[] = [];
   let open = true, stopped = false, turnOver = false, wake = () => {}, used: Total | undefined, asking: ReturnType<typeof query> | undefined, refused: Limit | undefined;
+  let answers = new Set<string>(), warn = stepWarnings(o.maxTurns, o.nearEnd); // a step is one answer of the model, however many tools it uses
 
   const hand = () => { const texts = queue.splice(0); o.onEvent({ kind: 'read', texts }); return texts.join('\n\n'); };
+  /** What it hears after a tool call: new messages, and that few steps are left. */
+  const tell = () => [warn(answers.size), queue.length ? `New message for you, sent while you were working:\n${hand()}` : ''].filter(Boolean).join('\n\n');
   // One message starts the turn. Messages that arrive meanwhile are handed over after the agent's next tool call
   // (the hook below); any still left when the turn ends start another turn.
   async function* input() {
@@ -112,8 +123,8 @@ export const claudeRunner = (program: ClaudeProgram): Runner => (o) => {
                 ? { hookEventName: 'PreToolUse', permissionDecision: 'allow', ...(v.input ? { updatedInput: v.input } : {}) }
                 : { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: v.reason } };
             }] }],
-            PostToolUse: [{ hooks: [async () => queue.length
-              ? { hookSpecificOutput: { hookEventName: 'PostToolUse' as const, additionalContext: `New message for you, sent while you were working:\n${hand()}` } } : {}] }],
+            PostToolUse: [{ hooks: [async () => { const text = tell(); return text ? { hookSpecificOutput: { hookEventName: 'PostToolUse' as const, additionalContext: text } } : {}; }] }],
+            PostToolUseFailure: [{ hooks: [async () => { const text = tell(); return text ? { hookSpecificOutput: { hookEventName: 'PostToolUseFailure' as const, additionalContext: text } } : {}; }] }],
           },
         },
       });
@@ -128,6 +139,7 @@ export const claudeRunner = (program: ClaudeProgram): Runner => (o) => {
           if (m.event.type === 'content_block_delta' && m.event.delta.type === 'text_delta') o.onEvent({ kind: 'delta', text: m.event.delta.text });
         } else if (m.type === 'assistant') {
           limited = m.error === 'rate_limit'; if (!m.error) refused = undefined; // extra usage may let it go on
+          if (m.message.id) answers.add(m.message.id);
           for (const b of m.message.content) {
             if (b.type === 'text' && b.text.trim() && !m.error) o.onEvent({ kind: 'text', text: b.text });
             if (b.type === 'tool_use') o.onEvent({ kind: 'tool', name: b.name, input: b.input });
@@ -143,14 +155,15 @@ export const claudeRunner = (program: ClaudeProgram): Runner => (o) => {
           }
         } else if (m.type === 'result') {
           if (m.total_cost_usd) used = totals(m.total_cost_usd, m.modelUsage);
-          error = m.subtype !== 'success' ? (m.subtype === 'error_max_turns' ? 'Reached the step limit for one run.' : m.errors?.join('\n') || m.subtype)
+          error = m.subtype !== 'success' ? (m.subtype === 'error_max_turns' ? OUT_OF_STEPS : m.errors?.join('\n') || m.subtype)
             : m.is_error ? m.result : limited && refused ? 'You have hit your limit.' : undefined;
           if (error || !queue.length) open = false;
+          answers = new Set(); warn = stepWarnings(o.maxTurns, o.nearEnd); // the count starts again with the next message
           turnOver = true;
           wake();
         }
       }
-    } catch (e: any) { if (!stopped) error = e?.message ?? String(e); }
+    } catch (e: any) { if (!stopped && error !== OUT_OF_STEPS) error = e?.message ?? String(e); } // Claude Code ends with an error of its own after that
     if (error && /authenticat|not logged in|\/login|OAuth|invalid (x-)?api.key/i.test(error)) error = SIGNED_OUT;
     open = false; wake();
     return { ok: !error && !stopped, stopped, error: stopped ? undefined : error, lost: !!o.resume && !stopped && GONE.test(error ?? ''), used, limit: error && !stopped && (refused || USED_UP.test(error)) ? { ...refused ?? { resets: null }, ...only(/your ([\w .-]*)limit/i.exec(error)?.[1] ?? '') } : undefined, undelivered: queue.splice(0) };

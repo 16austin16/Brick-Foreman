@@ -14,7 +14,7 @@ import { git } from '../server/git.ts';
 import { CLAUDE_MODELS, openSettings } from '../server/settings.ts';
 import { roblox } from '../server/roblox.ts';
 import { gameImages } from '../server/images.ts';
-import { SIGNED_OUT } from '../server/runner.ts';
+import { OUT_OF_STEPS, SIGNED_OUT } from '../server/runner.ts';
 import { record, usage } from '../server/usage.ts';
 import type { RunOptions, Runner, RunResult } from '../server/runner.ts';
 
@@ -245,6 +245,14 @@ test('work that was handed in just as its agent was stopped still reaches the re
   x.engine.stop(a); await x.until(a, 'stopped'); x.engine.resume(a); await x.until(a, 'review'); assert.equal(x.pending(a).version, 1); assert.equal((await x.engine.decide(x.pending(a).id, 'approve', '')).outcome, 'approved');
 });
 
+test('an agent near the end of its steps is told to hand in, and one that still runs out says so and can go on', async () => {
+  const heard: string[] = []; let again = false; const x = setup(async (o, use) => {
+    write(o, 'a.txt', String(Math.random())); o.onEvent({ kind: 'tool', name: 'Write', input: { file_path: 'a.txt' } }); if (/Slow/.test(o.prompt) && !again) throw new Error(OUT_OF_STEPS); if (again) return void await use('submit_for_review', SUB);
+    heard.push(o.nearEnd!(25, false), o.nearEnd!(8, true)); await use('submit_for_review', SUB); heard.push(o.nearEnd!(3, true)); throw new Error(OUT_OF_STEPS); });
+  const game = await x.engine.createGame('Steps'), a = x.add(game.id, 'Quick'); await x.until(a, 'review'); assert.match(heard[0], /about 25 steps[^]*Start nothing new[^]*submit_for_review[^]*still missing/); assert.match(heard[1], /Only about 8 steps[^]*submit_for_review now/); assert.equal(heard[2], '', 'nothing more once it handed in'); assert.equal(x.engine.task(a).error, null, 'what it handed in counts');
+  assert.equal(x.db.all(`SELECT id FROM events WHERE task_id=? AND text LIKE 'Heard that about%'`, a).length, 2);
+  const b = x.add(game.id, 'Slow'); await x.until(b, 'failed'); assert.match(x.engine.task(b).error!, /used up the steps[^]*kept[^]*resume/); again = true; x.engine.resume(b); await x.until(b, 'review');
+});
 test('a run that fails before it starts loses nothing', async () => {
   let down = false;
   const x = setup(async (o, use) => { if (down) throw new Error('not signed in'); o.onEvent({ kind: 'text', text: 'ok' }); write(o, 'a.txt', o.prompt); await use('submit_for_review', SUB); });

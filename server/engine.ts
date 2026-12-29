@@ -17,7 +17,7 @@ import { bigFiles, keepLarge, LEFT_OUT, leftOut, lostWork, type Large, largeWork
 import { PLAYERS, PLAYER_NAME, openPlayer, playerNames, readPlayer } from './testplayers.ts';
 import { deskFile, type Desk } from './desk.ts';
 import { CAN_DO, LUAU, BRIEFLY, IMAGE_MAKER, MODELING, NO_STUDIO, ORCHESTRATOR, REVIEWER, ROLE_NAMES, STUDY, WITH_STUDIO, WORKER } from './prompts.ts';
-import { SIGNED_OUT, SIGNED_OUT_CODEX, type AgentEvent, type AppTool, type Limit, type RunHandle, type Runner } from './runner.ts';
+import { OUT_OF_STEPS, SIGNED_OUT, SIGNED_OUT_CODEX, type AgentEvent, type AppTool, type Limit, type RunHandle, type Runner } from './runner.ts';
 import { luauTool } from './luau.ts';
 import { isMap, mapChanges, MAPS } from './mapchange.ts';
 import { openRules, type Rule, type RulePlan } from './rules.ts';
@@ -720,6 +720,11 @@ export class Engine extends EventEmitter {
         schema: { why: z.string().min(1).max(600).describe('One to three short plain sentences for the owner: what is already there, and anything they still must do or know') },
         run: async ({ why }) => { await this.unchanged(t.id); run.already = why.trim(); return 'Noted. End your turn now with one short sentence.'; },
       }],
+      nearEnd: (left, last) => {
+        if (run.submitted || run.already) return ''; this.event(t, 'step', `Heard that about ${left} steps are left, so it hands in what it has`);
+        return last ? `Only about ${left} steps are left before this run ends by itself. Call submit_for_review now with what you have, and say plainly what is missing or untested.`
+          : `This run ends by itself in about ${left} steps. What you have not handed in by then does not reach the owner. Start nothing new: bring what you have to a state that works, take out what is only half done, check it once${studio.length ? ', take the pictures it still needs' : ''}, and call submit_for_review. Say plainly in the summary what is still missing. The owner can ask for the rest, and then you go on with new steps.`;
+      },
       onEvent: (e) => { if (e.kind === 'text' || e.kind === 'tool') run.didAnything = true; this.onAgentEvent(t, e, dir, provider); },
     });
     this.live.set(t.id, { handle, since: run.startedAt }); this.changed(game.id);
@@ -728,6 +733,7 @@ export class Engine extends EventEmitter {
       if (tab) await this.d.vf.closeTab(tab, this.sourceFile(t.id)).catch((e) => this.event(t, 'problem', `Could not put its Vertex Forge tab away: ${e.message}`));
       const now = this.task(t.id), waiting = db.get(`SELECT id FROM questions WHERE task_id=? AND answer IS NULL`, t.id);
       if (r.limit) { this.usedUp(provider, r.limit); if (run.submitted || run.already || waiting) r.error = undefined; } // what it finished before that counts
+      if (r.error === OUT_OF_STEPS) r.error = run.submitted || run.already || waiting ? undefined : 'It used up the steps of one run before handing anything in. Its files and conversation are kept, and it goes on when you resume it';
       const unread = !!r.error && !run.didAnything; // it failed before reading anything, so it gets the same messages again
       const box = [...(unread ? inbox : []), ...r.undelivered.filter((x) => !x.startsWith(RULES)), ...JSON.parse(now.inbox)], late = r.undelivered.filter((x) => x.startsWith(RULES));
       const f: Partial<Task> = { inbox: JSON.stringify(box), ...(late.length ? { notes: JSON.stringify([...late, ...JSON.parse(now.notes || '[]')]) } : {}), run_ms: now.run_ms + Date.now() - run.startedAt, cost: now.cost + this.used({ who: 'agent', name: who.name, session: now.session_id, game: game.id, task: t.id }, who.ai, run.startedAt, r.used), ...(unread ? { session_id: t.session_id, provider: t.provider } : {}) };
