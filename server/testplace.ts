@@ -1,4 +1,5 @@
 // What makes one version of a game playable in Studio before it is approved: datastores that work, and the owner's own map.
+import { mapApply } from './store.ts';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -34,7 +35,7 @@ export interface Stands { url: string; key: string; placed: { name: string; mode
 export function placeScript(name: string, items: Item[], approved: Item[], saves: boolean, stands?: Stands, maps: { name: string; key: string; changes: any[] }[] = [], /** No sound, for the copies of agents. */ quiet = false) {
   const now = scripts(items), json = JSON.stringify({ name, items, gone: [...scripts(approved)].filter(([k]) => !now.has(k)).map(([, p]) => p), saves: saves && SAVES, stands, maps: maps.map(({ name, key, changes }) => ({ name, key, changes })), ...(quiet && { quiet: file('./mute.luau') }) });
   let eq = '='; while (json.includes(`]${eq}]`) || json.endsWith(`]${eq}`)) eq += '=';
-  return file('./test-place.luau').replace('__MAPS__', () => file('./map-apply.luau')).replace('__WORK__', () => `[${eq}[${json}]${eq}]`);
+  return file('./test-place.luau').replace('__MAPS__', mapApply).replace('__WORK__', () => `[${eq}[${json}]${eq}]`);
 }
 
 /** One set of saves: the owner's own progress in a game, the test player they picked, or what one agent's test saved. */

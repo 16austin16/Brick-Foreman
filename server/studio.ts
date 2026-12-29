@@ -1,4 +1,5 @@
 // Keeps open places in Roblox Studio up to date. A small Studio plugin asks this server, on this PC only, what the approved game looks like.
+import { mapApply } from './store.ts';
 import { testSaves } from './testplace.ts';
 import { execFile } from 'node:child_process';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
@@ -92,7 +93,7 @@ export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; p
   const own: { key: string; id: string } = saved ? JSON.parse(saved.value) : { key: randomBytes(24).toString('hex'), id: randomBytes(5).toString('hex') };
   if (!saved) db.run(`INSERT INTO settings(key, value) VALUES('studio', ?)`, JSON.stringify(own));
   const saves = testSaves(cfg.dataDir, own.key, () => d.onChange());
-  const source = () => readFileSync(new URL('./studio-plugin.luau', import.meta.url), 'utf8').replace('__PORT__', String(port)).replace('__KEY__', own.key).replace('__MAPS__', () => readFileSync(new URL('./map-apply.luau', import.meta.url), 'utf8'));
+  const source = () => readFileSync(new URL('./studio-plugin.luau', import.meta.url), 'utf8').replace('__PORT__', String(port)).replace('__KEY__', own.key).replace('__MAPS__', mapApply);
   const installed = () => { try { return readFileSync(target, 'utf8').includes(own.key); } catch { return false; } };
   const mark = (id: number) => `${own.id}-${id}`, seen = new Map<number, Seen>(); let problem = '';
   const game = (m: string | null) => { const id = m?.startsWith(`${own.id}-`) ? Number(m.slice(own.id.length + 1)) : NaN; return Number.isInteger(id) ? db.get<Game>('SELECT * FROM games WHERE id=?', id) : undefined; };

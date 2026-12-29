@@ -1,6 +1,8 @@
 -- Puts one map change into the open place. Used by the Studio plugin and by test copies. A change is only data; these are all the things it can do.
 local HttpService = game:GetService("HttpService")
 local world: any = game:GetService("Workspace")
+local fromStore: (id: string) -> (any, any) = (function() __STORE__
+end)()
 local FIELDS = { Color = true, Material = true, Transparency = true, Reflectance = true, CanCollide = true, CastShadow = true, Size = true, Name = true }
 
 local function v3(v: any): Vector3 return Vector3.new(v[1], v[2], v[3]) end
@@ -99,8 +101,13 @@ end
 
 -- Everything it needs is looked up first, so a change that does not fit this place changes nothing.
 return function(change: any)
-	local wrong, found = {}, {}
+	local wrong, found, models = {}, {}, {}
 	for i, op in change.changes do
+		if op.op == "store" and models[op.id] == nil then
+			local ok, m, info = pcall(fromStore, op.id)
+			models[op.id] = if ok then m else false
+			if not ok then table.insert(wrong, tostring(m)) elseif info.mark ~= op.same then table.insert(wrong, "The Creator Store model " .. op.id .. " is not the same any more: its maker changed it. Ask for the change to be made again") end
+		end
 		if op.path then
 			local inst, why = target(op)
 			if inst then found[i] = inst elseif #wrong < 8 then table.insert(wrong, why :: string) end
@@ -140,6 +147,23 @@ return function(change: any)
 			if op.name then new.Name = op.name end
 			new:PivotTo(frame(op.cf))
 			new.Parent = into()
+		elseif op.op == "store" then
+			local new = models[op.id]:Clone()
+			new.Name = op.name
+			if op.scale ~= 1 then new:ScaleTo(op.scale) end
+			if op.shelf then
+				local storage: any = game:GetService("ReplicatedStorage")
+				local shelf = storage:FindFirstChild("StoreModels")
+				if not shelf then
+					shelf = Instance.new("Folder")
+					shelf.Name = "StoreModels"
+					shelf.Parent = storage
+				end
+				new.Parent = shelf
+			else
+				new:PivotTo(frame(op.cf))
+				new.Parent = into()
+			end
 		elseif op.op == "set" then
 			if op.inside then for _, p in inst:GetDescendants() do if p:IsA("BasePart") then setAll(p, op.properties) end end else setAll(inst, op.properties) end
 		elseif op.op == "part" then
