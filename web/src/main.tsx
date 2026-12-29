@@ -225,7 +225,7 @@ function StudioSection({ s, set }: { s?: StudioState | null; set: SettingsData }
     {set.studio && <p className="muted small">Windows open and close by themselves while they test. It needs "Enable Studio as MCP server", which is in Studio under Assistant, ..., Manage MCP Servers. That setting also lets other AI programs on this PC use Studio.</p>}{a.note}</section>;
 }
 const MAKERS: { id: Modeling; name: string; about: string; get: string; site: string }[] = [
-  { id: 'vertex-forge', name: 'Vertex Forge', about: 'Made for AI modeling, with its own tools for car bodies. It has to be open while a modeler works.', get: 'From its GitHub page, about 205 MB. It is a beta.', site: 'https://github.com/16austin16/Vertex-Forge/releases' },
+  { id: 'vertex-forge', name: 'Vertex Forge', about: 'Made for AI modeling, with its own tools for car bodies. It starts by itself, without a window, when a modeler needs it. Beta 7 and older have to be open.', get: 'From its GitHub page, about 205 MB. It is a beta.', site: 'https://github.com/16austin16/Vertex-Forge/releases' },
   { id: 'blender', name: 'Blender', about: 'The best-known 3D program. Each modeler gets a hidden one of its own, so it does not have to be open and your own files stay out of it.', get: 'Version 4.5 from blender.org, about 400 MB. You do not need an add-on.', site: 'https://www.blender.org/download/' },
 ];
 /** Which program the Modeler and the Reviewer work in, and getting the ones that are missing. */

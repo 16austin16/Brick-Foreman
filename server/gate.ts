@@ -35,7 +35,7 @@ export const VF_LOOK = new Set('check_mesh find_faces frame get_camera get_mesh_
 export function hiddenVfTools(mcpServer: string, allowed = VF_TOOLS): string[] {
   let names: string[] = [];
   try { names = JSON.parse(readFileSync(join(dirname(mcpServer), 'commands.json'), 'utf8')).map((c: { name: string }) => c.name); } catch { /* then only the fixed ones are hidden */ }
-  return [...names, ...VF_TOOLS, 'execute_js', 'run_command', 'list_commands', 'screenshot', 'instance_create', 'instance_list', 'instance_close', 'instance_show']
+  return [...names, ...VF_TOOLS, 'execute_js', 'run_command', 'list_commands', 'screenshot', 'instance_create', 'instance_list', 'instance_close', 'instance_show', 'app_window']
     .filter((n, i, all) => !allowed.has(n) && all.indexOf(n) === i).map((n) => `mcp__vertex-forge__${n}`);
 }
 

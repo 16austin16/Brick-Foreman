@@ -1,9 +1,11 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 /** The few direct calls the app itself makes to Vertex Forge: giving each Modeler its own tab, and putting it away. */
-export function vertexForge(port: number) {
+export function vertexForge(port: number, /** Where its MCP server is, or null when it is not installed. */ server: () => string | null = () => null) {
+  const CLOSED = 'Vertex Forge is not open. Start it, then press Resume.';
   const rpc = async (method: string, params: object = {}, instance_id?: string) => {
     let res: Response;
     try {
@@ -11,14 +13,22 @@ export function vertexForge(port: number) {
         method: 'POST', signal: AbortSignal.timeout(60_000), body: JSON.stringify({ method, params, instance_id }),
         headers: { 'Content-Type': 'application/json', 'X-VF-Token': readFileSync(join(homedir(), '.vertex-forge', `bridge-${port}.token`), 'utf8').trim() },
       });
-    } catch { throw new Error('Vertex Forge is not open. Start it, then press Resume.'); }
+    } catch { throw new Error(CLOSED); }
     const body: any = await res.json();
     if (body.error) throw new Error(`Vertex Forge: ${body.error}`);
     return body.result;
   };
+  /** Not running: it is started without a window, by its own starter. Versions before 0.9.0-beta.8 have none and must be open. */
+  const ready = async () => {
+    if (await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(5000) }).then(() => true, (e) => e.name === 'TimeoutError')) return; // busy is running too
+    const at = server(), starter = at && join(dirname(at), 'launch.mjs'); if (!starter || !existsSync(starter)) throw new Error(CLOSED);
+    let why: string | null; try { why = await (await import(pathToFileURL(starter).href)).ensureApp(port); } catch (e: any) { why = String(e?.message ?? e); }
+    if (why) throw new Error(/turned off/.test(why) ? 'Vertex Forge is not open, and starting it by itself is turned off in its settings (AI agents). Open it, then press Resume.' : 'Vertex Forge is not open and could not be started. Open it yourself, then press Resume.');
+  };
   return {
     /** A new tab comes with a default cube, which would end up in the model, so it is cleared first. */
     openTab: async (name: string): Promise<string> => {
+      await ready();
       const { instance_id: id } = await rpc('instance_create', { name, show: false });
       const names = ((await rpc('run', { command: 'get_scene_info', params: {} }, id)).objects ?? []).map((o: any) => o.name);
       if (names.length) await rpc('run', { command: 'delete_objects', params: { objects: names } }, id);

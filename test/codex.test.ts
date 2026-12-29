@@ -1,6 +1,6 @@
 // The real Codex program against a stand-in for OpenAI's server. Skipped when Codex has not been downloaded (set GAME_MAKER_CODEX to its .exe).
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -12,7 +12,10 @@ import { makeGate } from '../server/gate.ts';
 import type { AgentEvent } from '../server/runner.ts';
 
 const exe = codexProgram(join(ROOT, 'data')), root = mkdtempSync(join(homedir(), '.rgm-codex-test-')); // Codex refuses a home under the temp folder
-after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
+// Windows can hold on to the folder for a while after Codex ended. That says nothing about the app, so the next run tidies up then.
+const tidy = (dir: string) => { try { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* next time */ } };
+for (const f of readdirSync(homedir())) if (f.startsWith('.rgm-codex-test-') && join(homedir(), f) !== root) tidy(join(homedir(), f));
+after(() => tidy(root));
 
 test('a Codex agent has only our tools, every call passes the gate, and it can be resumed', { skip: !exe && 'Codex is not downloaded', timeout: 60_000 }, async () => {
   const asked: any[] = [], steps: any[] = [];
