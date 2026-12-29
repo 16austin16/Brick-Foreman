@@ -41,13 +41,14 @@ function startStudio(file: string, script?: string): Window {
 const WINDOW_GB = 3, SPARE_GB = 4;
 /** Roblox Studio for agents. Each gets a window of its own with its own version in it, never one of the owner's. They play at the same time, and wait only when this PC is short of memory. */
 export function studioDesk(d: DeskDeps) {
-  type Turn = Seat & { since: number; last: number; over?: boolean; closing?: Promise<void>; link?: Link; window?: Window; id?: string; file?: string; script?: string; calls: number };
+  type Turn = Seat & { since: number; last: number; over?: boolean; closing?: Promise<void>; link?: Link; window?: Window; id?: string; file?: string; script?: string; calls: number; /** Runs in the window before it closes. */ parting?: string };
   type Waiter = Seat & { since: number; go: () => void; no: (e: Error) => void };
   const idleMs = d.idleMs ?? 5 * 60_000, turnMs = d.turnMs ?? 15 * 60_000; const free = d.free ?? (() => freemem() / 2 ** 30), using: Turn[] = []; let opening: Promise<unknown> = Promise.resolve(); const waiting: Waiter[] = [], why = new Map<number, string>(), barred = new Set<number>();
   const brief = ({ task, title, who, game, gameName, since }: Seat & { since: number }) => ({ task, title, who, game, gameName, since });
   /** Puts the agent's window away. It is saved over its own throwaway file first, so that Studio has nothing to ask. */
   async function away(t: Turn, force = false) {
-    const { window, link, file, script, id } = t; t.window = t.link = t.file = t.script = t.id = undefined;
+    const { window, link, file, script, id, parting } = t; t.parting = undefined; t.window = t.link = t.file = t.script = t.id = undefined;
+    if (parting && window?.alive() && link && id) { await link.call('start_stop_play', { is_start: false, studio_id: id }, 5_000).catch(() => {}); await link.call('execute_luau', { datamodel_type: 'Edit', code: parting, timeout: 5, studio_id: id }, 5_000).catch(() => {}); }
     if (window?.alive() && link && id && !force) { await link.call('start_stop_play', { is_start: false, studio_id: id }, 15_000).catch(() => {}); await link.call('save_place', { studio_id: id }, 15_000).catch(() => {}); }
     await window?.close(force); link?.close(); if (file) for (const f of [file, `${file}.lock`, ...(script ? [script] : [])]) try { rmSync(f, { force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* still held for a moment; the next build of this name replaces it */ }
   }
@@ -97,6 +98,8 @@ export function studioDesk(d: DeskDeps) {
       if (!t.window!.alive()) { void release(t); throw new Error('The Studio window was closed. Call open_studio if you still need it.'); }
       t.calls++; try { return await t.link!.call(name, { ...args, studio_id: t.id }, ms); } catch (e) { if (mine(task) !== t) throw new Error(why.get(task) ?? 'Studio was closed.'); throw e; } finally { t.calls--; t.last = Date.now(); }
     },
+    /** What to put back in this agent's window before it closes, however it closes. */
+    parting(task: number, code: string) { const t = mine(task); if (t) t.parting = code; },
     /** The agent is done with Studio, or stopped altogether. */
     async leave(task: number) {
       for (let i = waiting.length; i--;) if (waiting[i].task === task) { waiting.splice(i, 1)[0].no(new Error('Stopped')); d.changed(); }

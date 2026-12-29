@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { shareAccount } from './share.ts';
 import { uploads } from './uploads.ts';
-import { createReadStream, existsSync } from 'node:fs';
+import { createReadStream, existsSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
@@ -42,7 +42,7 @@ const draw = process.send && ((job: Drawing) => new Promise<Buffer>((ok, no) => 
 const engine = new Engine({ cfg, db, desk, draw, plan: async (p) => (await planLimits(p))?.list ?? null, store: (id, fresh) => onRoblox.store(id, fresh), sell: (id, x) => onRoblox.sell(id, x), sellIcon: (id, name) => onRoblox.addMade(id, name, true), runner: claudeRunner(() => accounts.claude.program()), codex: codexRunner(() => codexProgram(cfg.dataDir), () => codexEnv(cfg.dataDir)), trends: charts, vf: vertexForge(cfg.vertexForge.port, () => made3d.mcpServer()), vfServer: () => made3d.mcpServer(), get tests() { return studioSync.tests; }, blender: (keep) => { const exe = made3d.blender(); if (!exe) throw new Error('Blender was not found. Get it or choose its folder in Settings, then press Resume.'); return openBlender(exe, join(cfg.dataDir, 'tools'), keep); }, rojo,
   models: () => ({ claude: accounts.claude.info().state === 'in' ? claudeList : [], codex: accounts.codex.info().state === 'in' ? codexList : [] }) });
 
-const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.glb': 'model/gltf-binary' };
+const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.glb': 'model/gltf-binary', '.mp4': 'video/mp4' };
 const json = (res: ServerResponse, code: number, v: unknown) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(v)); };
 async function body(req: IncomingMessage): Promise<any> {
   if (!/^application\/json/.test(req.headers['content-type'] ?? '')) throw new UserError('Expected JSON');
@@ -50,10 +50,15 @@ async function body(req: IncomingMessage): Promise<any> {
   return JSON.parse(s || '{}');
 }
 const text = (v: unknown) => { if (typeof v !== 'string' || !v.trim()) throw new UserError('Write something first'); return v.trim(); };
-function file(res: ServerResponse, root: string, name: string, cache = 'no-cache') {
+function file(res: ServerResponse, root: string, name: string, cache = 'no-cache', range?: string) {
   const full = resolve(root, name);
   if (!full.startsWith(root + sep) || !existsSync(full)) return json(res, 404, { error: 'Not found' });
-  res.writeHead(200, { 'Content-Type': TYPES[extname(full)] ?? 'application/octet-stream', 'Cache-Control': cache });
+  const head = { 'Content-Type': TYPES[extname(full)] ?? 'application/octet-stream', 'Cache-Control': cache }, m = /^bytes=(\d+)-(\d*)$/.exec(range ?? ''); // a video player asks for the part it jumps to
+  if (m) {
+    const size = statSync(full).size, start = Number(m[1]), end = Math.min(m[2] ? Number(m[2]) : size - 1, size - 1); if (start > end) { res.writeHead(416, { 'Content-Range': `bytes */${size}` }); return res.end(); }
+    res.writeHead(206, { ...head, 'Accept-Ranges': 'bytes', 'Content-Range': `bytes ${start}-${end}/${size}`, 'Content-Length': end - start + 1 }); return void createReadStream(full, { start, end }).on('error', () => res.destroy()).pipe(res);
+  }
+  res.writeHead(200, { ...head, ...(extname(full) === '.mp4' ? { 'Accept-Ranges': 'bytes' } : {}) });
   createReadStream(full).on('error', () => res.destroy()).pipe(res);
 }
 
@@ -257,7 +262,7 @@ const server = createServer(async (req, res) => {
       }
       return json(res, 404, { error: 'Not found' });
     }
-    if (url.pathname.startsWith('/shots/')) return file(res, join(cfg.dataDir, 'shots'), url.pathname.slice(7), 'max-age=86400');
+    if (url.pathname.startsWith('/shots/')) return file(res, join(cfg.dataDir, 'shots'), url.pathname.slice(7), 'max-age=86400', req.headers.range);
     const pasted = url.pathname.match(/^\/pasted\/(\d+)\/([\w.-]+)$/); if (pasted) return file(res, engine.pictureDir(Number(pasted[1])), pasted[2], 'max-age=86400');
     const pic = url.pathname.match(/^\/styles\/([a-z0-9-]+)\/([\w.-]+)$/);
     if (pic) return file(res, join(cfg.libraryDir, 'styles', pic[1], 'pictures'), pic[2]);
@@ -284,7 +289,7 @@ server.listen(cfg.port, '127.0.0.1', () => {
   const { port } = server.address() as { port: number };
   own.add(`localhost:${port}`).add(`127.0.0.1:${port}`);
   if (process.send) process.send({ port }); else console.log(`Brick Foreman: http://localhost:${port}`);
-  engine.oldDrawings(); engine.wake(); void studioSync.start(); void studioSync.lookBack(); engine.tick(); accounts.claude.check(); accounts.codex.check(); if (!process.send) void sharing.check();
+  engine.oldDrawings(); engine.oldVideos(); engine.wake(); void studioSync.start(); void studioSync.lookBack(); engine.tick(); accounts.claude.check(); accounts.codex.check(); if (!process.send) void sharing.check();
 });
 let closing = false;
 const close = () => { if (closing) return; closing = true; sharing.stop(); accounts.claude.stop(); studioSync.stop(); engine.shutdown(); const t0 = Date.now(); setInterval(() => { if (engine.idle() || Date.now() - t0 > 6000) process.exit(0); }, 100); };
