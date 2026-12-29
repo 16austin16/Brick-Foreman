@@ -153,7 +153,7 @@ export function importing(d: { db: Db; dataDir: string; rojo?: string; root: str
         let backup = '', complete = false;
         try {
           const l = await look(o.folder, o.session, () => stop); if (l.problem) throw new Error(l.problem);
-          backup = join(d.dataDir, 'backups', `${slug(name)}-${new Date(Date.now() - new Date().getTimezoneOffset() * 60_000).toISOString().slice(0, 19).replace(/[T:]/g, '-')}`); await backUp(l.folder, l.all, backup); complete = true; tell({ backup });
+          backup = join(d.dataDir, 'backups', `${slug(name)}-${new Date(Date.now() - new Date().getTimezoneOffset() * 60_000).toISOString().slice(0, 19).replace(/[T:]/g, '-')}`); for (let i = 2, first = backup; existsSync(backup) || existsSync(`${backup}.json`); i++) backup = `${first}-${i}`; await backUp(l.folder, l.all, backup); complete = true; tell({ backup });
           const id = await add(l, name, backup, o.session, o.talk); tell({ step: 'done', gameId: id }); d.added(id);
         } catch (e: any) { if (backup && !complete) rmSync(backup, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); tell({ step: 'failed', error: stop ? 'You stopped it.' : e.message }); }
       })() };

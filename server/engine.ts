@@ -49,7 +49,7 @@ export class Engine extends EventEmitter {
   private ticking = false;
   private leadSignedOut = new Map<number, Provider>();
   private studies = new Map<number, Study & { handle?: RunHandle }>();
-  private settings: ReturnType<typeof openSettings>;
+  readonly settings: ReturnType<typeof openSettings>;
   readonly styles: Styles;
   readonly models: Models;
   private touched = new Map<number, string[]>();
@@ -482,10 +482,9 @@ export class Engine extends EventEmitter {
     const side = z.enum(['Edit', 'Client', 'Server']).default('Edit').describe('Edit when not playing; Client or Server while playing'), n = z.number(), point = z.tuple([n, n, n]);
     const line = (text: string) => this.setTask(id, { line: text });
     return [
-      { name: 'open_studio', description: 'Open your version of the game in Roblox Studio. Waits until the other agents are done with Studio. Call it again after changing files to load them.', schema: {}, run: async () => {
-        const s = desk.state(), busy = s.using && s.using.task !== id; if (busy) { line(`Waiting for Studio. ${s.using!.who} is using it`); this.event(t, 'step', `Waiting for Studio. ${s.using!.who} is using it for "${s.using!.title}"`); }
-        await desk.open(seat, async () => { line('Opening Studio'); const out = deskFile(cfg.dataDir, id); return this.buildLit(this.dir(id), out, this.game(this.task(id).game_id).path); });
-        line('Using Studio'); return 'Your version is open and it is your turn. Start with studio_play. Call close_studio as soon as you are done.';
+      { name: 'open_studio', description: 'Open your version of the game in Roblox Studio. It is a window of your own; only when this PC is short of memory do you wait for another agent. Call it again after changing files to load them.', schema: {}, run: async () => {
+        await desk.open(seat, async () => { line('Opening Studio'); const out = deskFile(cfg.dataDir, id); return this.buildLit(this.dir(id), out, this.game(this.task(id).game_id).path); }, (why) => { line(`Waiting for Studio: ${why}`); this.event(t, 'step', `Waiting for Studio: ${why}`); });
+        line('Using Studio'); return 'Your version is open. Start with studio_play. Call close_studio as soon as you are done.';
       } },
       { name: 'studio_play', description: 'Start or stop playing the game in Studio.', schema: { on: z.boolean() }, run: ({ on }) => use('start_stop_play', { is_start: on }, 90_000) },
       { name: 'studio_output', description: 'What scripts printed, with warnings and errors.', schema: {}, run: async () => tidy(await use('get_console_output', {})) },
@@ -496,11 +495,11 @@ export class Engine extends EventEmitter {
       { name: 'studio_walk', description: 'Walk the player to a position or to a thing, while playing. It may stop a little short, so check where it got to.', schema: { to: point.optional(), path: z.string().optional().describe('Like game.Workspace.Coin') }, run: ({ to, path }) => { if (!to && !path) throw new Error('Say where to: to or path.'); return use('character_navigation', { datamodel_type: 'Client', ...(path ? { instance_path: path } : { x: to[0], y: to[1], z: to[2] }) }, 60_000); } },
       { name: 'studio_keys', description: 'Press keys while playing, in order.', schema: { actions: z.array(z.object({ action: z.enum(['keyDown', 'keyUp', 'keyPress', 'textInput', 'wait']), key_code: z.string().optional().describe('Like W, Space, E, LeftShift'), text: z.string().optional(), wait_time_ms: z.number().max(10_000).optional() })).min(1).max(30) }, run: ({ actions }) => use('user_keyboard_input', { datamodel_type: 'Client', actions }) },
       { name: 'studio_mouse', description: 'Move and click the mouse in the game while playing, in order. Point at screen coordinates or at a thing such as LocalPlayer.PlayerGui.Shop.Buy.', schema: { actions: z.array(z.object({ action: z.enum(['moveTo', 'mouseButtonDown', 'mouseButtonUp', 'mouseButtonClick', 'scrollUp', 'scrollDown', 'wait']), instance_path: z.string().optional(), x: n.optional(), y: n.optional(), mouse_button: z.enum(['left', 'right']).optional(), wait_time_ms: z.number().max(10_000).optional() })).min(1).max(30) }, run: ({ actions }) => use('user_mouse_input', { datamodel_type: 'Client', actions }) },
-      { name: 'close_studio', description: 'Give Studio back so the next agent can use it.', schema: {}, run: async () => { await desk.leave(id); return 'Studio is closed.'; } },
+      { name: 'close_studio', description: 'Close your Studio window.', schema: {}, run: async () => { await desk.leave(id); return 'Studio is closed.'; } },
     ];
   }
   /** The owner needs Studio, or an agent is stuck in it. */
-  freeStudio() { this.d.desk?.free(); }
+  freeStudio(task?: number) { this.d.desk?.free(task); }
   private vfPath() { const p = this.d.vfServer ? this.d.vfServer() : this.d.cfg.vertexForge.mcpServer; if (p === null) throw new Error('Vertex Forge was not found. Get it or choose its folder in Settings, then press Resume.'); return p; }
   private blender(keep: string | null) { const b = this.d.blender?.(keep); if (!b) throw new Error('Blender was not found. Get it or choose its folder in Settings, then press Resume.'); return b; }
   private vfServer() {

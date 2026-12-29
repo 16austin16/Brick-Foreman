@@ -33,7 +33,7 @@ const db = openDb(join(cfg.dataDir, 'maker.db'));
 const rojo = findRojo();
 const charts = trends(db);
 // Everyone's page shows who has Studio, whatever game it is for.
-const desk = studioDesk({ changed: () => { for (const x of db.all<{ id: number }>('SELECT id FROM games')) send('change', { gameId: x.id }); } });
+const desk = studioDesk({ limit: () => engine.settings.get().maxAgents, changed: () => { for (const x of db.all<{ id: number }>('SELECT id FROM games')) send('change', { gameId: x.id }); } });
 // Drawings are made by the desktop app's own window, so without it agents do not get that tool.
 const drawings = new Map<number, (m: { data?: string; error?: string }) => void>(); let drawn = 0;
 const draw = process.send && ((job: Drawing) => new Promise<Buffer>((ok, no) => { const id = ++drawn, late = setTimeout(() => { drawings.delete(id); no(new Error('The drawing took too long. Try again.')); }, 60_000); drawings.set(id, (m) => { clearTimeout(late); drawings.delete(id); if (m.data) ok(Buffer.from(m.data, 'base64')); else no(new Error(m.error ?? 'It could not be drawn')); }); process.send!({ draw: id, job }); }));
@@ -148,7 +148,7 @@ const routes: [string, RegExp, Handler][] = [
     else { const folder = wrap(() => made3d.check(which, text(b.folder))); engine.setSettings({ folders: { ...engine.getSettings().folders, [which]: folder } }); }
     send('programs', {}); return made3d.info();
   }],
-  ['POST', /^\/api\/studio\/free$/, async (q) => { await body(q); engine.freeStudio(); return {}; }],
+  ['POST', /^\/api\/studio\/free$/, async (q) => { const { task } = await body(q); engine.freeStudio(typeof task === 'number' ? task : undefined); return {}; }],
   ['GET', /^\/api\/busy$/, () => ({ busy: engine.busy(), importing: imports.busy() })],
   ['GET', /^\/api\/games$/, () => db.all('SELECT * FROM games ORDER BY id DESC')],
   ['POST', /^\/api\/games$/, async (q) => {

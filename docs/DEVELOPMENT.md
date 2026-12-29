@@ -37,6 +37,10 @@ A game is a Rojo project with git history. Each task gets its own git worktree i
 - The plugin copies them from ReplicatedStorage.Models to Workspace.PlacedModels. It moves one again only when the game has a new place for it. One the owner deleted stays away, and one the owner changed is left to them when the game no longer has it.
 - Places for trying a version have grey blocks instead, since the meshes only exist in the owner's Roblox account. The approved place never has those blocks.
 
+## Agents in Studio
+
+Code: `server/desk.ts`; tests: `test/desk.test.ts`. Each agent gets its own Studio window with its own version, up to the number of agents that may work at once. Windows are started one after another, because two that start at the same moment get in each other's way and one never connects. Once open, they are used at the same time. When less than about 7 GB of memory is free, the next agent waits. The places are not published, so DataStores, purchases and web requests do not work there.
+
 ## Importing a game
 
 Code: `server/importing.ts`, `server/sessions.ts`; tests: `test/import.test.ts`.

@@ -12,7 +12,7 @@ A Windows app for making Roblox games with a team of AI agents. You talk to an o
 - **Agents:** see what each one is doing, step by step. Message, stop or resume them. Make your own kinds, such as four car modelers on a stronger model.
 - **Review:** look at finished work, with 3D models you can turn and code shown as changes. Approve it, deny it, or ask for a change. An optional reviewer agent checks it for bugs first.
 - **Placing models:** agents decide where approved models stand, you look at it in 3D and approve it, and Studio puts them there. What you move or delete yourself stays that way.
-- **Roblox Studio:** agents can try the game in a Studio window of their own. A small plugin brings approved work into your open place.
+- **Roblox Studio:** agents try the game in Studio windows of their own, several at the same time. Each takes about 3 GB of memory while it plays. A small plugin brings approved work into your open place.
 - **Import a game** you already have, from its folder or from a Claude Code session. The folder is backed up and the backup is checked first.
 - **Library:** keep models, and ways of making things, to use in any game. Share them if you like; an admin approves what others get to see.
 - **Roblox page:** title, description, icon and images, and a button that publishes to your account or a group.

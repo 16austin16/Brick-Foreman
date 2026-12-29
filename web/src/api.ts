@@ -77,7 +77,7 @@ export const span = (ms: number) => { const s = Math.max(0, Math.round(ms / 1000
 export const ROLE: Record<string, string> = { scripter: 'Scripter', modeler: 'Modeler' };
 /** What to call a task's state, also while something is busy with it. */
 /** An agent that uses Studio, or stands in line for it, says so. */
-export const deskOf = (s: State, id: number) => s.studio.using?.task === id ? { dot: 'running', text: 'Using Studio' } : s.studio.waiting.some((w) => w.task === id) ? { dot: 'waiting', text: 'Waiting for Studio' } : null;
+export const deskOf = (s: State, id: number) => s.studio.using.some((u) => u.task === id) ? { dot: 'running', text: 'Using Studio' } : s.studio.waiting.some((w) => w.task === id) ? { dot: 'waiting', text: 'Waiting for Studio' } : null;
 export const statusOf = (t: LiveTask) => STATUS[t.busy && t.status !== 'checking' ? 'running' : t.status];
 export const STATUS: Record<string, string> = { queued: 'Up next', running: 'Working', checking: 'Being checked', waiting: 'Needs your answer', review: 'Ready for review', approved: 'Approved', denied: 'Denied', stopped: 'Stopped', failed: 'Hit a problem' };
 export type { ShareInfo };

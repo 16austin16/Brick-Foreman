@@ -219,9 +219,9 @@ function StudioSection({ s, set }: { s?: StudioState | null; set: SettingsData }
     <div className="set-row"><div><strong>Syncing</strong><p className="muted">{s.problem || (s.installed ? s.connected.length ? 'On, and a place is connected' : 'On. Open a game with "Open game in Studio".' : 'Off. Turning it on adds the plugin to Studio.')}</p></div>
       <div>{s.installed ? <button disabled={a.busy} onClick={() => a.act(() => api('/studio/remove', {}))}>Turn off</button> : <button className="primary" disabled={a.busy} onClick={() => a.act(() => api('/studio/install', {}))}>Turn on</button>}</div></div>
     {s.installed && !s.connected.length && <p className="muted small">The first time, restart Studio if it was already open. Studio then asks to let the plugin connect to localhost and change scripts. Allow both.</p>}
-    <div className="set-row"><div><strong>Agents test in Studio</strong><p className="muted">{set.studio ? 'On. Agents that write code play the game in a Studio window of their own, one at a time. The Reviewer only reads the code.' : 'Off. Agents hand in code without having played it.'}</p></div>
+    <div className="set-row"><div><strong>Agents test in Studio</strong><p className="muted">{set.studio ? 'On. Agents that write code play their version in a Studio window of their own, several at the same time. Each window takes about 3 GB of memory; when that runs short, agents wait for each other. The Reviewer only reads the code.' : 'Off. Agents hand in code without having played it.'}</p></div>
       <div><button className={set.studio ? '' : 'primary'} disabled={a.busy} onClick={() => a.act(() => api('/settings', { studio: !set.studio }))}>{set.studio ? 'Turn off' : 'Turn on'}</button></div></div>
-    {set.studio && <p className="muted small">A window opens and closes by itself while they test. It needs "Enable Studio as MCP server", which is in Studio under Assistant, ..., Manage MCP Servers. That setting also lets other AI programs on this PC use Studio.</p>}{a.note}</section>;
+    {set.studio && <p className="muted small">Windows open and close by themselves while they test. It needs "Enable Studio as MCP server", which is in Studio under Assistant, ..., Manage MCP Servers. That setting also lets other AI programs on this PC use Studio.</p>}{a.note}</section>;
 }
 const MAKERS: { id: Modeling; name: string; about: string; get: string; site: string }[] = [
   { id: 'vertex-forge', name: 'Vertex Forge', about: 'Made for AI modeling, with its own tools for car bodies. It has to be open while a modeler works.', get: 'From its GitHub page, about 205 MB. It is a beta.', site: 'https://github.com/16austin16/Vertex-Forge/releases' },
@@ -624,13 +624,15 @@ function Chat({ s, stream, asks, draft, setDraft, pics, setPics }: { pics: strin
 }
 
 // ------------------------------------------------------------------ agents
-/** Who has Roblox Studio now, and who is in line for it. One agent at a time, whatever game it is for. */
+/** Who has a Roblox Studio window now, whatever game it is for, and who waits for room. */
 function StudioBar({ s }: { s: State }) {
   const a = useAct(), { using, waiting } = s.studio, of = (x: { task: number; title: string; game: number; gameName: string }) => x.game === s.game.id ? <a href={`#agents/${x.task}`}>{x.title}</a> : <>{x.title} ({x.gameName})</>;
-  return <section className="studio-bar" aria-label="Roblox Studio"><span className={`dot ${using ? 'running' : 'approved'}`} /><div role="status"><p><strong>Studio</strong> {using ? <>In use by {using.who}, <Clock since={using.since} /></> : 'Free'}</p>
-    {using ? <p className="muted small">Testing {of(using)}</p> : <p className="muted small">Agents test their work in Roblox Studio one at a time, in a window of their own.</p>}
-    {waiting.length > 0 && <ol className="small">{waiting.map((w) => <li key={w.task}>{w.who} is waiting, <Clock since={w.since} />: {of(w)}</li>)}</ol>}{a.note}</div>
-    {using && <button disabled={a.busy} title="Closes the agent's test window. It finishes without testing." onClick={() => a.act(() => api('/studio/free', {}))}>Take Studio back</button>}</section>;
+  const close = (task?: number) => a.act(() => api('/studio/free', { task }));
+  return <section className="studio-bar" aria-label="Roblox Studio"><span className={`dot ${using.length ? 'running' : 'approved'}`} /><div><p role="status"><strong>Studio</strong> {using.length ? `${using.length} ${using.length === 1 ? 'agent is' : 'agents are'} testing` : 'Not in use'}</p>
+    {!using.length && <p className="muted small">Agents test their work in Roblox Studio, each in a window of its own.</p>}
+    {using.length > 0 && <ul className="small">{using.map((u) => <li key={u.task}><span>{u.who}, <Clock since={u.since} />: {of(u)}</span><button className="quiet" disabled={a.busy} aria-label={`Close the Studio window of ${u.title}`} title="The agent finishes without testing" onClick={() => close(u.task)}>Close</button></li>)}</ul>}
+    {waiting.length > 0 && <><p className="muted small">Waiting for room:</p><ol className="small">{waiting.map((w) => <li key={w.task}>{w.who}, <Clock since={w.since} />: {of(w)}</li>)}</ol></>}{a.note}</div>
+    {using.length > 1 && <button disabled={a.busy} title="Closes all test windows. The agents finish without testing." onClick={() => close()}>Close all</button>}</section>;
 }
 function Agents({ s, asks, openId }: { s: State; asks: Question[]; openId: number | null }) {
   const open = s.tasks.find((t) => t.id === openId), active = s.tasks.filter((t) => !['approved', 'denied'].includes(t.status)), done = s.tasks.filter((t) => ['approved', 'denied'].includes(t.status)).reverse();
