@@ -83,6 +83,53 @@ local function settle()
 	print("[Brick Foreman] You play as the test player that was picked.")
 end
 
+-- Somebody in a test with several players left and comes back. Studio gives them a new number, so everything saved
+-- under the old one moves to the new one, and the game finds it as it would for a real player.
+local function handOver(was: string, now: string)
+	local old, id, oldName, name = "-" .. was, "-" .. now, "Player" .. was, "Player" .. now
+	-- a store's key may have the number right after a word; inside a value "slot-2" is not a player
+	local function swap(s: string, isKey: boolean?): string
+		s = string.gsub(s, (if isKey then "%f[%-%d]" else "%f[%-%w]") .. "%-" .. was .. "%f[%D]", id)
+		return (string.gsub(s, "%f[%w]" .. oldName .. "%f[%W]", name))
+	end
+	local function walk(v: any, key: any): any
+		if type(v) == "string" then return swap(v) end
+		if type(v) == "number" then
+			-- a number is only a player where it is called an id, or in a list
+			local named = type(key) == "number" or (type(key) == "string" and (string.find(string.lower(key), "id", 1, true) or string.find(string.lower(key), "owner", 1, true)))
+			return if named and tostring(v) == old then tonumber(id) else v
+		end
+		if type(v) ~= "table" then return v end
+		local out = {}
+		for k, x in pairs(v) do out[if type(k) == "string" then swap(k) else k] = walk(x, k) end
+		return out
+	end
+	for store, data in stores do
+		local moved = {}
+		for key, e in data do
+			local to, j = swap(key, true), if string.find(e.j, was, 1, true) then HttpService:JSONEncode(walk(HttpService:JSONDecode(e.j), nil)) else e.j
+			if to ~= key or j ~= e.j then table.insert(moved, { key = key, to = to, j = j }) end
+		end
+		for _, m in moved do
+			local e = data[m.key]
+			data[m.key] = nil
+			if m.to ~= m.key then table.insert(unsent, { store = store, key = m.key }) end
+			e.j = m.j
+			if e.u then for i, u in e.u do if tostring(u) == old then e.u[i] = tonumber(id) :: number end end end
+			data[m.to] = e
+			table.insert(unsent, { store = store, key = m.to, entry = e })
+		end
+	end
+end
+if script then
+	script:GetAttributeChangedSignal("HandOver"):Connect(function()
+		local was, now = string.match(tostring(script:GetAttribute("HandOver")), "^(%d+)>(%d+)$")
+		if not was then return end
+		handOver(was :: string, now :: string)
+		script:SetAttribute("HandOver", nil)
+	end)
+end
+
 -- what a real datastore refuses, so a mistake shows up here too
 local function check(v: any, path: string)
 	local t = typeof(v)

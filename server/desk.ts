@@ -7,7 +7,7 @@ import { basename, join } from 'node:path';
 import type { Content } from './filetools.ts';
 import { keepBehind, letGo, readyBehind } from './behind.ts';
 import { cleanEnv } from './runner.ts';
-import { begin, finish, type Together } from './together.ts';
+import { begin, comeBack, finish, goAway, type Together } from './together.ts';
 
 /** Who asks for Studio: one agent at work on one task. */
 export interface Seat { task: number; title: string; who: string; game: number; gameName: string }
@@ -114,20 +114,29 @@ export function studioDesk(d: DeskDeps) {
       const go = async (): Promise<Content[]> => {
         if (!t.many) return send(t.id!); const { server, players, at } = t.many;
         if (name === 'start_stop_play') { const m = t.many; t.many = undefined; await finish(t.link, t.window, m); return [{ type: 'text', text: 'The test with several players is over, and their windows are closed.' }]; }
-        if (name === 'get_console_output') { const all: Content[] = []; for (const [who, id] of [['Server', server], ...players.map((p, i) => [`Player${i + 1}`, p])]) all.push({ type: 'text', text: `--- ${who}` }, ...await send(id)); return all; }
+        if (name === 'get_console_output') { const all: Content[] = []; for (const [who, id] of [['Server', server], ...players.map((p, i) => [`Player${i + 1}`, p])]) if (id) all.push({ type: 'text', text: `--- ${who}` }, ...await send(id)); return all; }
+        if (side !== 'Server' && side !== 'Edit' && !players[at]) throw new Error(`Player${at + 1} has left the game. Choose another with studio_player, or let them come back with studio_rejoin.`);
         return send(side === 'Server' ? server : side === 'Edit' ? t.id! : players[at]);
       };
       // Roblox's own player list lies over the game and takes clicks meant for it. It is in no picture, so an agent could not even see why nothing happens.
-      const click = name === 'user_mouse_input' ? () => t.link!.call('execute_luau', { datamodel_type: 'Client', code: LIST_AWAY, timeout: 5, studio_id: t.many ? t.many.players[t.many.at] : t.id! }, 8_000).then(() => {}, () => {}) : null;
+      const click = name === 'user_mouse_input' && (!t.many || t.many.players[t.many.at]) ? () => t.link!.call('execute_luau', { datamodel_type: 'Client', code: LIST_AWAY, timeout: 5, studio_id: t.many ? t.many.players[t.many.at] : t.id! }, 8_000).then(() => {}, () => {}) : null;
       t.calls++; try { await click?.(); return await go(); } catch (e) { if (mine(task) !== t) throw new Error(why.get(task) ?? 'Studio was closed.'); throw e; } finally { t.calls--; t.last = Date.now(); }
     },
     /** Plays with several players at once, each in a window of its own. Ends like any other test. */
     async together(task: number, players: number) {
       const t = mine(task); if (!t?.id) throw new Error(why.get(task) ?? 'Call open_studio first.'); if (t.many || t.starting) throw new Error('A test with several players is running already.');
-      if (free() < (players + 1) * WINDOW_GB + SPARE_GB) throw new Error(`This PC does not have enough free memory for ${players + 1} more Studio windows now. Test with one player, or try again later, and say in your summary what you could not test.`);
+      if (free() < (players + 1) * WINDOW_GB + SPARE_GB) throw new Error(`This PC does not have enough free memory for ${players + 1} more Studio windows now: ${Math.floor(free())} GB are free, and this needs ${(players + 1) * WINDOW_GB + SPARE_GB}. Test with one player, or try again later, and say in your summary what you could not test.`);
       const { link, window, id } = t, still = () => { if (mine(task) !== t || t.id !== id) throw new Error(why.get(task) ?? 'Studio was closed.'); }; t.calls++; t.starting = true;
       try { const many = await begin(link!, window!, id, players, still, (pid) => { if (!d.start) keepBehind(pid); }, d.openMs ? d.openMs * 2 : undefined, d.connect ? 5 : undefined); try { still(); } catch (e) { await finish(link, window, many); throw e; } t.many = many; } finally { t.starting = false; t.calls--; t.last = Date.now(); }
     },
+    /** One of several players leaves the game, or comes back. */
+    async rejoin(task: number, n: number, back: boolean) {
+      const t = mine(task), m = t?.many; if (!t?.id || !m) throw new Error('Only one player is playing. Call studio_play_together first.'); if (n < 1 || n > m.players.length) throw new Error(`There are ${m.players.length} players.`); if (t.starting) throw new Error('Wait until the last change of players is done.');
+      const still = () => { if (mine(task) !== t || t.many !== m) throw new Error(why.get(task) ?? 'Studio was closed.'); }; t.calls++; t.starting = true;
+      try { if (!back) { await goAway(t.link!, m, n - 1, d.connect ? 1000 : undefined, d.connect ? 5 : undefined); return null; } const got = await comeBack(t.link!, t.window!, m, n - 1, still, (pid) => { if (!d.start) keepBehind(pid); }, d.connect ? 1000 : undefined, d.connect ? 5 : undefined); m.at = n - 1; return got; } finally { t.starting = false; t.calls--; t.last = Date.now(); }
+    },
+    /** GB of memory that are free on this PC, and that a test with so many players takes. */
+    memory: (players: number) => ({ free: Math.floor(free()), needs: (players + 1) * WINDOW_GB + SPARE_GB }),
     /** Whose window is used: 1 for the first player. */
     player(task: number, n: number) { const m = mine(task)?.many; if (!m) throw new Error('Only one player is playing. Call studio_play_together first.'); if (n < 1 || n > m.players.length) throw new Error(`There are ${m.players.length} players.`); m.at = n - 1; },
     /** How many players play in this agent's window. */ players: (task: number) => mine(task)?.many?.players.length ?? 1,

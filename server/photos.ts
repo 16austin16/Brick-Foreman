@@ -9,18 +9,27 @@ const HEADERS = { 'User-Agent': 'reference-photo-fetcher/1.0 (low-volume; one re
 const HOSTS = /^(upload|thumb)\.wikimedia\.org$|^live\.staticflickr\.com$|^api\.openverse\.org$/;
 const plain = (s: unknown, n: number) => String(s ?? '').replace(/<[^>]*>/g, ' ').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/[\s\u0000-\u001f]+/g, ' ').trim().slice(0, n);
 
-export function photoSearch(ask: Ask = fetch, /** Between two questions to Commons, and before asking a busy one again. */ gap = 1500) {
-  let line: Promise<unknown> = Promise.resolve(), last = 0, restUntil = 0;
+export function photoSearch(ask: Ask = fetch, /** Milliseconds: between two questions to Commons, how long a second is, and how long to keep trying. */ { gap = 2000, second = 1000, patience = 180_000 } = {}) {
+  let line: Promise<unknown> = Promise.resolve(), last = 0; const rest = new Map<string, number>();
   const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
   /** One at a time and not too fast: Commons refuses for most of a minute otherwise. */
   const inTurn = <T>(f: () => Promise<T>) => { const p = line.then(async () => { await wait(Math.max(0, last + gap - Date.now())); try { return await f(); } finally { last = Date.now(); } }); line = p.catch(() => {}); return p; };
-  const json = async (url: string) => { const r = await ask(url, { headers: HEADERS, signal: AbortSignal.timeout(20_000) }); if (r.status === 429) restUntil = Date.now() + Math.min(120, Number(r.headers.get('retry-after')) || 60) * 1000; if (!r.ok) throw new Error(`it answered ${r.status}`); return await r.json() as any; };
+  /** Waits as long as a site asks for, then tries again by itself. Gives up only when that would take too long. */
+  async function patient(url: string, more: RequestInit, until: number) {
+    const host = new URL(url).hostname;
+    for (;;) {
+      const pause = (rest.get(host) ?? 0) - Date.now(); if (pause > 0) { if (Date.now() + pause > until) throw new Error('it asks for a longer rest'); await wait(pause); continue; }
+      const r = await ask(url, { headers: HEADERS, ...more, signal: AbortSignal.timeout(40_000) }); if (r.status !== 429 && r.status !== 503) return r;
+      await r.body?.cancel().catch(() => {}); rest.set(host, Date.now() + (Math.min(120, Number(r.headers.get('retry-after')) || 20) + 1) * second);
+    }
+  }
+  const json = async (url: string, until = Date.now() + patience) => { const r = await patient(url, {}, until); if (!r.ok) throw new Error(`it answered ${r.status}`); return await r.json() as any; };
 
   const commons = (words: string) => inTurn(async (): Promise<Photo[]> => {
+    const until = Date.now() + patience;
     for (let n = 1; ; n++) {
-      if (Date.now() < restUntil) throw new Error('it wants a short rest');
-      const j = await json(`https://commons.wikimedia.org/w/api.php?${new URLSearchParams({ action: 'query', format: 'json', formatversion: '2', generator: 'search', gsrsearch: `${words} filetype:bitmap`, gsrnamespace: '6', gsrlimit: '20', prop: 'imageinfo', iiprop: 'url|size|mime|extmetadata', iiextmetadatafilter: 'LicenseShortName|Artist', iiurlwidth: '330' })}`);
-      if (j.error) { if (n < 5 && /busy|maxlag|ratelimited/.test(j.error.code)) { await wait(gap * 2 ** (n - 1)); continue; } throw new Error(plain(j.error.info, 100)); } // it says so with a normal 200
+      const j = await json(`https://commons.wikimedia.org/w/api.php?${new URLSearchParams({ action: 'query', format: 'json', formatversion: '2', generator: 'search', gsrsearch: `${words} filetype:bitmap`, gsrnamespace: '6', gsrlimit: '20', prop: 'imageinfo', iiprop: 'url|size|mime|extmetadata', iiextmetadatafilter: 'LicenseShortName|Artist', iiurlwidth: '330' })}`, until);
+      if (j.error) { const pause = Math.min(gap * 2 ** (n - 1), 20 * second); if (/busy|maxlag|ratelimited/.test(j.error.code) && Date.now() + pause < until) { await wait(pause); continue; } throw new Error(plain(j.error.info, 100)); } // it says so with a normal 200
       return ((j.query?.pages ?? []) as any[]).sort((a, b) => a.index - b.index).flatMap((p) => {
         const i = p.imageinfo?.[0]; if (!i || !/^image\/(jpeg|png)$/.test(i.mime)) return [];
         return [{ id: `c${p.pageid}`, title: plain(String(p.title).replace(/^File:|\.\w+$/g, ''), 120), width: i.width, height: i.height, by: plain(i.extmetadata?.Artist?.value, 60), license: plain(i.extmetadata?.LicenseShortName?.value, 40), page: i.descriptionurl,
@@ -44,7 +53,7 @@ export function photoSearch(ask: Ask = fetch, /** Between two questions to Commo
     /** Loads a picture and makes sure that it is one. */
     async load(url: string): Promise<{ data: Buffer; type: 'png' | 'jpg' }> {
       const u = new URL(url); if (u.protocol !== 'https:' || !HOSTS.test(u.hostname)) throw new Error('That is not a place photos come from.');
-      const r = await ask(url, { headers: HEADERS, redirect: 'error', signal: AbortSignal.timeout(40_000) }); if (!r.ok || !r.body) throw new Error(`The photo could not be loaded: ${u.hostname} answered ${r.status}.`);
+      const r = await patient(url, { redirect: 'error' }, Date.now() + patience); if (!r.ok || !r.body) throw new Error(`The photo could not be loaded: ${u.hostname} answered ${r.status}.`);
       const parts: Uint8Array[] = []; let got = 0; for await (const c of r.body as any) { got += c.length; if (got > MOST) throw new Error('The photo is too large.'); parts.push(c); }
       const data = Buffer.concat(parts); if (!imageSize(data)) throw new Error('What came was not a photo.');
       return { data, type: data[0] === 0x89 ? 'png' : 'jpg' };

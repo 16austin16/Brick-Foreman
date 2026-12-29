@@ -196,6 +196,22 @@ test('a used-up plan pauses agents, the Reviewer and the orchestrator, and every
   // Only one kind of model is used up: others go on.
   (again as any).usedUp('claude', { resets, only: 'opus' }); const p = (model: string) => !!(again as any).paused({ provider: 'claude', model }); assert.deepEqual([p('claude-opus-5-6'), p('claude-sonnet-5-6')], [true, false]); again.wake(true); again.shutdown();
 });
+test('when one plan is used up the other account carries on, and hands back when it returns', async () => {
+  const resets = Date.now() + 3_600_000, limit: RunResult = { ok: false, stopped: false, error: "You've hit your session limit", limit: { resets } as any, undelivered: [] }, ok: RunResult = { ok: true, stopped: false, undelivered: [] }, seen: [string, string, RunOptions][] = []; let empty = new Set(['claude']), standby = true;
+  const x = setup(async () => {}, { review: true, maxAgents: 1 }), d = (x.engine as any).d, as = (p: string): Runner => (r) => { const who = r.tools.some((t) => t.name === 'finish_check') ? 'check' : r.tools.some((t) => t.name === 'submit_for_review') ? 'agent' : 'lead'; seen.push([p, who, r]); r.onEvent({ kind: 'session', id: `${p}-${who}` });
+    return { push: () => false, stop: () => {}, done: (async () => { if (who === 'agent') { write(r, `${p}.txt`, String(seen.length)); r.onEvent({ kind: 'text', text: `Halfway on ${p}` }); } if (who === 'lead') r.onEvent({ kind: 'text', text: `Hi from ${p}` }); if (empty.has(p)) return limit;
+      if (who === 'agent') await r.tools.find((t) => t.name === 'submit_for_review')!.run(SUB); if (who === 'check') await r.tools.find((t) => t.name === 'finish_check')!.run({ ok: true, report: 'Good', fixes: '' }); return ok; })() }; };
+  d.runner = as('claude'); d.codex = as('codex'); d.standby = (p: string) => p === 'codex' && standby; const game = await x.engine.createGame('Switch'), wait = async (f: () => boolean) => { for (let i = 0; i < 500 && !f(); i++) await new Promise((r) => setTimeout(r, 20)); assert.ok(f(), JSON.stringify(seen.map(([p, w]) => `${p} ${w}`))); };
+  const a = x.add(game.id, 'Boat'); await wait(() => x.engine.task(a).status === 'review' && !x.engine.state(game.id).tasks[0].busy); assert.deepEqual(seen.map(([p, w]) => `${p} ${w}`), ['claude agent', 'codex agent', 'codex check']);
+  const next = seen[1][2]; assert.equal(next.resume ?? null, null); assert.match(next.prompt, /Another agent already worked on this[\s\S]*Halfway on claude/); assert.ok(existsSync(join(x.engine.dir(a), 'claude.txt')), 'nothing is lost'); assert.equal((x.engine.state(game.id).paused[0] as any).by, 'codex');
+  // The orchestrator notices it in the middle of its work.
+  (x.engine as any).rest.pauses = []; seen.length = 0; x.engine.chat(game.id, 'Plan a harbour'); await wait(() => seen.length === 2 && !x.engine.state(game.id).leadBusy); assert.deepEqual(seen.map(([p]) => p), ['claude', 'codex']); assert.match(seen[1][2].prompt, /taking over this conversation[\s\S]*Plan a harbour[\s\S]*you carry on with it/); assert.ok(x.engine.state(game.id).messages.some((m: any) => /Claude usage is used up, so the orchestrator goes on with ChatGPT until it is back/.test(m.text)));
+  // Back again: the chosen one goes on.
+  empty = new Set(); x.engine.wake(true); seen.length = 0; x.engine.chat(game.id, 'Thanks'); await wait(() => seen.length === 1); assert.equal(seen[0][0], 'claude');
+  // Both used up, or not wanted, or no other account: it waits.
+  const by = () => (x.engine.state(game.id).paused[0] as any).by, use = (p: string) => (x.engine as any).usedUp(p, { resets }); use('claude'); assert.equal(by(), 'codex'); x.engine.setSettings({ switchOver: false }); assert.equal(by(), undefined); x.engine.setSettings({ switchOver: true }); standby = false; assert.equal(by(), undefined); standby = true; use('codex'); assert.equal(by(), undefined);
+  const n = seen.length; x.engine.chat(game.id, 'Hello?'); await new Promise((r) => setTimeout(r, 60)); assert.equal(seen.length, n); x.engine.wake(true);
+});
 test('the owner deletes settled rules, accepts a clean-up in part and puts it back, and nobody is started for it', async () => {
   const heard: string[] = [], lead: RunOptions[] = []; let end = () => {}, submit = false;
   const x = setup(async (o, use, stopped) => { if (!submit) return void await stopped; write(o, 'a.txt', String(Math.random())); await use('submit_for_review', SUB); }, { lead: (r) => { lead.push(r); r.onEvent({ kind: 'session', id: 'lead' }); r.onEvent({ kind: 'text', text: 'Ok' }); const said: string[] = []; return { push: (t) => { heard.push(t); said.push(t); return true; }, stop: () => end(), done: new Promise((ok) => { end = () => ok({ ok: true, stopped: false, undelivered: said }); }) }; } });
@@ -521,6 +537,19 @@ test('a model is only handed in with its editable file, and the library keeps th
   }, { blender: () => ({ call: async () => 'fine', close: async () => {} }) }); x.engine.setSettings({ modeling: 'blender' }); const game = await x.engine.createGame('Cups', undefined, ''), id = x.add(game.id, 'Cup', [], 'modeler'); await x.until(id, 'review');
   await x.engine.decide(x.pending(id).id, 'change', 'Bigger'); await x.until(id, 'review'); assert.equal(x.pending(id).version, 2); await x.engine.decide(x.pending(id).id, 'approve', '');
   await x.engine.keep(game.id, 'model-Cup'); const m = x.engine.models.list()[0]; assert.deepEqual(m.editable, ['blend']); assert.equal(readFileSync(x.engine.models.source(m.id), 'utf8'), 'the same');
+});
+
+test('an agent that cannot do it stops with its reason, and goes on when it gets what is missing', async () => {
+  let turn = 0; const x = setup(async (o, use) => { turn++; if (turn === 1) { await use('cannot_do', { why: 'No tool here can load photos.' }); return; } if (turn === 2) { o.onEvent({ kind: 'text', text: 'I looked, but\n\nthere is nothing.' }); return; } write(o, 'a.txt', 'x'); await use('submit_for_review', SUB); }), game = await x.engine.createGame('Stop', undefined, ''), a = x.add(game.id, 'Photos');
+  await x.until(a, 'stopped'); assert.equal(x.engine.task(a).line, 'Could not do it: No tool here can load photos.'); assert.equal(x.engine.task(a).error, null); assert.match(x.db.get<any>('SELECT unread FROM games WHERE id=?', game.id).unread, /stopped, because it cannot do this: No tool here can load photos\./, 'the orchestrator hears why');
+  x.engine.message(a, 'Try again'); await x.until(a, 'failed'); assert.match(x.engine.task(a).error!, /without handing anything in\. The last thing it said: "I looked, but there is nothing\."/);
+  x.engine.message(a, 'Once more'); await x.until(a, 'review');
+});
+test('the orchestrator can send work in Review back, but not approve it', async () => {
+  const x = setup(async (o, use) => { write(o, 'a.txt', o.prompt); await use('submit_for_review', SUB); }), game = await x.engine.createGame('Back', undefined, ''), a = x.add(game.id, 'Sign'); await x.until(a, 'review'); x.engine.chat(game.id, 'hi');
+  const lead = x.runs.findLast((r) => r.tools.some((t) => t.name === 'request_change'))!, ask = async (id: number, change: string) => lead.tools.find((t) => t.name === 'request_change')!.run({ id, change }); assert.ok(!lead.tools.some((t) => /approve/.test(t.name)));
+  assert.match(await ask(a, 'Make it red') as string, /Version 1 no longer waits/); await assert.rejects(ask(a, 'Again'), /nothing of it waits in Review/); await x.until(a, 'review'); assert.equal(x.pending(a).version, 2);
+  assert.ok(x.runs.some((r) => /The orchestrator sends your work back for a change: Make it red/.test(r.prompt))); assert.equal(x.db.get<any>('SELECT note FROM reviews WHERE task_id=? AND version=1', a).note, 'The orchestrator asked: Make it red');
 });
 
 test('a complicated model needs pictures of the real thing, which its agent gets to see', async () => {

@@ -28,6 +28,13 @@ export function readPlayer(json: string, name: string): TestPlayer {
 }
 export const playerStores = (p: TestPlayer, now = Date.now()): Stores => { const out: Stores = {}; for (const s of p.saves) (out[slot(s)] ??= {})[s.key] = { j: JSON.stringify([s.value]), ...(s.meta !== undefined && { m: s.meta }), c: now, t: now, n: 1 }; return out; };
 
+/** The saves of several test players for a test in which they all play, with the numbers Studio gives them: -1, -2 and so on. What they share, the first one brings. */
+export function togetherStores(all: (TestPlayer | undefined)[], now = Date.now()): Stores {
+  const out: Stores = {}; all.forEach((p, i) => { if (!p) return; const id = -(i + 1), fill = (s: string) => s.replaceAll('"{player:number}"', String(id)).replaceAll('{playerName}', `Player${i + 1}`).replaceAll('{player}', String(id));
+    for (const [slot, keys] of Object.entries(playerStores(p, now))) for (const [key, e] of Object.entries(keys)) { const k = fill(key); (out[slot] ??= {})[k] ??= { ...e, j: fill(e.j), ...(k !== key && { u: [id] }) }; } });
+  return out;
+}
+
 /** Turns what a test saved into a test player: the account that played it is taken out, so it fits anyone. */
 export function capture(stores: Stores, who: { id: number; name: string }, about: string): TestPlayer {
   const esc = who.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), id = new RegExp(`(?<!\\d)${who.id}(?!\\d)`, 'g'), name = new RegExp(`(?<!\\w)${esc}(?!\\w)`, 'g'), say = (s: string) => s.replace(id, '{player}').replace(name, '{playerName}');

@@ -22,7 +22,7 @@ A Windows app for making Roblox games with a team of AI agents. You talk to an o
 - **Roblox page:** title, description, icon and images, and a button that publishes to your account or a group.
 - **Numbers:** how your published game is doing, from Roblox: players, how many come back, sales, where new players leave, and what to fix first.
 - **Trending:** live Roblox charts with graphs of how many people play each game, to help you come up with an idea.
-- **Usage:** what each agent and game used of your plan.
+- **Usage:** what each agent and game used of your plan. With both a Claude and a ChatGPT plan signed in, the other one takes over when one is used up, and hands back when it returns.
 
 ## What you need
 

@@ -19,27 +19,32 @@ function net(commons: (() => Response)[], flickr: () => Response) {
   const asked: string[] = []; let n = 0;
   return { asked, ask: (async (u: string) => { asked.push(String(u)); const h = new URL(u).hostname; return h === 'commons.wikimedia.org' ? commons[Math.min(n++, commons.length - 1)]() : u.includes('/v1/images/?') ? flickr() : new Response(PNG); }) as unknown as typeof fetch };
 }
+const FAST = { gap: 1, second: 1, patience: 200 };
 const busy = () => json({ error: { code: 'cirrussearch-too-busy-error', info: 'Search is currently too busy.' } });
 
 test('photos come from both collections, and a busy one is asked again', async () => {
-  const x = net([busy, () => json({ query: { pages: [page(2, 'Rear'), page(1, 'Front'), page(3, 'Tiny', 300, 'image/svg+xml')] } })], () => json({ results: [flick('aaaaaaaa', 'Side'), { ...flick('b', 'Odd'), url: 'http://127.0.0.1/x.jpg' }] })), r = await photoSearch(x.ask, 1).find('Dodge Viper');
+  const x = net([busy, () => json({ query: { pages: [page(2, 'Rear'), page(1, 'Front'), page(3, 'Tiny', 300, 'image/svg+xml')] } })], () => json({ results: [flick('aaaaaaaa', 'Side'), { ...flick('b', 'Odd'), url: 'http://127.0.0.1/x.jpg' }] })), r = await photoSearch(x.ask, FAST).find('Dodge Viper');
   assert.deepEqual(r.failed, []); assert.deepEqual(r.photos.map((p) => p.id), ['c1', 'faaaaaaaa', 'c2']); assert.equal(r.photos[0].by, 'Ann & Bo'); assert.equal(r.photos[1].license, 'CC BY-SA 2.0');
   assert.equal(r.photos[0].large, 'https://thumb.wikimedia.org/1/1920px-a.jpg'); assert.equal(r.photos[1].small, 'https://live.staticflickr.com/1/aaaaaaaa_n.jpg');
 });
-test('a search that did not work is not called empty, and a refusal is respected', async () => {
-  const x = net([() => json({}, 429, { 'retry-after': '45' })], () => json({ results: [flick('aaaaaaaa', 'Side')] })), s = photoSearch(x.ask, 1), count = () => x.asked.filter((u) => u.includes('commons')).length;
-  const a = await s.find('Viper'); assert.match(a.failed.join(), /Wikimedia Commons \(it answered 429\)/); assert.equal(a.photos.length, 1); await s.find('Viper'); assert.equal(count(), 1, 'left alone until the time it named');
-  const always = await photoSearch(net([busy], () => json({}, 500)).ask, 1).find('Viper'); assert.equal(always.failed.length, 2);
+test('when a site asks for a rest, the search waits that long and goes on by itself', async () => {
+  const no = () => json({}, 429, { 'retry-after': '45' }), x = net([no, no, busy, no, () => json({ query: { pages: [page(1, 'Front')] } })], () => json({ results: [] })), s = photoSearch(x.ask, FAST), t = Date.now(), r = await s.find('Viper');
+  assert.deepEqual(r.failed, []); assert.equal(r.photos.length, 1); assert.ok(Date.now() - t >= 3 * 45, 'as long as it asked for');
+  let n = 0; const pics = photoSearch((async () => ++n < 3 ? new Response('', { status: 429, headers: { 'retry-after': '5' } }) : new Response(PNG)) as any, FAST); assert.equal((await pics.load('https://thumb.wikimedia.org/a.jpg')).type, 'png'); assert.equal(n, 3);
+});
+test('a search that did not work is not called empty', async () => {
+  const x = net([() => json({}, 429, { 'retry-after': '120' })], () => json({ results: [flick('aaaaaaaa', 'Side')] })), a = await photoSearch(x.ask, FAST).find('Viper'); assert.match(a.failed.join(), /Wikimedia Commons \(it asks for a longer rest\)/); assert.equal(a.photos.length, 1); assert.ok(x.asked.length < 4, 'not asked before the time it named');
+  const always = await photoSearch(net([busy], () => json({}, 500)).ask, FAST).find('Viper'); assert.equal(always.failed.length, 2);
 });
 test('only real pictures from those places are loaded', async () => {
-  const s = photoSearch((async () => new Response('<html>')) as any, 1); await assert.rejects(s.load('https://live.staticflickr.com/a.jpg'), /not a photo/);
+  const s = photoSearch((async () => new Response('<html>')) as any, FAST); await assert.rejects(s.load('https://live.staticflickr.com/a.jpg'), /not a photo/);
   for (const u of ['http://live.staticflickr.com/a.jpg', 'https://127.0.0.1/a.jpg', 'https://live.staticflickr.com.evil.example/a.jpg']) await assert.rejects(s.load(u), /not a place/);
 });
 test('the orchestrator finds photos, keeps some, shows them, and hands them to a modeler', async () => {
   const root = mkdtempSync(join(tmpdir(), 'gm-ph-')); process.env.GAME_MAKER_HOME = root; const cfg = loadConfig(), db = openDb(join(cfg.dataDir, 't.db')), runs: RunOptions[] = []; cleanup.push(() => { db.close(); rmSync(root, { recursive: true, force: true, maxRetries: 5 }); });
   const runner: Runner = (o) => { runs.push(o); return { push: () => true, stop: () => {}, done: Promise.resolve({ ok: true, stopped: false, undelivered: [] }) } as any; };
   let down = true; const x = net([() => down ? json({}, 500) : json({ query: { pages: [page(1, 'Front'), page(2, 'Rear')] } })], () => down ? json({}, 500) : json({ results: [] }));
-  const engine = new Engine({ cfg, db, runner, trends: {} as any, vf: {} as any, photos: photoSearch(x.ask, 1) }), game = await engine.createGame('Cars', undefined, ''); engine.chat(game.id, 'hi');
+  const engine = new Engine({ cfg, db, runner, trends: {} as any, vf: {} as any, photos: photoSearch(x.ask, FAST) }), game = await engine.createGame('Cars', undefined, ''); engine.chat(game.id, 'hi');
   assert.match(runs[0].system, /find_photos/); assert.doesNotMatch(runs[0].system, /nobody can look up/); const use = async (n: string, a: any): Promise<any> => runs[0].tools.find((t) => t.name === n)!.run(a);
   await assert.rejects(use('find_photos', { words: 'Viper', from: 0 }), /says nothing about whether there are photos/); down = false;
   const seen = await use('find_photos', { words: 'Viper', from: 0 }); assert.equal(seen.filter((c: any) => c.type === 'image').length, 2); assert.match(seen[1].text, /^c1: Front/); const n = x.asked.filter((u) => u.includes('commons')).length;

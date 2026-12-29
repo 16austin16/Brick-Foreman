@@ -36,6 +36,9 @@ local DateTime = { now = function() return { UnixTimestampMillis = app_now() } e
 local warned = 0
 local warn = function() warned += 1 end
 local print = function() end
+local heard, held = nil, nil
+local script = { GetAttributeChangedSignal = function() return { Connect = function(_, f) heard = f end } end, GetAttribute = function() return held end, SetAttribute = function(_, _, v) held = v end }
+local function handOver(v) held = v heard() assert(held == nil, "says when it is done") end
 local ds = (function() ${code}
 end)()
 local ok, e = xpcall(function() ${script}
@@ -134,4 +137,12 @@ test('an agent keeps what its test saved as a test player, and the owner starts 
   saves.start(slot, readPlayer(JSON.stringify(got), 'Rich')); await playWith(mod, `join() local v = ds:GetDataStore("P", "v2"):GetAsync("Player_42") assert(v.owner == 42 and v.friends["42"] and v.tag == "Ann's lot")`, { id: 42, name: 'Ann' });
   assert.deepEqual(x.s.state().testData, [x.game.id], 'only the own progress counts as test data of the game'); saves.start(slot);
   for (const [bad, why] of [['{', /not valid JSON/], ['{"saves":[]}', /"about"/], ['{"about":"a","saves":[]}', /"saves"/], ['{"about":"a","saves":[{"store":"P","value":1}]}', /"key"/], ['{"about":"a","saves":[{"store":"P","key":"k"}]}', /"value"/], ['{"about":"a","saves":[{"store":"P","key":"k","ordered":true,"value":1.5}]}', /whole numbers/], ['{"about":"a","saves":[{"store":"P","key":"k","value":1},{"store":"P","key":"k","value":2}]}', /same store and key/]] as const) assert.throws(() => readPlayer(bad, 'A'), why);
+});
+
+test('in a test with several players each has saves of their own, and one who comes back under a new number finds theirs', async () => {
+  const x = await setup(47_899, { 'src/server/Save.luau': 'return game:GetService("DataStoreService")' }), r = await x.task(); void r; const slot = slotOf(x.game.id, { task: 9 }), one = (cash: number) => readPlayer(JSON.stringify({ about: 'x', saves: [{ store: 'P', key: 'Player{player}', value: { cash, userId: '{player:number}', by: '{playerName}' } }, { store: 'P', key: 'news', value: `from ${cash}` }] }), 'x');
+  x.s.tests.saves.startTogether(slot, [one(5), one(7)]); const { url } = x.s.tests, code = readFileSync(new URL('../server/test-data.luau', import.meta.url), 'utf8').replace('__URL__', url).replace('__KEY__', x.s.tests.saves.key(slot));
+  await playWith(code, `join() local s = ds:GetDataStore("P") assert(s:GetAsync("Player-1").cash == 5) local b = s:GetAsync("Player-2") assert(b.cash == 7 and b.userId == -2 and b.by == "Player2") assert(s:GetAsync("news") == "from 5", "what is shared comes from the first")
+    s:SetAsync("Player-2", { cash = -2, userId = -2, slot = "car-2", friends = { -1, -2 }, says = "Player2 and Player21", ["-2"] = true }) s:SetAsync("Player-21", "other") handOver("2>3")
+    assert(s:GetAsync("Player-2") == nil) local c = s:GetAsync("Player-3") assert(c.cash == -2, "money is not a player") assert(c.userId == -3 and c.slot == "car-2" and c.friends[1] == -1 and c.friends[2] == -3 and c.says == "Player3 and Player21" and c["-3"] == true) assert(s:GetAsync("Player-21") == "other") assert(s:GetAsync("Player-1").cash == 5)`, { id: -1, name: 'Player1' });
 });

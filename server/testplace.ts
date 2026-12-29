@@ -9,7 +9,7 @@ import { arranged, arrangeLuau } from './arrange.ts';
 import type { Item } from './place.ts';
 import { keyOf } from './models.ts';
 import { readGlb, type Model } from './glb.ts';
-import { capture, playerStores, type Entry, type Stores, type TestPlayer } from './testplayers.ts';
+import { capture, playerStores, togetherStores, type Entry, type Stores, type TestPlayer } from './testplayers.ts';
 
 const NAME = 'BrickForemanTestData', MAX = 40e6;
 /** What a script says instead of game:GetService("DataStoreService"). On one line, so line numbers stay the same. */
@@ -57,6 +57,7 @@ export function testSaves(dataDir: string, secret: string, changed: () => void =
   return {
     key, /** Games that have some. */ games: () => { try { return readdirSync(dir).flatMap((f) => /^\d+\.json$/.test(f) ? [parseInt(f)] : []); } catch { return []; } },
     /** Starts a set of saves over, empty or as this test player. */ start(id: string, p?: TestPlayer) { who.delete(id); if (p) write(id, playerStores(p)); else rmSync(path(id), { force: true }); },
+    /** The same for a test with several players: one test player for each, or none. */ startTogether(id: string, all: (TestPlayer | undefined)[]) { who.delete(id); write(id, togetherStores(all)); },
     /** What was saved, as a test player anyone can be. */
     capture(id: string, about: string) { const w = who.get(id), all = read(id); if (!w || !Object.values(all).some((x) => Object.keys(x).length)) throw new Error('The game has not saved anything for the player yet. Play until it does, or stop playing: many games save when the player leaves.'); return capture(all, w, about); },
     clear(id: string) { rmSync(path(id), { force: true }); changed(); },
