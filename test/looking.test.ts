@@ -65,5 +65,13 @@ test('placing something needs both pictures, taken in the owner\'s own map with 
   assert.equal((await get('model=nope&part=')).status, 404); assert.equal((await get(`model=${stands.placed[0].key}&part=`, 'x')).status, 403);
   // Work nobody can see needs a word about it; a Studio that does not start does not hold anything up.
   const code = await run(async (use, cwd) => { mkdirSync(join(cwd, 'src/server'), { recursive: true }); writeFileSync(join(cwd, 'src/server/A.luau'), 'return 1'); await assert.rejects(use('submit_for_review', hand), /no before and after picture/); await use('submit_for_review', { ...hand, no_pictures: 'Nothing you can see changed' }); }); assert.match(code.checks, /No before and after pictures: Nothing you can see/);
+  // What only shows while playing: single pictures, and only those of the newest work.
+  let round = 0; const shot = await run(async (use, cwd) => {
+    if (!round++) { mkdirSync(join(cwd, 'src/server'), { recursive: true }); writeFileSync(join(cwd, 'src/server/B.luau'), 'return 1'); }
+    await use('open_studio', { before: true }); await assert.rejects(use('studio_screenshot', { name: 'Podium' }), /without your work/); await use('open_studio'); await use('studio_play', { on: true });
+    await use('studio_screenshot', { name: 'Podium', side: 'Client' }); await use('studio_screenshot', { name: 'Podium', side: 'Client' }); await use('studio_screenshot', { name: 'Empty', side: 'Client' }); await use('submit_for_review', hand);
+  }); const taken = JSON.parse(shot.pictures); assert.deepEqual(taken.map((p: Pair) => p.name), ['Podium', 'Empty']); assert.ok(existsSync(join(cfg.dataDir, 'shots', taken[0].shot))); assert.doesNotMatch(shot.checks, /No before and after/);
+  act = async (use, cwd) => { writeFileSync(join(cwd, 'src/server/B.luau'), 'return 2'); await assert.rejects(use('submit_for_review', hand), /from before your last version are not used again/); await use('open_studio'); await use('studio_screenshot', { name: 'Again', side: 'Client' }); await use('submit_for_review', hand); };
+  await engine.decide(shot.id, 'change', 'Two please'); for (let i = 0; i < 500 && (engine.state(game.id).reviews.at(-1) as any).id === shot.id; i++) await new Promise((r) => setTimeout(r, 20)); assert.deepEqual(JSON.parse((engine.state(game.id).reviews.at(-1) as any).pictures!).map((p: Pair) => p.name), ['Again']);
   dead = true; const blind = await run(async (use, cwd) => { place(cwd, 9); await assert.rejects(use('open_studio'), /closed again/); await use('submit_for_review', { ...hand, no_pictures: 'Studio did not start' }); }); assert.equal(blind.pictures, '[]');
 });

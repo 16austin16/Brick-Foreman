@@ -22,7 +22,7 @@ import { record, usage, type Used } from './usage.ts';
 import { slug } from './slug.ts';
 import { readPlace } from './place.ts';
 import { placeScript, slotOf, withTestSaves, type Stands, type TestSaves } from './testplace.ts';
-import { complete, look, pairs, settle, viewOf } from './looking.ts';
+import { complete, handed, look, MAX_SHOTS, pairs, settle, viewOf } from './looking.ts';
 import { keepUp } from './importing.ts';
 import { starterFiles } from './starter.ts';
 import { PLACEMENTS, checkPlacements, describe as describeWorld, placeable, placementsIn, withStandIns, world } from './placing.ts';
@@ -612,6 +612,12 @@ export class Engine extends EventEmitter {
         if (!view) throw new Error('Call open_studio first.'); const p = viewOf(pairs(this.task(id)), name, view.before, { side, from, at }), got = await look(use, p.side, p.from, p.at), im = got.find((x) => x.type === 'image'); if (!im || im.type !== 'image') return got;
         const file = this.saveShot(id, im), next = { ...p, ...(view.before ? { before: file } : { after: file, opened: view.opened }) }, l = pairs(this.task(id)), i = l.findIndex((x) => x.name === name); if (i < 0) l.push(next); else l[i] = next; this.d.db.update('tasks', id, { pictures: JSON.stringify(l) });
         return [{ type: 'text', text: `Kept as the ${view.before ? 'before' : 'after'} picture of "${name}". Look at it: ${view.before ? 'is the spot in the middle, is it light, and is nothing in the way?' : 'is your work clearly visible and right? If not, fix it; for a better view, take both pictures again.'}` }, im]; } },
+      { name: 'studio_screenshot', description: 'Take one picture for the owner, who sees it in the summary in Review. For what only shows while playing, like a menu, a mini game or something a script makes, where a before picture would show nothing useful. It is taken as the game is right now, so bring it to the right moment first.', schema: { name: z.string().min(1).max(60).describe('What it shows, for the owner, like "Three builders on the podium". The same name again replaces that picture'), side: z.enum(['Edit', 'Client']).default('Client').describe('Client while playing, otherwise Edit'), from: point.optional().describe('Where the camera is. Leave out from and at for what the player sees'), at: point.optional().describe('What it looks at') }, run: async ({ name, side, from, at }) => {
+        if (!view) throw new Error('Call open_studio first.'); if (view.before) throw new Error('The game without your work is open. Call open_studio for your own version first.'); if (!from !== !at) throw new Error('Give both from and at, or neither.');
+        const last = this.d.db.get<{ created: number }>('SELECT created FROM reviews WHERE task_id=? ORDER BY id DESC LIMIT 1', id)?.created ?? 0, l = pairs(this.task(id)).filter((p) => !p.shot || p.taken! > last), i = l.findIndex((p) => p.name === name); if (i >= 0 && !l[i].shot) throw new Error('A before and after picture already has that name.'); if (i < 0 && l.filter((p) => p.shot).length >= MAX_SHOTS) throw new Error(`${MAX_SHOTS} screenshots are enough. Use a name you already have to replace one: ${l.filter((p) => p.shot).map((p) => p.name).join(', ')}.`);
+        const got = await look(use, side, from, at), im = got.find((x) => x.type === 'image'); if (!im || im.type !== 'image') return got;
+        const next = { name, side, from, at, shot: this.saveShot(id, im), taken: Date.now() }; if (i < 0) l.push(next); else l[i] = next; this.d.db.update('tasks', id, { pictures: JSON.stringify(l) });
+        return [{ type: 'text', text: `Kept for the owner as "${name}". Look at it: is it clear what it shows, is it light, and is nothing in the way? If not, take it again with the same name.` }, im]; } },
       { name: 'studio_measure', description: 'While not playing: what a straight line through the real map hits first, with the exact point. Straight down it gives the height of the ground; sideways the distance to a wall.', schema: { from: point, to: point }, run: ({ from, to }) => use('execute_luau', { datamodel_type: 'Edit', timeout: 10, code: `local a, b = Vector3.new(${from.join(', ')}), Vector3.new(${to.join(', ')}) local r = workspace:Raycast(a, b - a) if not r then return "Nothing in the way" end return string.format("%s (%s) at %.3f, %.3f, %.3f; its surface faces %.2f, %.2f, %.2f; %.3f studs from the start", r.Instance:GetFullName(), r.Instance.ClassName, r.Position.X, r.Position.Y, r.Position.Z, r.Normal.X, r.Normal.Y, r.Normal.Z, r.Distance)` }) },
       { name: 'studio_output', description: 'What scripts printed, with warnings and errors.', schema: {}, run: async () => tidy(await use('get_console_output', {})) },
       { name: 'studio_look', description: 'A picture of what Studio shows: Client while playing, otherwise Edit. Give both from and at to look from another place.', schema: { side: z.enum(['Edit', 'Client']), from: point.optional(), at: point.optional() }, run: ({ side, from, at }) => look(use, side, from, at) },
@@ -649,13 +655,13 @@ export class Engine extends EventEmitter {
     if (models.length && inBlender) { blender = this.blender(null); try { for (const [i, m] of models.entries()) await blender.call('open', { file: join(dir, m.path), add: i > 0 }); } catch (e) { await away(); throw e; } }
     else if (models.length) { this.vfPath(); tab = await this.d.vf.openTab(`Reviewer: ${t.title}`.slice(0, 40)); try { for (const m of models) await this.d.vf.importModel(tab, join(dir, m.path)); } catch (e) { await away(); throw e; } }
     if (this.task(taskId).status !== 'checking') return away(); // denied or cancelled meanwhile
-    const shots = pairs(r).flatMap((p) => (['before', 'after'] as const).map((k) => ({ text: `${p.name}, ${k}`, file: join(cfg.dataDir, 'shots', p[k]!) })));
+    const shots = pairs(r).flatMap((p) => p.shot ? [{ text: p.name, file: join(cfg.dataDir, 'shots', p.shot) }] : (['before', 'after'] as const).map((k) => ({ text: `${p.name}, ${k}`, file: join(cfg.dataDir, 'shots', p[k]!) })));
     let verdict: { ok: boolean; report: string; fixes: string } | undefined, session: string | null = null; const startedAt = Date.now();
     this.event(t, 'reviewer', `Checking version ${r.version}`); this.setTask(taskId, { line: 'The Reviewer is looking at it' });
     const handle = this.run(provider, {
       cwd: dir, system: REVIEWER(inBlender ? 'blender' : 'vertex-forge'), model, effort: t.careful ? atLeastXhigh(effort) : effort, maxTurns: 80, files: ['Read', 'Glob', 'Grep'],
       gate: makeGate(dir, { write: false, vfTab: tab, vfTools: VF_LOOK, read: [...this.lookable(t), ...shots.map((s) => s.file)] }), hidden: tab ? hiddenVfTools(this.vfPath(), VF_LOOK) : undefined, mcp: tab ? this.vfServer() : undefined,
-      prompt: `===== What the agent was asked =====\n${this.brief(t, game, files.map((f) => f.path).join('\n')).replace('Files in the game now:', 'Files this work adds or changes:')}\n===== End =====\n\n${past.length ? `Earlier versions were sent back:\n${past.map((x) => `- Version ${x.version}, by ${x.sent_back ? 'you' : 'the owner'}: ${x.note}${this.notePics(x, game.id).map((p) => `\n  A picture the owner added, open it with Read: ${p}`).join('')}`).join('\n')}\nCheck that those points are really fixed.\n\n` : ''}Version ${r.version} is ready to check. The agent says:\n${r.summary}\n${r.details ? `\nIts details, folded away for the owner:\n${r.details}\n` : ''}\n${shots.length ? `Pictures from Studio, taken from the same spot before and after the work. Open them with Read:\n${shots.map((s) => `- ${s.text}: ${s.file}`).join('\n')}\n\n` : ''}${returns >= MAX_RETURNS ? 'It has already gone back enough times, so it goes to the owner now whatever you find. Report honestly what is still wrong.' : ''}`,
+      prompt: `===== What the agent was asked =====\n${this.brief(t, game, files.map((f) => f.path).join('\n')).replace('Files in the game now:', 'Files this work adds or changes:')}\n===== End =====\n\n${past.length ? `Earlier versions were sent back:\n${past.map((x) => `- Version ${x.version}, by ${x.sent_back ? 'you' : 'the owner'}: ${x.note}${this.notePics(x, game.id).map((p) => `\n  A picture the owner added, open it with Read: ${p}`).join('')}`).join('\n')}\nCheck that those points are really fixed.\n\n` : ''}Version ${r.version} is ready to check. The agent says:\n${r.summary}\n${r.details ? `\nIts details, folded away for the owner:\n${r.details}\n` : ''}\n${shots.length ? `Pictures from Studio. Those called before and after are taken from the same spot without and with the work. Open them with Read:\n${shots.map((s) => `- ${s.text}: ${s.file}`).join('\n')}\n\n` : ''}${returns >= MAX_RETURNS ? 'It has already gone back enough times, so it goes to the owner now whatever you find. Report honestly what is still wrong.' : ''}`,
       tools: [...(blender ? blenderTools(blender, dir, join(cfg.dataDir, 'work'), false) : []), { name: 'finish_check', description: 'Give your verdict.', schema: { ok: z.boolean().describe('true: ready for the owner. false: send it back to the agent'), report: z.string().max(1500).describe('For the owner, one to four plain sentences: what you checked and what is still not perfect'), fixes: z.string().max(5000).default('').describe('For the agent when ok is false: the list of what to fix, one "- " line each') },
         run: (a) => { if (!a.ok && !a.fixes.trim()) throw new Error('Say what to fix.'); verdict = a; return 'Thanks. End your turn now.'; } }],
       onEvent: (e) => {
@@ -715,7 +721,8 @@ export class Engine extends EventEmitter {
     const old = moved.find((f) => done.some((p) => (statSync(join(dir, f), { throwIfNoEntry: false })?.mtimeMs ?? 0) > p.opened!)); if (old) throw new Error(`${old} changed after your after pictures were taken. Call open_studio and take studio_picture again for: ${done.map((p) => p.name).join(', ')}.`);
     if (done.length) return;
     if (moved.length && !this.d.desk?.barred(taskId) && !this.blind.has(taskId)) throw new Error(`This changes what stands in the world, so the owner needs a before and an after picture of it. ${how}`);
-    if (!why?.trim()) throw new Error(`There is no before and after picture. If the owner can see a difference, ${how[0].toLowerCase()}${how.slice(1)} If not, or Studio does not work, say why in no_pictures.`);
+    const last = this.d.db.get<{ created: number }>('SELECT created FROM reviews WHERE task_id=? ORDER BY id DESC LIMIT 1', taskId)?.created ?? 0; if (handed(pairs(t), last).length) return;
+    if (!why?.trim()) throw new Error(`There is no before and after picture. If the owner can see a difference, ${how[0].toLowerCase()}${how.slice(1)} If it only shows while playing, take studio_screenshot of it instead.${last && pairs(t).some((p) => p.shot) ? ' Screenshots from before your last version are not used again.' : ''} If not, or Studio does not work, say why in no_pictures.`);
   }
   /** Stops an agent from ending a task as already done while it holds work that nobody would see. */
   private async unchanged(taskId: number) {
@@ -729,12 +736,12 @@ export class Engine extends EventEmitter {
       if (/^(<{7}|>{7}) /m.test(readFileSync(join(dir, f), 'utf8'))) throw new Error(`${f} still has conflict markers. Resolve them first.`);
     const lost = await lostWork(this.game(t.game_id), dir); if (lost.length) throw new Error(`Changes to these large files cannot be handed in, because they are not part of the version history: ${lost.join(', ')}. Save your version under a new name, delete the changed copy and submit again.`);
     const last = db.get<Review>('SELECT * FROM reviews WHERE task_id=? ORDER BY id DESC LIMIT 1', taskId);
-    const version = (last?.version ?? 0) + 1;
+    const version = (last?.version ?? 0) + 1, shown = (before?: Review) => handed(pairs(t), before?.created ?? 0);
     const sha = await g.commitAll(dir, `${t.title} (version ${version})`);
     const files = await g.changes(dir, t.base!, sha);
     if (!files.length) throw new Error('Nothing in the project folder changed, so there is nothing to review. If the game already does everything the brief asks, call nothing_to_change instead.');
     if (last?.sha === sha && last.status === 'pending') { // handed in just as the agent was stopped, so it never got to the owner
-      db.update('reviews', last.id, { summary, details, how_to_check: howToCheck, method, pictures: JSON.stringify(complete(pairs(t))) }); return last.version;
+      db.update('reviews', last.id, { summary, details, how_to_check: howToCheck, method, pictures: JSON.stringify(shown(db.get<Review>('SELECT * FROM reviews WHERE task_id=? AND id<? ORDER BY id DESC LIMIT 1', taskId, last.id))) }); return last.version;
     }
     if (last?.sha === sha) throw new Error('Nothing changed since the last version you submitted.');
     const checks: string[] = [];
@@ -755,7 +762,7 @@ export class Engine extends EventEmitter {
     for (const f of players) { if (!/^[^/]+\.json$/.test(f)) throw new Error(`${PLAYERS} is only for test players, one .json file each. Remove ${f}.`); openPlayer(dir, f.slice(0, -5)); }
     if (players.length) checks.push(`${players.length} test player${players.length === 1 ? '' : 's'} to try it as: ${players.map((f) => f.slice(0, -5)).join(', ')}`);
     if (files.some((x) => /\.(luau?|json)$/i.test(x.path)) && this.d.rojo) { await this.buildPlace(dir, join(this.d.cfg.dataDir, 'builds', `check-${taskId}.rbxl`)); checks.push('The project builds into a Roblox place file'); }
-    const pictures = complete(pairs(t)); if (!pictures.length && noPictures) checks.push(`No before and after pictures: ${noPictures}`);
+    const pictures = shown(last); if (!pictures.length && noPictures) checks.push(`No before and after pictures: ${noPictures}`);
     if (last?.status === 'pending') db.update('reviews', last.id, { status: 'replaced' });
     db.run('INSERT INTO reviews(task_id, version, sha, base, summary, details, how_to_check, checks, method, pictures, created) VALUES(?,?,?,?,?,?,?,?,?,?,?)', taskId, version, sha, t.base, summary, details, howToCheck, JSON.stringify(checks), method, JSON.stringify(pictures), Date.now());
     this.event(t, 'submit', `Handed in version ${version}`); this.changed(t.game_id);
@@ -1069,7 +1076,7 @@ export function describe(tool: string, i: any, dir: string): string {
     case 'make_image': return `Drawing ${i.name ?? 'an image'}`;
     case 'open_studio': return i.before ? 'Asking for Studio, to see the game as it is now' : 'Asking for Studio'; case 'close_studio': return 'Done with Studio'; case 'studio_play': return i.on ? 'Playing the game in Studio' : 'Stopped playing in Studio';
     case 'studio_output': return 'Reading the output in Studio'; case 'studio_look': return 'Looking at the game in Studio'; case 'studio_find': case 'studio_inspect': return 'Looking through the game in Studio';
-    case 'studio_run': return 'Checking a value in Studio'; case 'studio_picture': return `Taking a picture for you: ${i.name ?? ''}`; case 'studio_measure': return 'Measuring in the map'; case 'studio_wait_loaded': return 'Waiting for the game to load'; case 'studio_walk': return 'Walking around in Studio'; case 'studio_keys': case 'studio_mouse': return 'Trying the controls in Studio';
+    case 'studio_run': return 'Checking a value in Studio'; case 'studio_picture': case 'studio_screenshot': return `Taking a picture for you: ${i.name ?? ''}`; case 'studio_measure': return 'Measuring in the map'; case 'studio_wait_loaded': return 'Waiting for the game to load'; case 'studio_walk': return 'Walking around in Studio'; case 'studio_keys': case 'studio_mouse': return 'Trying the controls in Studio';
     case 'Read': return `Reading ${file(i.file_path)}`;
     case 'Write': return `Writing ${file(i.file_path)}`;
     case 'Edit': return `Editing ${file(i.file_path)}`;

@@ -2,7 +2,7 @@
 import type { Content } from './filetools.ts';
 
 /** One spot, pictured without and with the work. Names of files in the shots folder. */
-export interface Pair { name: string; side: 'Edit' | 'Client'; from?: number[]; at?: number[]; before?: string; after?: string; /** When the version in the after picture was opened. */ opened?: number }
+export interface Pair { name: string; side: 'Edit' | 'Client'; from?: number[]; at?: number[]; before?: string; after?: string; /** When the version in the after picture was opened. */ opened?: number; /** A single picture, without a before. */ shot?: string; taken?: number }
 type Use = (name: string, args: object, ms?: number) => Promise<Content[]>;
 const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const text = (c: Content[]) => c.map((x) => x.type === 'text' ? x.text : '').join('\n');
@@ -52,9 +52,12 @@ export async function look(use: Use, side: 'Edit' | 'Client', from?: number[], a
 
 export const pairs = (t: { pictures?: string | null }): Pair[] => { try { return JSON.parse(t.pictures || '[]'); } catch { return []; } };
 export const complete = (l: Pair[]) => l.filter((p) => p.before && p.after);
+/** What goes with a version: every finished pair, and the single pictures taken since the version before it, because older ones show older work. */
+export const handed = (l: Pair[], since: number) => [...complete(l), ...l.filter((p) => p.shot && p.taken! > since)];
+export const MAX_SHOTS = 8;
 /** Where the next picture of this name is taken from. The after picture always uses the view of the one before. */
 export function viewOf(l: Pair[], name: string, before: boolean, given: { side: Pair['side']; from?: number[]; at?: number[] }): Pair {
-  const have = l.find((p) => p.name === name); if (!given.from !== !given.at) throw new Error('Give both from and at, or neither.');
+  l = l.filter((p) => !p.shot); const have = l.find((p) => p.name === name); if (!given.from !== !given.at) throw new Error('Give both from and at, or neither.');
   if (!before) { if (!have?.before) throw new Error(`There is no before picture called "${name}"${l.length ? `; there are: ${l.map((p) => p.name).join(', ')}` : ''}. Call open_studio with before: true and take that one first.`); return have; }
   if (given.side === 'Edit' && !given.from) throw new Error('Say where the camera is and what it looks at: from and at.');
   if (!have && l.length >= 6) throw new Error('Six spots are enough. Use a name you already have.');
