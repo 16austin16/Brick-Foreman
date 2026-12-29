@@ -1,8 +1,9 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename, extname, join } from 'node:path';
 import type { Db, Game } from './db.ts';
 import { gameImages, imageSize, madeForPage } from './images.ts';
 import { gameModels } from './models.ts';
+import { readNumbers, type Numbers } from './numbers.ts';
 
 /** A picture of the game: "asset:1" is on Roblox, "file:a.png" is still only on this PC. url is null while Roblox checks it. */
 export interface Art { id: string; url: string | null }
@@ -32,6 +33,8 @@ export interface ForSale { id: number; name: string; about: string; price: numbe
 export interface Store { passes: ForSale[]; products: ForSale[]; /** The key may not see developer products. */ needs: boolean; /** What the key may make and change. */ can: { pass: boolean; product: boolean }; problems: string[] }
 /** Something to make, or with item: what to change about it. Only what is given is sent. */
 export interface Sell { kind: 'pass' | 'product'; item?: number; name?: string; about?: string; price?: number; onSale?: boolean; icon?: string }
+/** needs: what is missing before Roblox gives any numbers. */
+export type NumbersPage = { needs: 'link' | 'key' | 'permission'; numbers: null } | { needs: null; numbers: Numbers };
 interface Saved { universe?: number; place?: number; /** Made by this app, so there was nothing of the owner's to replace. */ made?: boolean; group?: Group; title?: string; about?: string; icon?: string; images?: string[]; /** The icon that went to Roblox last, and which one Roblox showed before it. */ sent?: { icon: string; at: number; was: string }; pushed?: { at: number; version: number } }
 interface Deps { /** The place in the game's folder was never saved by the owner. */ untouched?: (g: Game) => boolean; db: Db; dataDir: string; build: (game: number) => Promise<string>; changed: () => void; ask?: typeof fetch; wait?: number; /** The game's own animations, which the owner puts on Roblox. */ animations?: { list: (game: number) => Promise<Motion[]>; file: (game: number, name: string) => Promise<{ file: string; key: string; about: string }>; sent: (game: number, name: string, asset: string, key: string) => Promise<void> } }
 
@@ -69,6 +72,15 @@ export function roblox({ db, dataDir, build, changed, animations: motions, untou
     const said = String(v.message ?? v.errors?.[0]?.message ?? '').slice(0, 300);
     if (r.status === 401 && /key/i.test(said)) { keyInfo = { ...keyInfo, state: 'bad' }; changed(); }
     throw Object.assign(new Error(`Could not ${what}: ${r.status === 401 ? 'Roblox does not accept your API key.' : r.status === 403 ? `your account or your API key is not allowed to do this.${said ? ` (${said})` : ''}` : r.status === 409 && /^\/(game-passes|developer-products)\//.test(path) ? said || 'it clashes with something Roblox has already. Check the list and try again.' : r.status === 409 ? 'the game is open in Studio with Team Create. Close it there first.' : r.status === 429 ? 'that was too often. Wait a minute.' : said || `Roblox answered ${r.status}`}`), { unsure: r.status >= 500 });
+  }
+  const reading = new Map<number, Promise<Numbers>>();
+  /** Asks Roblox's numbers service. It answers a key without the permission the same way as a wrong key, so that says nothing about the key itself. */
+  async function askNumbers(path: string, body?: object) {
+    for (let i = 0; ; i++) {
+      const r = await ask(API + path, { method: body ? 'POST' : 'GET', signal: AbortSignal.timeout(60_000), headers: { 'x-api-key': key, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body && JSON.stringify(body) }).catch(() => { throw new Error('Roblox could not be reached. Try again.'); });
+      if (r.status === 401 || r.status === 403) throw Object.assign(new Error('Your Roblox API key may not read the numbers of this game'), { needs: 'permission' });
+      const v: any = await r.json().catch(() => ({})); if (r.ok || (v.error && r.status < 429)) return v; if ((r.status !== 429 && r.status < 500) || v.error?.code === 3000 || i >= 2) throw new Error(String(v.error?.message ?? v.message ?? '') || `Roblox answered ${r.status}`); await new Promise((ok) => setTimeout(ok, wait * 3 * (i + 1)));
+    }
   }
   /** Uploads are worked on by Roblox for a while after they arrive. */
   async function finish(what: string, op: any) {
@@ -204,6 +216,16 @@ export function roblox({ db, dataDir, build, changed, animations: motions, untou
         const r = await finish('put the animation on Roblox', await call('put the animation on Roblox', 'POST', '/assets/v1/assets', request({ assetType: 'Animation', displayName: name.slice(0, 50), description: a.about.slice(0, 1000), creationContext: { creator: group ? { groupId: group } : { userId: user } } }, a.file)));
         if (!r.assetId) throw new Error('Roblox did not say where the animation went. Look under Animations in the Creator Hub before you try again.'); await motions.sent(id, name, String(r.assetId), a.key).catch((e) => { throw new Error(`The animation is on Roblox with the ID ${r.assetId}, but that could not be written into the game: ${e.message}`); }); return [];
       });
+    },
+    /** How the live game is doing. Kept for six hours, since Roblox itself counts by the day. */
+    async numbers(id: number, fresh = false): Promise<NumbersPage> {
+      const { universe } = saved(game(id)), at = join(dataDir, 'roblox', String(id), 'numbers.json'); if (!universe) return { needs: 'link', numbers: null }; if (!key) return { needs: 'key', numbers: null };
+      if (!fresh) try { const old = JSON.parse(readFileSync(at, 'utf8')); if (old.universe === universe && old.form === 1 && Date.now() - old.numbers.at < 6 * 3_600_000) return { needs: null, numbers: old.numbers }; } catch { /* never read yet */ }
+      if (!reading.has(id)) reading.set(id, (async () => {
+        const sale = await this.store(id).catch(() => null), names = new Map([...(sale?.passes ?? []), ...(sale?.products ?? [])].map((x) => [String(x.id), x.name])), numbers = await readNumbers({ ask: askNumbers, universe, names, wait });
+        mkdirSync(join(dataDir, 'roblox', String(id)), { recursive: true }); writeFileSync(at, JSON.stringify({ universe, form: 1, numbers })); return numbers;
+      })().finally(() => reading.delete(id)));
+      try { return { needs: null, numbers: await reading.get(id)! }; } catch (e: any) { if (e.needs) return { needs: 'permission', numbers: null }; throw e; }
     },
     /** What players can buy in the game. Passes are public; developer products only show to a key that may read them. */
     async store(id: number, fresh = false): Promise<Store> {

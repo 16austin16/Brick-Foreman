@@ -10,12 +10,15 @@ A Windows app for making Roblox games with a team of AI agents. You talk to an o
 
 - **Orchestrator:** describe your game in a chat, paste pictures, and answer its questions by clicking a card.
 - **Agents:** see what each one is doing, step by step. Message, stop or resume them. Make your own kinds, such as four car modelers on a stronger model.
-- **Review:** look at finished work, with 3D models you can turn and code shown as changes. Approve it, deny it, or ask for a change. An optional reviewer agent checks it for bugs first.
+- **Review:** look at finished work, with 3D models you can turn and code shown as changes. Approve it, deny it, or ask for a change. An optional reviewer agent checks it for bugs first. Agents add pictures and short videos from the game, also at phone size.
 - **Placing models:** agents decide where approved models stand, you look at it in 3D and approve it, and Studio puts them there. What you move or delete yourself stays that way.
 - **Roblox Studio:** agents try the game in Studio windows of their own, several at the same time. Each takes about 3 GB of memory while it plays. A small plugin brings approved work into your open place.
+- **Character animations:** agents make new ones for players and NPCs, and you put them on Roblox with one click.
+- **Creator Store:** if you turn it on, agents may use free models and sounds. Every script is taken out of a model first.
 - **Import a game** you already have, from its folder or from a Claude Code or Codex session. The folder is backed up and the backup is checked first.
 - **Library:** keep models, and ways of making things, to use in any game. Share them if you like; an admin approves what others get to see.
 - **Roblox page:** title, description, icon and images, and a button that publishes to your account or a group.
+- **Numbers:** how your published game is doing, from Roblox: players, how many come back, sales, where new players leave, and what to fix first.
 - **Trending:** live Roblox charts with graphs of how many people play each game, to help you come up with an idea.
 - **Usage:** what each agent and game used of your plan.
 
@@ -53,7 +56,7 @@ Closing the window stops the agents. You can resume them later.
 ## Your games are safe
 
 - Agents work in a copy. Only what you approve is put in your game, and each approval is one step in its git history.
-- Agents never publish. Only the button on the Roblox page does, and it asks before it replaces something.
+- Agents never publish or upload anything. Only the buttons on the Roblox page do, and publishing asks before it replaces something.
 - The orchestrator can prepare passes and developer products, but they are made or changed on Roblox only when you agree to its card, which shows every price.
 - API keys are locked by Windows for your user, and the app's pages cannot read them. Claude Code keeps its own sign-in.
 - Games, chats and your library stay on this PC. What agents need goes to the AI you chose, and only things you share or publish go anywhere else.
