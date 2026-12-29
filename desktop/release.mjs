@@ -14,7 +14,7 @@ const CLAUDE = '@anthropic-ai/claude-agent-sdk-win32-x64', locked = read('packag
 await build({ configFile: join(root, 'vite.config.js'), logLevel: 'warn' });
 const [app] = await packager({
   dir: root, name, out, overwrite: true, platform: 'win32', arch: 'x64', icon: join(root, 'desktop', 'icon.ico'), prune: true, quiet: true, asar: false, appVersion: version,
-  win32metadata: { FileDescription: name, ProductName: name, CompanyName: '' }, ignore: [...LEFT_OUT, new RegExp(`^/node_modules/${CLAUDE}($|/)`)],
+  win32metadata: { FileDescription: name, ProductName: name, CompanyName: '' }, ignore: [...LEFT_OUT, new RegExp(`^/node_modules/${CLAUDE}($|/)`), /^\/node_modules\/(?!.*\/licen[sc]e[^/]*$).*\.(map|[cm]?ts|tsx|md|markdown|yml|eslintrc|nycrc)$/i], // of the packages only what runs, and their licenses: with thousands of small files installing takes minutes
   afterCopy: [async ({ buildPath }) => {
     rmSync(join(buildPath, 'node_modules', CLAUDE), { recursive: true, force: true }); // only its empty folder is left by now
     writeFileSync(join(buildPath, 'claude-program.json'), JSON.stringify({ version: locked.version, url: locked.resolved, sha512: locked.integrity.replace('sha512-', '') }));
