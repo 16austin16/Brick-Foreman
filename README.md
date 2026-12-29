@@ -13,7 +13,7 @@ A Windows app for making Roblox games with a team of AI agents. You talk to an o
 - **Agents:** see what each one is doing, step by step. Message, stop or resume them. Make your own kinds, such as four car modelers on a stronger model.
 - **Review:** look at finished work, with 3D models you can turn and code shown as changes. Approve it, deny it, or ask for a change. An optional reviewer agent checks it for bugs first. Agents add pictures and short videos from the game, also at phone size.
 - **Placing models:** agents decide where approved models stand, you look at it in 3D and approve it, and Studio puts them there. What you move or delete yourself stays that way.
-- **Models in pieces:** a car can arrive with its doors, hood and damaged versions as separate models, each where your game's code looks for it. For real things, the orchestrator asks you for photos first.
+- **Models in pieces:** a car can arrive with its doors, hood and damaged versions as separate models, each where your game's code looks for it. For real things, the orchestrator looks up photos first, shows you the ones it keeps, and asks you for what it can't find, such as a blueprint.
 - **Roblox Studio:** agents try the game in Studio windows of their own, several at the same time. Each takes about 3 GB of memory while it plays. They can also test with two or three players at once, for things like trades. A small plugin brings approved work into your open place.
 - **Character animations:** agents make new ones for players and NPCs, and you put them on Roblox with one click.
 - **Creator Store:** if you turn it on, agents may use free models and sounds. Every script is taken out of a model first.
@@ -63,7 +63,7 @@ Closing the window stops the agents. You can resume them later.
 - Agents never publish or upload anything. Only the buttons on the Roblox page do, and publishing asks before it replaces something.
 - The orchestrator can prepare passes and developer products, but they are made or changed on Roblox only when you agree to its card, which shows every price.
 - API keys are locked by Windows for your user, and the app's pages cannot read them. Claude Code keeps its own sign-in.
-- Games, chats and your library stay on this PC. What agents need goes to the AI you chose, and only things you share or publish go anywhere else.
+- Games, chats and your library stay on this PC. What agents need goes to the AI you chose. When the orchestrator looks up photos, its search words go to Wikimedia Commons and Openverse. Apart from that, only things you share or publish go anywhere else.
 
 ## Not there yet
 

@@ -1,6 +1,6 @@
 // The real Codex program against a stand-in for OpenAI's server. Skipped when Codex has not been downloaded (set GAME_MAKER_CODEX to its .exe).
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -55,7 +55,9 @@ test('a Codex agent has only our tools, every call passes the gate, and it can b
 });
 
 test('sessions Codex itself wrote are read right', { skip: !exe && 'Codex is not downloaded' }, async () => {
-  const home = join(root, 'codex'), list = await codexSessions(home); assert.deepEqual(list.map((s) => [s.cwd, s.summary]), [[join(root, 'game'), 'Many'], [join(root, 'game'), 'Do the task']], 'newest first');
+  const home = join(root, 'codex'), files = readdirSync(join(home, 'sessions'), { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.jsonl')).map((f) => join(home, 'sessions', f)); assert.equal(files.length, 2);
+  for (const f of files) { const t = readFileSync(f, 'utf8').includes('Do the task') ? 1000 : 2000; utimesSync(f, t, t); } // written within moments of each other, so the order was luck
+  const list = await codexSessions(home); assert.deepEqual(list.map((s) => [s.cwd, s.summary]), [[join(root, 'game'), 'Many'], [join(root, 'game'), 'Do the task']], 'newest first');
   assert.deepEqual((await codexSaid(list[1].sessionId, home))!.map((x) => `${x.role}: ${x.text}`), ['user: Do the task', 'assistant: Finished.', 'user: One more thing', 'assistant: Finished.', 'user: Third', 'user: Also make it blue', 'assistant: Finished.', 'user: Fourth']);
 });
 
