@@ -1,0 +1,120 @@
+// The sharing service of Brick Foreman, a Cloudflare Worker. It signs people in with GitHub or Discord; see shares.ts for what they share.
+//
+// The app opens /signin/<provider> in the browser and listens on 127.0.0.1. After the provider says who it is, the browser
+// takes a one-time code back to the app, which trades it, together with a secret only the app has, for a pass.
+// From the providers only the account number and name are kept: no e-mail address, and none of their tokens.
+
+import { Refused, shares } from './shares.ts';
+
+export interface Env {
+  DB: D1Database; PENDING: R2Bucket; MODELS: R2Bucket; ADMINS?: string;
+  GITHUB_CLIENT_ID?: string; GITHUB_CLIENT_SECRET?: string; DISCORD_CLIENT_ID?: string; DISCORD_CLIENT_SECRET?: string;
+  /** Stand-ins for the real sites, for tests on this PC only. */
+  GITHUB_SITE?: string; GITHUB_API?: string; DISCORD_SITE?: string;
+}
+export interface User { id: number; provider: string; provider_id: string; name: string; banned: number }
+interface Trip { provider: string; state: string; verifier: string; port: number; challenge: string; back: string }
+
+const MINUTE = 60_000, DAY = 86_400_000, PASS_DAYS = 90, COOKIE = '__Host-trip';
+const RANDOM = /^[\w-]{43}$/; // 32 random bytes, or a SHA-256, in base64url
+
+const b64 = (b: ArrayBuffer | Uint8Array) => btoa(String.fromCharCode(...new Uint8Array(b as ArrayBuffer))).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
+const random = () => b64(crypto.getRandomValues(new Uint8Array(32)));
+const sha = async (s: string) => b64(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)));
+
+const SAFE = { 'Strict-Transport-Security': 'max-age=31536000', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' };
+const json = (body: unknown, status = 200) => Response.json(body, { status, headers: SAFE });
+const page = (title: string, text: string, status = 200) => new Response(`<!DOCTYPE html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${title}</title><style>body{font:17px/1.5 system-ui,sans-serif;background:#17191c;color:#eceef0;display:grid;place-content:center;min-height:100vh;margin:0;padding:24px;box-sizing:border-box}main{max-width:44ch}h1{font-size:24px}</style><main><h1>${title}</h1><p>${text}</p></main></html>`,
+  { status, headers: { ...SAFE, 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'" } });
+
+const provider = (env: Env, name: string) => {
+  if (name === 'github') return { title: 'GitHub', id: env.GITHUB_CLIENT_ID, secret: env.GITHUB_CLIENT_SECRET, scope: '', extra: {},
+    authorize: `${env.GITHUB_SITE ?? 'https://github.com'}/login/oauth/authorize`, token: `${env.GITHUB_SITE ?? 'https://github.com'}/login/oauth/access_token`, me: `${env.GITHUB_API ?? 'https://api.github.com'}/user`,
+    who: (u: any) => ({ id: u.id, name: u.login }) };
+  if (name === 'discord') return { title: 'Discord', id: env.DISCORD_CLIENT_ID, secret: env.DISCORD_CLIENT_SECRET, scope: 'identify', extra: { response_type: 'code' },
+    authorize: `${env.DISCORD_SITE ?? 'https://discord.com'}/oauth2/authorize`, token: `${env.DISCORD_SITE ?? 'https://discord.com'}/api/oauth2/token`, me: `${env.DISCORD_SITE ?? 'https://discord.com'}/api/users/@me`,
+    who: (u: any) => ({ id: u.id, name: u.global_name || u.username }) };
+  return null;
+};
+
+const redirect = (to: string, cookie: string) => new Response(null, { status: 302, headers: { ...SAFE, Location: to, 'Set-Cookie': cookie } });
+const setCookie = (value: string, seconds: number) => `${COOKIE}=${value}; Path=/; Max-Age=${seconds}; HttpOnly; Secure; SameSite=Lax`;
+
+async function begin(env: Env, name: string, url: URL): Promise<Response> {
+  const p = provider(env, name); if (!p?.id || !p.secret) return page('Not available', 'This way of signing in is not set up.', 404);
+  const port = Number(url.searchParams.get('port')), challenge = url.searchParams.get('challenge') ?? '', back = url.searchParams.get('state') ?? '';
+  if (!Number.isInteger(port) || port < 1024 || port > 65535 || !RANDOM.test(challenge) || !RANDOM.test(back)) return page('Start in the app', 'Open Brick Foreman and choose Sign in there.', 400);
+  const trip: Trip = { provider: name, state: random(), verifier: random(), port, challenge, back };
+  const to = new URL(p.authorize);
+  for (const [k, v] of Object.entries({ client_id: p.id, redirect_uri: `${url.origin}/signin/${name}/callback`, state: trip.state, scope: p.scope, code_challenge: await sha(trip.verifier), code_challenge_method: 'S256', ...p.extra })) if (v) to.searchParams.set(k, String(v));
+  return redirect(to.href, setCookie(b64(new TextEncoder().encode(JSON.stringify(trip))), 600));
+}
+
+async function callback(env: Env, name: string, url: URL, req: Request): Promise<Response> {
+  const p = provider(env, name); if (!p?.id || !p.secret) return page('Not available', 'This way of signing in is not set up.', 404);
+  let trip: Trip | null = null;
+  try { trip = JSON.parse(atob((req.headers.get('Cookie') ?? '').split(/;\s*/).find((c) => c.startsWith(`${COOKIE}=`))!.slice(COOKIE.length + 1).replaceAll('-', '+').replaceAll('_', '/'))); } catch { /* none */ }
+  // The browser that comes back has to be the one that started.
+  if (!trip || trip.provider !== name || trip.state !== url.searchParams.get('state')) return page('That took too long', 'Go back to Brick Foreman and sign in again.', 400);
+  const home = (q: Record<string, string>) => redirect(`http://127.0.0.1:${Number(trip!.port)}/signed-in?${new URLSearchParams({ ...q, state: trip!.back })}`, setCookie('', 0));
+  const code = url.searchParams.get('code'); if (!code) return home({ error: 'cancelled' });
+  let who: { id: unknown; name: unknown };
+  try {
+    const t: any = await fetch(p.token, { method: 'POST', headers: { Accept: 'application/json', 'User-Agent': 'brick-foreman-share' },
+      body: new URLSearchParams({ client_id: p.id, client_secret: p.secret, code, grant_type: 'authorization_code', redirect_uri: `${url.origin}/signin/${name}/callback`, code_verifier: trip.verifier }) }).then((r) => r.json());
+    if (typeof t.access_token !== 'string') throw new Error(`no token: ${t.error ?? 'unknown'}`);
+    const r = await fetch(p.me, { headers: { Authorization: `Bearer ${t.access_token}`, Accept: 'application/json', 'User-Agent': 'brick-foreman-share' } }); if (!r.ok) throw new Error(`who: ${r.status}`);
+    who = p.who(await r.json()); if (!/^\d{1,25}$/.test(String(who.id)) || typeof who.name !== 'string') throw new Error('who: unexpected answer');
+  } catch (e: any) { console.error(`${name}: ${e.message}`); return home({ error: 'provider' }); }
+  const now = Date.now(), user = await env.DB.prepare('INSERT INTO users(provider, provider_id, name, created) VALUES(?,?,?,?) ON CONFLICT(provider, provider_id) DO UPDATE SET name=excluded.name RETURNING *')
+    .bind(name, String(who.id), String(who.name).slice(0, 60), now).first<User>();
+  if (user!.banned) return home({ error: 'banned' });
+  const once = random();
+  await env.DB.batch([env.DB.prepare('DELETE FROM codes WHERE expires<?').bind(now), env.DB.prepare('DELETE FROM sessions WHERE expires<?').bind(now),
+    env.DB.prepare('INSERT INTO codes(hash, user_id, challenge, expires) VALUES(?,?,?,?)').bind(await sha(once), user!.id, trip.challenge, now + 2 * MINUTE)]);
+  return home({ code: once });
+}
+
+const shown = (env: Env, u: User) => { const account = `${u.provider}:${u.provider_id}`; return { name: u.name, provider: u.provider, account, admin: (env.ADMINS ?? '').split(/[\s,]+/).includes(account) }; };
+
+/** One-time code plus the app's secret in, a pass out. A code works once, also when the secret is wrong. */
+async function trade(env: Env, req: Request): Promise<Response> {
+  const b: any = await req.json().catch(() => null);
+  if (typeof b?.code !== 'string' || typeof b?.verifier !== 'string' || !RANDOM.test(b.code) || !RANDOM.test(b.verifier)) return json({ error: 'Bad request' }, 400);
+  const c = await env.DB.prepare('DELETE FROM codes WHERE hash=? RETURNING *').bind(await sha(b.code)).first<{ user_id: number; challenge: string; expires: number }>();
+  if (!c || c.expires < Date.now() || c.challenge !== await sha(b.verifier)) return json({ error: 'This sign-in is no longer valid' }, 400);
+  const user = await env.DB.prepare('SELECT * FROM users WHERE id=? AND banned=0').bind(c.user_id).first<User>(); if (!user) return json({ error: 'This account cannot sign in' }, 403);
+  const token = random(), now = Date.now();
+  await env.DB.prepare('INSERT INTO sessions(hash, user_id, created, expires) VALUES(?,?,?,?)').bind(await sha(token), user.id, now, now + PASS_DAYS * DAY).run();
+  return json({ token, user: shown(env, user) });
+}
+
+const pass = (req: Request) => { const t = req.headers.get('Authorization')?.match(/^Bearer (.+)$/)?.[1]; return t && RANDOM.test(t) ? sha(t) : null; };
+/** Who is asking, or null. A pass that is used stays good; one that is not used for 90 days ends. */
+export async function signedIn(env: Env, req: Request): Promise<User | null> {
+  const hash = await pass(req); if (!hash) return null;
+  const now = Date.now(), u = await env.DB.prepare('SELECT u.*, s.expires FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.hash=? AND s.expires>? AND u.banned=0').bind(hash, now).first<User & { expires: number }>();
+  if (u && u.expires < now + (PASS_DAYS - 1) * DAY) await env.DB.prepare('UPDATE sessions SET expires=? WHERE hash=?').bind(now + PASS_DAYS * DAY, hash).run();
+  return u;
+}
+
+export default {
+  async fetch(req, env): Promise<Response> {
+    const url = new URL(req.url), at = `${req.method} ${url.pathname}`, way = url.pathname.match(/^\/signin\/(github|discord)(\/callback)?$/);
+    // Never unencrypted, except on this PC while testing.
+    if (url.protocol === 'http:' && !['127.0.0.1', 'localhost'].includes(url.hostname)) return req.method === 'GET' && !req.headers.has('Authorization') ? new Response(null, { status: 301, headers: { Location: `https://${url.host}${url.pathname}${url.search}` } }) : json({ error: 'Use https' }, 400);
+    try {
+      if (req.method === 'GET' && way) return await (way[2] ? callback(env, way[1], url, req) : begin(env, way[1], url));
+      if (at === 'GET /') return page('Brick Foreman', 'This is where the app shares models. There is nothing to see here yet.');
+      if (at === 'GET /ways') return json({ ways: ['github', 'discord'].filter((n) => { const p = provider(env, n)!; return p.id && p.secret; }) });
+      if (at === 'POST /token') return await trade(env, req);
+      if (at === 'GET /me') { const u = await signedIn(env, req); return u ? json(shown(env, u)) : json({ error: 'Not signed in' }, 401); }
+      if (/^\/shares(\/|$)/.test(url.pathname)) {
+        const u = await signedIn(env, req); if (!u) return json({ error: 'Sign in first' }, 401);
+        const v = await shares(env, req, url, u, shown(env, u).admin); return v instanceof Response ? v : json(v);
+      }
+      if (at === 'POST /signout') { const hash = await pass(req); if (hash) await env.DB.prepare('DELETE FROM sessions WHERE hash=?').bind(hash).run(); return json({}); }
+      return json({ error: 'Not found' }, 404);
+    } catch (e: any) { if (e instanceof Refused) return json({ error: e.message }, e.status); console.error(e.stack ?? e); return json({ error: 'Something went wrong' }, 500); }
+  },
+} satisfies ExportedHandler<Env>;

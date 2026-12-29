@@ -1,0 +1,73 @@
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+
+export type Verdict = { allow: true; input?: Record<string, unknown> } | { allow: false; reason: string };
+export type Gate = (tool: string, input: Record<string, any>) => Verdict;
+const no = (reason: string): Verdict => ({ allow: false, reason });
+
+/** Resolve a path and return it only if it is really inside root (links followed), and not in .git. */
+export function inside(root: string, p: string): string | null {
+  const full = resolve(root, p);
+  let probe = full; const tail: string[] = [];
+  while (!existsSync(probe)) { const up = dirname(probe); if (up === probe) return null; tail.unshift(relative(up, probe)); probe = up; }
+  const real = join(realpathSync.native(probe), ...tail);
+  const rel = relative(realpathSync.native(root), real);
+  if (rel.startsWith('..') || isAbsolute(rel) || /[:]/.test(rel)) return null;
+  if (rel.split(/[\\/]/).some((s) => s.toLowerCase().replace(/[. ]+$/, '') === '.git')) return null;
+  return full;
+}
+
+const FILE_TOOLS: Record<string, string> = { Read: 'file_path', Write: 'file_path', Edit: 'file_path', Glob: 'path', Grep: 'path' };
+
+/** Tools of the user's Vertex Forge an agent may use. Left out on purpose: running code, app settings, other tabs, plugins, sharing. */
+export const VF_TOOLS = new Set(`add_modifier apply_modifiers apply_transforms boolean check_mesh collection_create collection_list collection_move collection_set
+create_box create_mesh create_primitive delete_objects duplicate_object export find_faces frame get_camera get_mesh_data get_object get_scene_info import
+join_objects link_objects list_modifiers material_add material_assign material_library_list material_library_apply material_list material_remove material_set
+material_types mesh_edit move_modifier nudge_coplanar online_textures_search online_texture_apply open_project origin_to_geometry raycast raycast_down
+car_blueprint_load car_blueprint_set_view car_character_line car_check_fit car_curve_get car_curve_set car_curves_extract car_cut_panels car_info car_loft car_setup
+recompute_normals_region redo remove_modifier rename_object render_view roblox_check roblox_set_collision roblox_set_material save_project select set_camera
+set_material set_modifier set_shading set_transform set_visibility snap_boundary undo unlink_objects uv_bake uv_place vertex_color_paint`.split(/\s+/));
+
+/** The Reviewer looks and measures but changes nothing. */
+export const VF_LOOK = new Set('check_mesh find_faces frame get_camera get_mesh_data get_object get_scene_info material_list raycast raycast_down render_view roblox_check set_camera'.split(' '));
+
+/** Vertex Forge tools agents never get to see. The gate refuses them anyway; hiding them saves usage and wasted tries. */
+export function hiddenVfTools(mcpServer: string, allowed = VF_TOOLS): string[] {
+  let names: string[] = [];
+  try { names = JSON.parse(readFileSync(join(dirname(mcpServer), 'commands.json'), 'utf8')).map((c: { name: string }) => c.name); } catch { /* then only the fixed ones are hidden */ }
+  return [...names, ...VF_TOOLS, 'execute_js', 'run_command', 'list_commands', 'screenshot', 'instance_create', 'instance_list', 'instance_close', 'instance_show']
+    .filter((n, i, all) => !allowed.has(n) && all.indexOf(n) === i).map((n) => `mcp__vertex-forge__${n}`);
+}
+
+/** Everything an agent does passes through here; anything not listed is refused. */
+export function makeGate(root: string, o: { write: boolean; vfTab?: string; vfTools?: Set<string>; read?: string[] }): Gate {
+  // Folders outside the project that may be looked at but never changed, such as the pictures of a saved style.
+  const readable = (p: string) => (o.read ?? []).filter((r) => existsSync(r)).map((r) => inside(r, resolve(root, p))).find(Boolean) ?? null;
+  return (tool, input) => {
+    if (tool.startsWith('mcp__app__')) return { allow: true };
+    if (tool in FILE_TOOLS) {
+      if ((tool === 'Write' || tool === 'Edit') && !o.write) return no('You cannot change files. Create a task for an agent instead.');
+      const p = input[FILE_TOOLS[tool]];
+      if (p !== undefined && (typeof p !== 'string' || !(inside(root, p) || (tool !== 'Write' && tool !== 'Edit' && readable(p))))) return no(`Only files inside ${root} can be used.`);
+      for (const k of ['pattern', 'glob']) {
+        if (tool === 'Grep' && k === 'pattern') continue;
+        if (typeof input[k] === 'string' && (/(^|[\\/{,])\.\.([\\/},]|$)/.test(input[k]) || isAbsolute(input[k]) || /^[a-z]:/i.test(input[k]))) return no('Use a pattern relative to the project folder.');
+      }
+      return { allow: true };
+    }
+    const vf = tool.match(/^mcp__vertex-forge__(.+)$/)?.[1];
+    if (vf && o.vfTab) {
+      if (!(o.vfTools ?? VF_TOOLS).has(vf)) return no(`"${vf}" is not available to agents.`);
+      const next: Record<string, unknown> = { ...input, instance_id: o.vfTab }; // always the agent's own tab
+      for (const k of ['path', 'texture_path', 'dir', 'save_dir']) {
+        if (next[k] === undefined) continue;
+        const full = typeof next[k] === 'string' ? inside(root, next[k] as string) ?? (k === 'path' && vf.startsWith('car_blueprint_') ? readable(next[k] as string) : null) : null;
+        if (!full) return no(`${k} must be a path inside ${root}.`);
+        next[k] = full;
+      }
+      if (['export', 'save_project', 'import', 'open_project'].includes(vf) && !next.path) return no('Give a path inside your project folder.');
+      return { allow: true, input: next };
+    }
+    return no(`The tool ${tool} is not available.`);
+  };
+}

@@ -1,0 +1,74 @@
+import type { Config } from './config.ts';
+import type { Db, Role } from './db.ts';
+import { slug } from './slug.ts';
+
+export type Provider = 'claude' | 'codex';
+/** The program 3D models are made in. */
+export type Modeling = 'vertex-forge' | 'blender';
+export const MODELING_NAMES: Record<Modeling, string> = { 'vertex-forge': 'Vertex Forge', blender: 'Blender' };
+export type Who = 'orchestrator' | 'scripter' | 'modeler' | 'reviewer';
+/** effort '' leaves the thinking time to the model's own default. */
+export interface Ai { provider: Provider; model: string; effort: string }
+/** A kind of agent the owner (or the orchestrator for them) added: a Scripter or Modeler with its own speciality and model. */
+export interface Kind extends Ai { id: string; name: string; role: Role; about: string; /** How many of them may work at the same time. */ count: number }
+export interface Settings { maxAgents: number; crew: Kind[]; ai: Record<Who, Ai>; review: boolean; /** Agents may try their work in Roblox Studio. */ studio: boolean; modeling: Modeling; /** Where the owner said a program is. */ folders: Partial<Record<Modeling, string>>; setupDone: boolean }
+export interface Model { id: string; name: string; about: string; efforts: string[] }
+export const MAX_AGENTS = 8, MAX_KINDS = 20;
+export const PROVIDER_NAMES: Record<Provider, string> = { claude: 'Claude Code', codex: 'Codex' };
+const WHO = ['orchestrator', 'scripter', 'modeler', 'reviewer'] as const;
+export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+/** Shown until Claude Code has said which models the account really has. */
+export const CLAUDE_MODELS: Model[] = [['claude-opus-5-6', 'Opus 5.6'], ['claude-fable-5-2', 'Fable 5.2'], ['claude-sonnet-5-6', 'Sonnet 5.6'], ['claude-haiku-5-5', 'Haiku 5.5']].map(([id, name]) => ({ id, name, about: '', efforts: EFFORTS }));
+const OLD_NAMES: Record<string, string> = { opus: 'claude-opus-5-6', sonnet: 'claude-sonnet-5-6', haiku: 'claude-haiku-5-5' };
+/** Work marked as careful gets at least extra high, and more if the owner chose more. */
+export const atLeastXhigh = (effort: string) => effort === 'max' || effort === 'ultra' ? effort : 'xhigh';
+
+function cleanAi({ provider, model, effort = '' }: Ai): Ai {
+  if (!(provider in PROVIDER_NAMES) || typeof model !== 'string' || !/^[\w.:-]{0,80}$/.test(model) || (provider === 'claude' && !model)) throw new Error('Unknown model');
+  if (typeof effort !== 'string' || !/^[a-z]{0,12}$/.test(effort) || (provider === 'claude' && effort && !EFFORTS.includes(effort))) throw new Error('Unknown thinking time');
+  return { provider, model, effort };
+}
+function cleanKind(k: Kind): Kind {
+  const name = String(k.name ?? '').trim(), about = String(k.about ?? '').trim();
+  if (!name || name.length > 40 || !slug(name)) throw new Error('Give the agent a name of up to 40 letters');
+  if (about.length > 1000) throw new Error('Keep what it makes under 1000 letters');
+  if (k.role !== 'modeler' && k.role !== 'scripter') throw new Error('Choose whether it makes models or writes code');
+  if (!Number.isInteger(k.count) || k.count < 1 || k.count > MAX_AGENTS) throw new Error(`Choose between 1 and ${MAX_AGENTS} of them`);
+  return { id: k.id, name, about, role: k.role, count: k.count, ...cleanAi(k) };
+}
+
+/** What the owner chose in the app. config.json only gives the starting values. */
+export function openSettings(db: Db, cfg: Config) {
+  const first = (provider: Provider) => Object.fromEntries(WHO.map((w) => [w, { provider, model: provider === 'claude' ? cfg.models[w] : '', effort: cfg.efforts[w] ?? '' }])) as Settings['ai'];
+  const row = db.get<{ value: string }>(`SELECT value FROM settings WHERE key='app'`), saved = row ? JSON.parse(row.value) : {}, start = first('claude');
+  const ai = { ...start };
+  for (const w of WHO) {
+    const a = saved.ai?.[w]; if (!a) continue;
+    // Saved before thinking time could be chosen. The Modeler's old starting model was too weak for good models, so it gets the new one.
+    if (a.effort === undefined && w === 'modeler' && a.provider === 'claude' && a.model === 'sonnet') continue;
+    ai[w] = { provider: a.provider, model: a.provider === 'claude' ? OLD_NAMES[a.model] ?? a.model : a.model, effort: a.effort ?? '' };
+  }
+  let now: Settings = { maxAgents: saved.maxAgents ?? cfg.maxAgents, crew: saved.crew ?? [], ai, review: saved.review ?? cfg.review, studio: saved.studio ?? true, modeling: saved.modeling === 'blender' ? 'blender' : 'vertex-forge', folders: saved.folders ?? {}, setupDone: saved.setupDone ?? false };
+  return {
+    get: () => now, first,
+    set(p: Partial<Settings>) {
+      const next = { ...now, ...p, ai: { ...now.ai, ...p.ai } };
+      if (!Number.isInteger(next.maxAgents) || next.maxAgents < 1 || next.maxAgents > MAX_AGENTS) throw new Error(`Choose between 1 and ${MAX_AGENTS} agents`);
+      if (!Object.hasOwn(MODELING_NAMES, next.modeling)) throw new Error('Unknown program');
+      const clean = {} as Settings['ai'];
+      for (const w of WHO) clean[w] = cleanAi(next.ai[w]);
+      if (next.crew.length > MAX_KINDS) throw new Error(`There can be up to ${MAX_KINDS} kinds of agent. Remove one first.`);
+      now = { maxAgents: next.maxAgents, crew: next.crew.map(cleanKind), review: !!next.review, studio: !!next.studio, modeling: next.modeling, folders: next.folders, setupDone: !!next.setupDone, ai: clean };
+      db.run(`INSERT INTO settings(key, value) VALUES('app', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, JSON.stringify(now));
+      return now;
+    },
+    /** Adds a kind of agent, or changes the one with this id. */
+    saveKind(k: Omit<Kind, 'id'> & { id?: string | null }): Kind {
+      const id = k.id || slug(String(k.name ?? '')).toLowerCase(), old = now.crew.find((x) => x.id === id);
+      if (k.id && !old) throw new Error('That agent was removed');
+      const twin = (x: string) => x.toLowerCase() === String(k.name).trim().toLowerCase();
+      if (!k.id && (old || (WHO as readonly string[]).includes(id)) || (WHO as readonly string[]).some(twin) || now.crew.some((x) => x.id !== id && twin(x.name))) throw new Error('There is already an agent with that name');
+      const kind = cleanKind({ ...k, id }); this.set({ crew: old ? now.crew.map((x) => x.id === id ? kind : x) : [...now.crew, kind] }); return kind;
+    },
+  };
+}

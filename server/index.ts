@@ -1,0 +1,251 @@
+import { execFile } from 'node:child_process';
+import { shareAccount } from './share.ts';
+import { uploads } from './uploads.ts';
+import { createReadStream, existsSync } from 'node:fs';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { tmpdir } from 'node:os';
+import { extname, join, resolve, sep } from 'node:path';
+import { programSignIn } from './auth.ts';
+import { claudeAccount } from './claude.ts';
+import { codexEnv, codexModels, codexProgram, codexRunner, installCodex } from './codex.ts';
+import { loadConfig, ROOT } from './config.ts';
+import { openDb } from './db.ts';
+import { studioDesk } from './desk.ts';
+import { Engine, UserError } from './engine.ts';
+import { gameImages, type Drawing } from './images.ts';
+import { importing } from './importing.ts';
+import { gameModels } from './models.ts';
+import { roblox } from './roblox.ts';
+import { findRojo } from './rojo.ts';
+import { claudeLimits, claudeModels, claudeRunner } from './runner.ts';
+import { CLAUDE_MODELS, MAX_AGENTS, type Model, type Provider } from './settings.ts';
+import { studio } from './studio.ts';
+import { trends } from './trends.ts';
+import type { PlanLimit } from './usage.ts';
+import { openBlender } from './blender.ts';
+import { programs } from './programs.ts';
+import { vertexForge } from './vforge.ts';
+
+const cfg = loadConfig();
+// Set by the desktop app: only its window knows the key. Removed at once so no agent inherits it.
+const KEY = process.env.GAME_MAKER_KEY; delete process.env.GAME_MAKER_KEY;
+const db = openDb(join(cfg.dataDir, 'maker.db'));
+const rojo = findRojo();
+const charts = trends(db);
+// Everyone's page shows who has Studio, whatever game it is for.
+const desk = studioDesk({ changed: () => { for (const x of db.all<{ id: number }>('SELECT id FROM games')) send('change', { gameId: x.id }); } });
+// Drawings are made by the desktop app's own window, so without it agents do not get that tool.
+const drawings = new Map<number, (m: { data?: string; error?: string }) => void>(); let drawn = 0;
+const draw = process.send && ((job: Drawing) => new Promise<Buffer>((ok, no) => { const id = ++drawn, late = setTimeout(() => { drawings.delete(id); no(new Error('The drawing took too long. Try again.')); }, 60_000); drawings.set(id, (m) => { clearTimeout(late); drawings.delete(id); if (m.data) ok(Buffer.from(m.data, 'base64')); else no(new Error(m.error ?? 'It could not be drawn')); }); process.send!({ draw: id, job }); }));
+const engine = new Engine({ cfg, db, desk, draw, runner: claudeRunner(() => accounts.claude.program()), codex: codexRunner(() => codexProgram(cfg.dataDir), () => codexEnv(cfg.dataDir)), trends: charts, vf: vertexForge(cfg.vertexForge.port), vfServer: () => made3d.mcpServer(), blender: (keep) => { const exe = made3d.blender(); if (!exe) throw new Error('Blender was not found. Get it or choose its folder in Settings, then press Resume.'); return openBlender(exe, join(cfg.dataDir, 'tools'), keep); }, rojo,
+  models: () => ({ claude: accounts.claude.info().state === 'in' ? claudeList : [], codex: accounts.codex.info().state === 'in' ? codexList : [] }) });
+
+const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.glb': 'model/gltf-binary' };
+const json = (res: ServerResponse, code: number, v: unknown) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(v)); };
+async function body(req: IncomingMessage): Promise<any> {
+  if (!/^application\/json/.test(req.headers['content-type'] ?? '')) throw new UserError('Expected JSON');
+  let s = ''; for await (const c of req) { s += c; if (s.length > 1e6) throw new UserError('Too long'); }
+  return JSON.parse(s || '{}');
+}
+const text = (v: unknown) => { if (typeof v !== 'string' || !v.trim()) throw new UserError('Write something first'); return v.trim(); };
+function file(res: ServerResponse, root: string, name: string, cache = 'no-cache') {
+  const full = resolve(root, name);
+  if (!full.startsWith(root + sep) || !existsSync(full)) return json(res, 404, { error: 'Not found' });
+  res.writeHead(200, { 'Content-Type': TYPES[extname(full)] ?? 'application/octet-stream', 'Cache-Control': cache });
+  createReadStream(full).on('error', () => res.destroy()).pipe(res);
+}
+
+const listeners = new Set<ServerResponse>();
+const send = (kind: string, v: unknown) => { for (const r of listeners) r.write(`event: ${kind}\ndata: ${JSON.stringify(v)}\n\n`); };
+for (const kind of ['change', 'event', 'delta', 'settings', 'library', 'usage']) engine.on(kind, (v) => send(kind, v));
+const made3d = programs({ dataDir: cfg.dataDir, mcpServer: cfg.vertexForge.mcpServer, chosen: () => engine.getSettings().folders, changed: () => send('programs', {}) });
+const studioSync = studio({ cfg, db, rojo, port: Number(process.env.GAME_MAKER_STUDIO_PORT) || undefined, onChange: () => send('studio', {}) });
+const onRoblox = roblox({ db, dataDir: cfg.dataDir, build: (id) => engine.testPlace(id), untouched: (g) => studioSync.untouched(g), changed: () => send('roblox', {}) });
+/** An older Claude Code runs the newest models but does not list them. */
+const withCurrent = (l: Model[]) => [...CLAUDE_MODELS.map((m) => l.find((x) => x.id === m.id) ?? m), ...l.filter((x) => !CLAUDE_MODELS.some((m) => m.id === x.id))];
+let codexList: Model[] = [], claudeList = CLAUDE_MODELS;
+const accounts = {
+  claude: claudeAccount({ db, dataDir: cfg.dataDir, changed: (state) => {
+    send('auth', {}); if (state !== 'in') return;
+    engine.signedIn('claude');
+    claudeModels(() => accounts.claude.program()).then((l) => { if (l.length) { claudeList = withCurrent(l); send('settings', {}); } }, (e) => console.error(`Claude models: ${e.message}`));
+  } }),
+  codex: programSignIn({
+    exe: () => codexProgram(cfg.dataDir), env: () => codexEnv(cfg.dataDir), status: ['login', 'status'], login: ['login'], isIn: (failed) => !failed, install: (progress) => installCodex(cfg.dataDir, progress),
+  }, (state) => {
+    send('auth', {}); if (state !== 'in') return;
+    engine.signedIn('codex');
+    codexModels(codexProgram(cfg.dataDir)!, codexEnv(cfg.dataDir)).then((l) => { codexList = l; send('settings', {}); }, (e) => console.error(`Codex models: ${e.message}`));
+  }),
+};
+engine.on('signed-out', (p: Provider) => p === 'claude' ? accounts.claude.refused() : accounts.codex.check());
+// The desktop app keeps the API key, locked by Windows, and hands it over here. It never travels through the page's own requests.
+process.on('message', async (m: any) => {
+  if (m?.drawn) return drawings.get(m.drawn)?.(m);
+  if (m?.which === 'share') return void (typeof m.savedKey === 'string' && await sharing.restore(m.savedKey));
+  const to = m?.which === 'roblox' ? onRoblox : accounts.claude;
+  if (typeof m?.savedKey === 'string') await to.restore(m.savedKey);
+  else if (typeof m?.newKey === 'string') process.send?.({ keyAnswer: m.id, error: await to.use(m.newKey).catch((e) => String(e.message)) });
+  else if (m?.forgetKey) await to.forget();
+});
+const sharing = shareAccount({ url: cfg.shareUrl, keep: (saved) => { process.send?.({ keep: 'share', saved }); }, changed: () => { send('auth', {}); send('shares', {}); } });
+const shared = uploads({ ask: sharing.ask, user: () => sharing.info().user, models: engine.models, styles: engine.styles, dir: join(cfg.dataDir, 'shared'), changed: () => send('shares', {}) });
+const wrapAsync = <T>(fn: () => T | Promise<T>): Promise<T> => (async () => fn())().catch((e) => { throw e instanceof UserError ? e : new UserError(e.message); });
+const imports = importing({ db, dataDir: cfg.dataDir, rojo, root: ROOT, changed: () => send('import', {}), added: (id) => engine.imported(id), sessions: async () => (await import('@anthropic-ai/claude-agent-sdk')).listSessions(), hide: tmpdir() });
+let limits: { at: number; answer: Promise<PlanLimit[] | null> } | null = null;
+/** Asked at most once a minute, however often the page looks. */
+function planLimits() {
+  if (accounts.claude.info().state !== 'in' || accounts.claude.info().payPerUse) return null;
+  if (!limits || Date.now() - limits.at > 60_000) { const l = limits = { at: Date.now(), answer: claudeLimits(() => accounts.claude.program()) }; l.answer.catch(() => { if (limits === l) limits = null; }); }
+  const at = limits.at; return limits.answer.then((list) => list && { at, list }, () => { throw new UserError('Claude Code did not say how much of your plan is left. Try again in a moment.'); });
+}
+const provider = (v: unknown): Provider => { if (v !== 'claude' && v !== 'codex') throw new UserError('Unknown account'); return v; };
+const wrap = <T>(fn: () => T): T => { try { return fn(); } catch (e: any) { throw e instanceof UserError ? e : new UserError(e.message); } };
+
+type Handler = (req: IncomingMessage, res: ServerResponse, id: number, url: URL) => unknown;
+const routes: [string, RegExp, Handler][] = [
+  ['GET', /^\/api\/stream$/, (_q, res) => { res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' }); res.write(': hi\n\n'); listeners.add(res); res.on('close', () => listeners.delete(res)); }],
+  ['GET', /^\/api\/auth$/, () => ({ claude: accounts.claude.info(), codex: accounts.codex.info(), share: sharing.info() })],
+  // The desktop app opens the page in the owner's browser; without it, the page here does.
+  ['POST', /^\/api\/share\/sign-in$/, async (q) => { const way = (await body(q)).way; if (way !== 'github' && way !== 'discord') throw new UserError('Unknown account'); const url = await sharing.start(way).catch((e) => { throw new UserError(e.message); }); if (process.send) { process.send({ browse: url }); return {}; } return { url }; }],
+  ['GET', /^\/api\/shares$/, () => wrapAsync(() => shared.list())],
+  ['GET', /^\/api\/shares\/parcel$/, (_q, _r, _i, url) => wrapAsync(() => shared.parcel(url.searchParams.get('item') ?? ''))],
+  ['POST', /^\/api\/shares$/, async (q) => { const b = await body(q); await wrapAsync(() => shared.share(text(b.item))); return {}; }],
+  ['POST', /^\/api\/shares\/clear$/, async (q) => { await body(q); shared.clear(); return {}; }],
+  ['POST', /^\/api\/shares\/take-back$/, async (q) => { const b = await body(q); await wrapAsync(() => shared.takeBack(text(b.id))); return {}; }],
+  ['POST', /^\/api\/shares\/decide$/, async (q) => { const b = await body(q); if (b.verdict !== 'approve' && b.verdict !== 'deny') throw new UserError('Unknown answer'); await wrapAsync(() => shared.decide(text(b.id), b.verdict, String(b.note ?? ''))); return {}; }],
+  ['POST', /^\/api\/shares\/source$/, async (q) => { const b = await body(q), show = await wrapAsync(() => shared.source(text(b.id))); if (!process.send) throw new UserError(`It is at ${show}`); process.send({ show }); return {}; }],
+  ['POST', /^\/api\/share\/(cancel|sign-out)$/, async (q, _r, _i, url) => { await body(q); if (url.pathname.endsWith('cancel')) sharing.cancel(); else await sharing.signOut(); return {}; }],
+  ['POST', /^\/api\/auth\/sign-in$/, async (q) => { if (provider((await body(q)).provider) === 'codex') accounts.codex.start(); else accounts.claude.open(); return {}; }],
+  ['POST', /^\/api\/auth\/claude$/, async (q) => { const { mode } = await body(q); if (mode !== 'plan' && mode !== 'key') throw new UserError('Unknown choice'); await accounts.claude.set(mode); return accounts.claude.info(); }],
+  ['GET', /^\/api\/settings$/, () => ({ ...engine.getSettings(), max: MAX_AGENTS, models: { claude: claudeList, codex: [{ id: '', name: 'Recommended by Codex', about: '', efforts: ['low', 'medium', 'high'] }, ...codexList] } })],
+  ['POST', /^\/api\/settings$/, async (q) => { const b = await body(q); return engine.setSettings({ ...(b.maxAgents !== undefined ? { maxAgents: b.maxAgents } : {}), ...(b.review !== undefined ? { review: b.review === true } : {}), ...(b.studio !== undefined ? { studio: b.studio === true } : {}), ...(b.modeling !== undefined ? { modeling: b.modeling } : {}), ...(b.ai ? { ai: b.ai } : {}) }); }],
+  ['POST', /^\/api\/agents$/, async (q) => { const b = await body(q); return engine.saveKind({ id: b.id, name: b.name, role: b.role, about: b.about, count: b.count, provider: provider(b.provider), model: b.model, effort: b.effort }); }],
+  ['POST', /^\/api\/agents\/remove$/, async (q) => { const b = await body(q); engine.removeKind(text(b.id)); return {}; }],
+  ['GET', /^\/api\/usage$/, (_q, _r, _i, url) => engine.usage(Number(url.searchParams.get('since')) || 0, Number(url.searchParams.get('game')) || null)],
+  ['GET', /^\/api\/usage\/limits$/, () => planLimits()],
+  ['POST', /^\/api\/setup$/, async (q) => { const b = await body(q); return engine.finishSetup(b.provider ? provider(b.provider) : undefined); }],
+  ['GET', /^\/api\/styles$/, () => ({ styles: engine.styles.list(), models: engine.models.list(), studies: engine.listStudies() })],
+  ['POST', /^\/api\/models$/, async (q) => { const b = await body(q), m = wrap(() => engine.models.change(text(b.id), b)); send('library', {}); return m; }],
+  ['POST', /^\/api\/models\/show$/, async (q) => { const b = await body(q), show = wrap(() => engine.models.source(text(b.id))); if (!process.send) throw new UserError(`It is at ${show}`); process.send({ show }); return {}; }],
+  ['POST', /^\/api\/models\/remove$/, async (q) => { const b = await body(q); wrap(() => engine.models.remove(text(b.id))); send('library', {}); return {}; }],
+  ['GET', /^\/api\/games\/(\d+)\/library$/, (_q, _r, id) => engine.gameLibrary(id)],
+  ['POST', /^\/api\/games\/(\d+)\/library\/(save|use)$/, async (q, _r, id, url) => { const item = text((await body(q)).item); return url.pathname.endsWith('save') ? { saved: await engine.keep(id, item) } : { file: await engine.useModel(id, item).catch((e) => { throw new UserError(e.message); }) }; }],
+  ['POST', /^\/api\/styles$/, async (q) => {
+    const b = await body(q); if (b.pictures !== undefined && !(Array.isArray(b.pictures) && b.pictures.every((p: unknown) => typeof p === 'string'))) throw new UserError('Unknown pictures');
+    const s = wrap(() => engine.styles.save(b.id ?? null, { name: b.name, about: b.about, guide: b.guide, roles: b.roles, careful: b.careful }, b.pictures)); send('library', {}); return s;
+  }],
+  ['POST', /^\/api\/styles\/remove$/, async (q) => { const b = await body(q); wrap(() => engine.styles.remove(text(b.id))); send('library', {}); return {}; }],
+  ['POST', /^\/api\/styles\/study$/, async (q) => { const b = await body(q); return engine.study(text(b.folder), String(b.about ?? '')); }],
+  ['POST', /^\/api\/styles\/study\/(\d+)\/end$/, async (q, _r, id) => { await body(q); engine.endStudy(id); return {}; }],
+  ['POST', /^\/api\/reviews\/(\d+)\/style$/, async (q, _r, id) => { await body(q); return wrap(() => engine.styleFromReview(id)); }],
+  ['GET', /^\/api\/studio$/, () => studioSync.state()],
+  ['POST', /^\/api\/studio\/(install|remove)$/, async (q, _r, _i, url) => { await body(q); wrap(() => url.pathname.endsWith('install') ? studioSync.install() : studioSync.remove()); return studioSync.state(); }],
+  ['GET', /^\/api\/programs$/, () => made3d.info()],
+  ['POST', /^\/api\/programs\/(install|folder|open)$/, async (q, _r, _i, url) => {
+    const b = await body(q), which = b.which; if (which !== 'blender' && which !== 'vertex-forge') throw new UserError('Unknown program');
+    if (url.pathname.endsWith('install')) void made3d.install(which); else if (url.pathname.endsWith('open')) wrap(() => made3d.openForge());
+    else { const folder = wrap(() => made3d.check(which, text(b.folder))); engine.setSettings({ folders: { ...engine.getSettings().folders, [which]: folder } }); }
+    send('programs', {}); return made3d.info();
+  }],
+  ['POST', /^\/api\/studio\/free$/, async (q) => { await body(q); engine.freeStudio(); return {}; }],
+  ['GET', /^\/api\/busy$/, () => ({ busy: engine.busy(), importing: imports.busy() })],
+  ['GET', /^\/api\/games$/, () => db.all('SELECT * FROM games ORDER BY id DESC')],
+  ['POST', /^\/api\/games$/, async (q) => {
+    const b = await body(q); if (typeof b.name !== 'string') throw new UserError('Give the game a name');
+    return engine.createGame(b.name, typeof b.folder === 'string' ? b.folder : undefined, typeof b.description === 'string' ? b.description : '');
+  }],
+  ['GET', /^\/api\/import$/, () => ({ now: imports.progress() })],
+  ['GET', /^\/api\/import\/sessions$/, () => wrapAsync(() => imports.sessions())],
+  ['POST', /^\/api\/import\/look$/, async (q) => { const b = await body(q); return wrapAsync(() => imports.look(text(b.folder), typeof b.session === 'string' ? b.session : undefined)); }],
+  ['POST', /^\/api\/import$/, async (q) => { const b = await body(q); wrap(() => imports.start({ folder: text(b.folder), name: text(b.name), session: typeof b.session === 'string' ? b.session : undefined, talk: b.talk === true })); return {}; }],
+  ['POST', /^\/api\/import\/(stop|clear)$/, async (q, _r, _i, url) => { await body(q); if (url.pathname.endsWith('stop')) imports.stop(); else imports.clear(); return {}; }],
+  ['GET', /^\/api\/games\/(\d+)\/roblox$/, (_q, _r, id) => onRoblox.page(id)],
+  ['GET', /^\/api\/roblox-owners$/, (_q, _r, _i, url) => onRoblox.owners(url.searchParams.has('fresh')).catch((e) => { throw new UserError(e.message); })],
+  ['GET', /^\/api\/game-icons$/, () => onRoblox.icons()],
+  ['POST', /^\/api\/games\/(\d+)\/roblox\/(link|unlink|save|push|picture|owner)$/, async (q, _r, id, url) => {
+    const b = await body(q); try {
+      switch (url.pathname.split('/').pop()) {
+        case 'link': await onRoblox.link(id, text(b.link)); break; case 'unlink': onRoblox.unlink(id); break; case 'owner': await onRoblox.owner(id, Number.isSafeInteger(b.group) ? b.group : null); break; case 'save': onRoblox.save(id, b); break; case 'push': onRoblox.push(id, b.replace === true); break;
+        case 'picture': return b.made !== undefined ? onRoblox.addMade(id, text(b.made), b.square === true) : onRoblox.addArt(id, text(b.path), b.square === true);
+      } return {};
+    } catch (e: any) { throw new UserError(e.message); }
+  }],
+  ['GET', /^\/api\/games-folder$/, () => ({ folder: engine.defaultFolder() })],
+  ['GET', /^\/api\/games\/(\d+)$/, (_q, _r, id) => engine.state(id)],
+  ['POST', /^\/api\/games\/(\d+)\/chat$/, async (q, _r, id) => { const b = await body(q), pictures = b.pictures ?? []; if (!Array.isArray(pictures) || !pictures.every((p: unknown) => typeof p === 'string')) throw new UserError('Unknown pictures'); engine.chat(id, String(b.text ?? '').trim(), pictures); return {}; }],
+  ['POST', /^\/api\/games\/(\d+)\/pictures$/, async (q, _r, id) => {
+    if (!/^image\/(png|jpeg)$/.test(q.headers['content-type'] ?? '')) throw new UserError('Only PNG and JPG pictures can be added');
+    const parts: Buffer[] = []; let size = 0; for await (const c of q) { size += c.length; if (size > 20e6) throw new UserError('That picture is too big. Up to 20 MB works.'); parts.push(c); } return engine.addPicture(id, Buffer.concat(parts));
+  }],
+  ['POST', /^\/api\/games\/(\d+)\/chat\/stop$/, async (q, _r, id) => { await body(q); engine.stopLead(id); return {}; }],
+  ['POST', /^\/api\/games\/(\d+)\/place$/, async (q, _r, id) => { const b = await body(q); const p = b.reviewId === undefined && studioSync.installed() ? await studioSync.place(engine.game(id)).catch((e) => { throw new UserError(e.message); }) : await engine.testPlace(id, b.reviewId); execFile('explorer.exe', [p]); return { path: p }; }],
+  ['POST', /^\/api\/questions\/(\d+)\/close$/, async (q, _r, id) => { await body(q); engine.dismiss(id); return {}; }],
+  ['POST', /^\/api\/questions\/(\d+)$/, async (q, _r, id) => { engine.answer(id, text((await body(q)).answer)); return {}; }],
+  ['GET', /^\/api\/tasks\/(\d+)\/events$/, (_q, _r, id) => db.all('SELECT * FROM (SELECT * FROM events WHERE task_id=? ORDER BY id DESC LIMIT 500) ORDER BY id', id)],
+  ['POST', /^\/api\/tasks\/(\d+)\/message$/, async (q, _r, id) => { engine.message(id, text((await body(q)).text)); return {}; }],
+  ['POST', /^\/api\/tasks\/(\d+)\/stop$/, async (q, _r, id) => { await body(q); engine.stop(id); return {}; }],
+  ['POST', /^\/api\/tasks\/(\d+)\/resume$/, async (q, _r, id) => { await body(q); engine.resume(id); return {}; }],
+  ['GET', /^\/api\/reviews\/(\d+)\/files$/, (_q, _r, id) => engine.reviewFiles(id)],
+  ['GET', /^\/api\/reviews\/(\d+)\/blob$/, (_q, res, id, url) => {
+    const path = url.searchParams.get('path') ?? '', type = TYPES[extname(path).toLowerCase()];
+    const p = engine.reviewBlob(id, path);
+    res.writeHead(200, { 'Content-Type': type && /image\/(png|jpeg)|model/.test(type) ? type : 'application/octet-stream', 'Cache-Control': 'private, max-age=3600' });
+    p.on('error', () => res.destroy()); p.stderr.resume(); p.stdout.pipe(res);
+  }],
+  ['POST', /^\/api\/reviews\/(\d+)\/decide$/, async (q, _r, id) => {
+    const b = await body(q); if (!['approve', 'deny', 'change'].includes(b.action)) throw new UserError('Unknown decision');
+    return engine.decide(id, b.action, String(b.note ?? ''));
+  }],
+  ['GET', /^\/api\/trends$/, (_q, _r, _i, url) => charts.charts(url.searchParams.has('refresh')).catch((e) => { throw new UserError(`Could not load Roblox's charts: ${e.message}`); })],
+  ['GET', /^\/api\/trends\/(\d+)$/, (_q, _r, id) => charts.game(id).catch((e) => { throw new UserError(e.message); })],
+];
+
+const own = new Set<string>();
+const server = createServer(async (req, res) => {
+  try {
+    // Only this PC's own page may use the app: other websites open in the browser are refused.
+    const origin = req.headers.origin;
+    if ((KEY && req.headers['x-game-maker-key'] !== KEY) || !own.has(req.headers.host ?? '') || (origin && !own.has(origin.replace(/^http:\/\//, ''))) || req.headers['sec-fetch-site'] === 'cross-site') return json(res, 403, { error: 'Not allowed' });
+    res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('X-Frame-Options', 'DENY');
+    const url = new URL(req.url!, `http://${req.headers.host}`);
+    if (url.pathname.startsWith('/api/')) {
+      for (const [method, re, fn] of routes) {
+        const m = req.method === method && url.pathname.match(re);
+        if (m) { const v = await fn(req, res, Number(m[1]), url); if (!res.headersSent) json(res, 200, v); return; }
+      }
+      return json(res, 404, { error: 'Not found' });
+    }
+    if (url.pathname.startsWith('/shots/')) return file(res, join(cfg.dataDir, 'shots'), url.pathname.slice(7), 'max-age=86400');
+    const pasted = url.pathname.match(/^\/pasted\/(\d+)\/([\w.-]+)$/); if (pasted) return file(res, engine.pictureDir(Number(pasted[1])), pasted[2], 'max-age=86400');
+    const pic = url.pathname.match(/^\/styles\/([a-z0-9-]+)\/([\w.-]+)$/);
+    if (pic) return file(res, join(cfg.libraryDir, 'styles', pic[1], 'pictures'), pic[2]);
+    const saved = url.pathname.match(/^\/models\/([a-z0-9-]+)(?:\/([\w.-]+)|\.glb)$/);
+    if (saved) return saved[2] ? file(res, join(cfg.libraryDir, 'models', saved[1], 'pictures'), saved[2]) : file(res, join(cfg.libraryDir, 'models'), wrap(() => engine.models.glb(saved[1])));
+    const theirs = url.pathname.match(/^\/shared\/([a-f0-9]{24})\/([^/]+)$/);
+    if (theirs) { const at = await shared.file(theirs[1], decodeURIComponent(theirs[2])).catch(() => null); return at ? file(res, join(cfg.dataDir, 'shared'), at) : json(res, 404, { error: 'Not found' }); }
+    const art = url.pathname.match(/^\/art\/(\d+)\/([\w.-]+)$/); if (art) return file(res, join(cfg.dataDir, 'roblox', art[1]), art[2]);
+    const own3d = url.pathname.match(/^\/games\/(\d+)\/models\/([^/]+)\.glb$/);
+    if (own3d) { const dir = engine.game(Number(own3d[1])).path, m = gameModels(dir).find((x) => x.name === decodeURIComponent(own3d[2])); return m ? file(res, dir, m.path) : json(res, 404, { error: 'Not found' }); }
+    const made = url.pathname.match(/^\/games\/(\d+)\/images\/([^/]+)$/);
+    if (made) { const dir = engine.game(Number(made[1])).path, m = gameImages(dir).find((x) => x.name === decodeURIComponent(made[2])); return m ? file(res, dir, m.path) : json(res, 404, { error: 'Not found' }); }
+    file(res, join(ROOT, 'dist'), url.pathname === '/' ? 'index.html' : url.pathname.slice(1));
+  } catch (e: any) {
+    if (!(e instanceof UserError)) console.error(e);
+    if (!res.headersSent) json(res, e instanceof UserError ? 400 : 500, { error: e.message ?? 'Something went wrong' }); else res.destroy();
+  }
+});
+server.on('error', (e: any) => {
+  if (e.code === 'EADDRINUSE') { console.log(`Already running (or port ${cfg.port} is taken): http://localhost:${cfg.port}`); process.exit(0); }
+  throw e;
+});
+server.listen(cfg.port, '127.0.0.1', () => {
+  const { port } = server.address() as { port: number };
+  own.add(`localhost:${port}`).add(`127.0.0.1:${port}`);
+  if (process.send) process.send({ port }); else console.log(`Brick Foreman: http://localhost:${port}`);
+  void studioSync.start(); void studioSync.lookBack(); engine.tick(); accounts.claude.check(); accounts.codex.check(); if (!process.send) void sharing.check();
+});
+let closing = false;
+const close = () => { if (closing) return; closing = true; sharing.stop(); accounts.claude.stop(); studioSync.stop(); engine.shutdown(); const t0 = Date.now(); setInterval(() => { if (engine.idle() || Date.now() - t0 > 6000) process.exit(0); }, 100); };
+for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(s, close);
+process.on('disconnect', close); // the desktop window closed, or crashed

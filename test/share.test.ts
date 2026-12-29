@@ -1,0 +1,118 @@
+// The whole sign-in: the app's side and the real sharing service, run on this PC by Cloudflare's own tool. GitHub and Discord are stand-ins.
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { execFileSync, spawn } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, before, test } from 'node:test';
+import { openModels } from '../server/models.ts';
+import { shareAccount, type Way } from '../server/share.ts';
+import { openStyles } from '../server/styles.ts';
+import { uploads } from '../server/uploads.ts';
+
+const share = join(import.meta.dirname, '..', 'share'), wrangler = join(share, 'node_modules', 'wrangler', 'bin', 'wrangler.js'), skip = !existsSync(wrangler) && 'run npm install in share/ first';
+const root = mkdtempSync(join(tmpdir(), 'share-')), env = { ...process.env, WRANGLER_SEND_METRICS: 'false', CI: '1' };
+let at = '', out = '', worker: ReturnType<typeof spawn>, person = { id: 42 as unknown, name: 'Ada' }; const challenges = new Map<string, string>(), tokenCalls: any[] = [];
+const sha = (s: string) => createHash('sha256').update(s).digest('base64url');
+/** GitHub and Discord in one: says yes to everybody, but checks what the service sends. */
+const site = createServer(async (q, r) => {
+  const u = new URL(q.url!, 'http://x'); let body = ''; for await (const c of q) body += c; const send = (o: object, code = 200) => { r.writeHead(code, { 'Content-Type': 'application/json' }); r.end(JSON.stringify(o)); };
+  if (/access_token$|\/token$/.test(u.pathname)) { const f = Object.fromEntries(new URLSearchParams(body)); tokenCalls.push(f); return send(f.client_secret === 'shh' && sha(f.code_verifier) === challenges.get(f.code) ? { access_token: `for-${f.code}` } : { error: 'bad' }); }
+  if (/\/user$|@me$/.test(u.pathname)) return q.headers.authorization?.startsWith('Bearer for-') && q.headers['user-agent'] ? send({ id: person.id, login: person.name, username: 'plain', global_name: person.name, email: 'private@example.com' }) : send({}, 401);
+  send({}, 404);
+});
+before(async () => {
+  if (skip) return; await new Promise<void>((ok) => site.listen(0, '127.0.0.1', ok)); const s = `http://127.0.0.1:${(site.address() as AddressInfo).port}`;
+  const free = createServer(); await new Promise<void>((ok) => free.listen(0, '127.0.0.1', ok)); const port = (free.address() as AddressInfo).port; await new Promise((ok) => free.close(ok));
+  const run = ['--config', join(share, 'wrangler.jsonc')], keep = ['--persist-to', join(root, 'state')]; writeFileSync(join(root, 'vars'), `GITHUB_CLIENT_ID=gh\nGITHUB_CLIENT_SECRET=shh\nDISCORD_CLIENT_ID=dc\nDISCORD_CLIENT_SECRET=shh\nGITHUB_SITE=${s}\nGITHUB_API=${s}\nDISCORD_SITE=${s}\nADMINS="github:7, discord:42"\n`);
+  execFileSync(process.execPath, [wrangler, 'd1', 'migrations', 'apply', 'brick-foreman', '--local', ...run, ...keep], { env, stdio: 'pipe' });
+  worker = spawn(process.execPath, [wrangler, 'dev', '--local', '--ip', '127.0.0.1', '--port', String(port), '--env-file', join(root, 'vars'), '--show-interactive-dev-session=false', ...run, ...keep], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  for (const p of [worker.stdout!, worker.stderr!]) p.on('data', (d) => { out += d; }); at = `http://127.0.0.1:${port}`;
+  for (let i = 0; i < 160; i++) { if (await fetch(`${at}/ways`).then((r) => r.ok, () => false)) return; await new Promise((ok) => setTimeout(ok, 250)); } throw new Error(`the service did not start\n${out}`);
+}, { timeout: 60_000 });
+after(async () => { site.close(); if (worker) { if (process.platform === 'win32') try { execFileSync('taskkill', ['/PID', String(worker.pid), '/T', '/F'], { stdio: 'pipe' }); } catch { /* gone */ } else worker.kill(); } await new Promise((ok) => setTimeout(ok, 300)); try { rmSync(root, { recursive: true, force: true }); } catch { /* still in use */ } });
+
+/** What the owner's browser does with the page the app opens. */
+async function browse(url: string, o: { code?: string; cookie?: string; state?: string } = {}) {
+  const a = await fetch(url, { redirect: 'manual' }); assert.equal(a.status, 302, await a.text()); const to = new URL(a.headers.get('location')!), cookie = a.headers.get('set-cookie')!; assert.match(cookie, /^__Host-.*HttpOnly; Secure; SameSite=Lax/);
+  const code = o.code ?? `c${challenges.size}`; challenges.set(code, to.searchParams.get('code_challenge')!); const back = new URL(to.searchParams.get('redirect_uri')!); back.searchParams.set('state', o.state ?? to.searchParams.get('state')!); if (code) back.searchParams.set('code', code); else back.searchParams.set('error', 'access_denied');
+  const b = await fetch(back, { redirect: 'manual', headers: { Cookie: o.cookie ?? cookie.split(';')[0] } }); return { to, status: b.status, home: b.headers.get('location') ?? '', text: await b.text() };
+}
+const account = (saved: (string | null)[] = []) => shareAccount({ url: at, keep: (s) => saved.push(s), changed: () => {} });
+
+test('signs in with GitHub and with Discord, stays signed in, and signs out', { skip, timeout: 60_000 }, async () => {
+  for (const [way, admin] of [['github', false], ['discord', true]] as [Way, boolean][]) {
+    const saved: (string | null)[] = [], a = account(saved); await a.check(); assert.deepEqual(a.info().ways, ['github', 'discord']); assert.equal(a.info().state, 'out');
+    const url = await a.start(way); assert.equal(a.info().state, 'waiting'); const b = await browse(url); assert.equal(b.to.searchParams.get('scope'), way === 'discord' ? 'identify' : null); assert.match(b.home, /^http:\/\/127\.0\.0\.1:\d+\/signed-in\?/);
+    assert.match(await (await fetch(b.home)).text(), /You are signed in/); assert.deepEqual(a.info(), { ready: true, ways: ['github', 'discord'], state: 'in', user: { name: 'Ada', provider: way, account: `${way}:42`, admin }, error: '' });
+    await assert.rejects(fetch(b.home), 'the door is closed again');
+    const again = account(); await again.restore(saved.at(-1)!); assert.equal(again.info().state, 'in'); await again.signOut(); assert.equal(again.info().state, 'out');
+    await a.check(); assert.equal(a.info().state, 'out', 'signed out on the service too'); assert.match(a.info().error, /signed out/); assert.equal(saved.at(-1), null);
+  }
+  assert.doesNotMatch(out, /private@example|for-c\d/);
+});
+
+test('a sign-in cannot be taken over, used twice, or sent elsewhere', { skip, timeout: 60_000 }, async () => {
+  const a = account(), url = await a.start('github');
+  assert.equal((await browse(url, { cookie: '' })).status, 400, 'another browser'); assert.equal((await browse(url, { state: 'x'.repeat(43) })).status, 400, 'another sign-in');
+  const good = await browse(url), code = new URL(good.home).searchParams.get('code')!, trade = (verifier: string) => fetch(`${at}/token`, { method: 'POST', body: JSON.stringify({ code, verifier }) }).then((r) => r.status);
+  assert.equal(await trade('y'.repeat(43)), 400, 'the code alone is not enough'); assert.match(await (await fetch(good.home)).text(), /Not signed in/, 'and it is used up'); assert.equal(a.info().state, 'out');
+  const door = await a.start('github'), port = new URL(door).searchParams.get('port'); assert.equal((await fetch(`http://127.0.0.1:${port}/signed-in?code=${'z'.repeat(43)}&state=${'z'.repeat(43)}`)).status, 404); assert.equal(a.info().state, 'waiting'); a.cancel(); assert.equal(a.info().state, 'out');
+  for (const bad of ['port=80', 'port=5000@evil.com', 'port=x']) assert.equal((await fetch(`${at}/signin/github?${bad}&challenge=${'a'.repeat(43)}&state=${'a'.repeat(43)}`, { redirect: 'manual' })).status, 400);
+  for (const [path, code] of [['/me', 401], ['/signin/google', 404], ['/nothing', 404]] as const) assert.equal((await fetch(at + path)).status, code);
+  assert.throws(() => shareAccount({ url: 'http://example.com', keep: () => {}, changed: () => {} }), /https/);
+});
+
+test('cancelling, a banned account and a strange answer are said plainly; no internet keeps the sign-in', { skip, timeout: 60_000 }, async () => {
+  const a = account(); await (await fetch((await browse(await a.start('discord'), { code: '' })).home)).text(); assert.match(a.info().error, /cancelled/);
+  person = { id: 'drop table', name: 'Bob' }; await (await fetch((await browse(await a.start('github'))).home)).text(); assert.match(a.info().error, /could not be used/);
+  person = { id: 666, name: 'Bad' }; const saved: (string | null)[] = [], b = account(saved); await (await fetch((await browse(await b.start('github'))).home)).text(); assert.equal(b.info().state, 'in');
+  const off = shareAccount({ url: 'http://127.0.0.1:9', keep: () => assert.fail('the pass is kept as it was'), changed: () => {} }); await off.restore(saved.at(-1)!); assert.equal(off.info().state, 'in');
+  execFileSync(process.execPath, [wrangler, 'd1', 'execute', 'brick-foreman', '--local', '--command', "UPDATE users SET banned=1 WHERE provider_id='666'", '--config', join(share, 'wrangler.jsonc'), '--persist-to', join(root, 'state')], { env, stdio: 'pipe' });
+  await b.check(); assert.equal(b.info().state, 'out'); await (await fetch((await browse(await b.start('github'))).home)).text(); assert.match(b.info().error, /may not share/);
+});
+
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+function glb(uri: string) { let j = JSON.stringify({ asset: { version: '2.0' }, images: [{ uri }] }); j += ' '.repeat((4 - j.length % 4) % 4); const h = Buffer.alloc(20); h.write('glTF'); h.writeUInt32LE(2, 4); h.writeUInt32LE(20 + j.length, 8); h.writeUInt32LE(j.length, 12); h.writeUInt32LE(0x4e4f534a, 16); return Buffer.concat([h, Buffer.from(j)]); }
+/** Somebody with the app: signed in, and with a crate and a style in the library. */
+async function maker(way: Way, id: number, name: string) {
+  person = { id, name }; const a = account(), lib = join(root, `${way}-${id}`), m = join(lib, 'models', 'crate'); await (await fetch((await browse(await a.start(way))).home)).text(); assert.equal(a.info().state, 'in');
+  for (const d of ['files', 'pictures']) mkdirSync(join(m, d), { recursive: true }); writeFileSync(join(m, 'files', 'Crate.glb'), glb('Wood%20Color.png')); writeFileSync(join(m, 'files', 'Wood Color.png'), PNG); writeFileSync(join(m, 'files', 'private.txt'), 'mine'); writeFileSync(join(m, 'pictures', '01.png'), PNG);
+  writeFileSync(join(m, 'source.vforge'), '{"format":"vertex-forge","version":1}'); writeFileSync(join(m, 'model.json'), JSON.stringify({ name: 'Crate', about: 'A crate', how: 'From D:\\My Games\\Mine to here', file: 'Crate', key: 'k', game: 'Secret game', created: 5 }));
+  const models = openModels(lib), styles = openStyles(lib), up = uploads({ ask: a.ask, user: () => a.info().user, models, styles, dir: join(lib, 'theirs'), changed: () => {} }); if (!styles.list().length) styles.save(null, { name: 'Low poly', guide: 'Few faces' }); return { a, up, m };
+}
+const send = async (x: Awaited<ReturnType<typeof maker>>, item: string) => { await (await x.up.share(item)).done; const l = await x.up.list(); assert.equal(l.sending?.error ?? '', ''); return l.mine[0]; };
+
+test('something shared is seen by an admin only, who approves it or denies it with a reason the maker can read', { skip, timeout: 60_000 }, async () => {
+  const bob = await maker('github', 100, 'Bob'), eve = await maker('github', 101, 'Eve'), admin = await maker('discord', 42, 'Ada');
+  const parcel = bob.up.parcel('model-crate'); assert.deepEqual(parcel.files.map((f) => f.label), ['The model', 'Texture Wood Color.png', 'Editable Vertex Forge file', 'Picture 1']); assert.deepEqual(parcel.personal, ['D:\\My Games\\Mine']);
+  const mine = await send(bob, 'model-crate'); assert.equal(mine.status, 'pending'); assert.doesNotMatch(JSON.stringify(mine), /private\.txt|Secret game/);
+  await assert.rejects(bob.up.share('model-crate'), /already shared/); assert.deepEqual((await eve.up.list()).waiting, []); assert.equal((await eve.a.ask('/shares/waiting')).status, 403);
+  for (const [path, o] of [[`/shares/${mine.id}/files/model.glb`, {}], [`/shares/${mine.id}`, { method: 'DELETE' }], [`/shares/${mine.id}/done`, { method: 'POST' }]] as [string, RequestInit][]) assert.equal((await eve.a.ask(path, o)).status, 404);
+  assert.equal((await fetch(`${at}/shares/${mine.id}/files/model.glb`)).status, 401); for (const x of [bob, eve]) assert.equal((await x.a.ask(`/shares/${mine.id}/verdict`, { method: 'POST', body: '{"verdict":"approve"}' })).status, 403);
+  assert.equal((await bob.a.ask(`/shares/${mine.id}/files/model.glb`, { method: 'PUT', body: new Uint8Array(PNG) })).status, 404, 'nothing can be swapped once it waits');
+  const w = (await admin.up.list()).waiting; assert.deepEqual(w.map((x) => [x.id, x.by, x.guide]), [[mine.id, 'Bob', 'From D:\\My Games\\Mine to here']]);
+  assert.deepEqual(readFileSync(await admin.up.file(mine.id, 'Wood Color.png')), PNG, 'under the name the model asks for'); assert.match(readFileSync(await admin.up.source(mine.id), 'utf8'), /vertex-forge/); await assert.rejects(admin.up.file(mine.id, 'source.vforge'));
+  await assert.rejects(admin.up.decide(mine.id, 'deny', ' '), /Say why/); assert.equal((await admin.a.ask(`/shares/${mine.id}/verdict`, { method: 'POST', body: '{"verdict":"deny","note":""}' })).status, 400);
+  await admin.up.decide(mine.id, 'deny', 'The lid is missing.\nAdd it.'); const no = (await bob.up.list()).mine[0]; assert.deepEqual([no.status, no.note], ['denied', 'The lid is missing.\nAdd it.']); assert.equal((await bob.a.ask(`/shares/${mine.id}/files/model.glb`)).status, 404, 'its files are gone'); assert.deepEqual((await admin.up.list()).waiting, []);
+  const second = await send(bob, 'model-crate'); await admin.up.list(); await admin.up.decide(second.id, 'approve', ''); const yes = (await bob.up.list()).mine; assert.deepEqual(yes.map((x) => x.status).sort(), ['approved', 'denied']); assert.equal((await bob.a.ask(`/shares/${second.id}/files/model.glb`)).status, 200, 'moved to the approved ones');
+  assert.equal((await admin.a.ask(`/shares/${second.id}/verdict`, { method: 'POST', body: '{"verdict":"approve"}' })).status, 409); assert.equal((await eve.a.ask('/shares/approved')).status, 403); assert.deepEqual((await eve.up.list()).approved, []);
+  assert.deepEqual((await admin.up.list()).approved.map((x) => [x.id, x.by]), [[second.id, 'Bob']]); await assert.rejects(admin.up.decide(second.id, 'deny', ''), /Say why/); await admin.up.decide(second.id, 'deny', 'It is a copy.'); const down = (await bob.up.list()).mine.find((x) => x.id === second.id)!;
+  assert.deepEqual([down.status, down.note], ['removed', 'It is a copy.']); assert.deepEqual((await admin.up.list()).approved, []); assert.equal((await admin.a.ask(`/shares/${second.id}/files/model.glb`)).status, 404, 'taken down');
+  const third = await send(bob, 'model-crate'); assert.equal((await bob.a.ask(`/shares/${third.id}/files/model.glb`)).status, 200); await bob.up.takeBack(third.id); assert.equal((await bob.a.ask(`/shares/${third.id}/files/model.glb`)).status, 404);
+  const style = await send(eve, 'style-low-poly'); assert.deepEqual([style.kind, style.guide, style.roles], ['style', 'Few faces', ['modeler']]);
+});
+
+test('files that are not what they say, or too much of them, are refused', { skip, timeout: 60_000 }, async () => {
+  const x = await maker('github', 102, 'Mallory'), hash = (b: Buffer) => createHash('sha256').update(b).digest('hex'), post = (path: string, b: object) => x.a.ask(path, { method: 'POST', body: JSON.stringify(b) });
+  const f = (name: string, b: Buffer, o = {}) => ({ name, size: b.length, sha256: hash(b), ...o }), V = Buffer.from('{"format":"vertex-forge"}'), G = glb('a.png'), base = { kind: 'model', ref: 'r', name: 'N', about: '', guide: '', file: 'N' };
+  for (const [files, why] of [[[f('model.glb', G)], /editable/], [[f('model.glb', G), f('source.exe', V)], /cannot be shared/], [[f('model.glb', G), f('../source.vforge', V)], /cannot be shared/], [[f('model.glb', G), f('source.vforge', V, { size: 61 * 1024 * 1024 })], /At most 60 MB/], [[f('model.glb', G), f('source.vforge', V), f('texture-1.png', PNG, { as: '../x.png' })], /name/], [[f('model.glb', G), f('source.vforge', V), f('texture-1.png', PNG, { as: 'picture-1.png' })], /same name/]] as [object[], RegExp][]) { const r = await post('/shares', { ...base, files }); assert.equal(r.status, 400); assert.match(((await r.json()) as any).error, why); }
+  const web = glb('https://example.com/track.png'), start = async (g: Buffer, v = V, ref = 'r') => ((await (await post('/shares', { ...base, ref, files: [f('model.glb', g), f('source.vforge', v)] })).json()) as { id: string }).id, put = (id: string, name: string, b: Buffer) => x.a.ask(`/shares/${id}/files/${name}`, { method: 'PUT', body: new Uint8Array(b) }).then((r) => r.status);
+  let id = await start(web); assert.equal(await put(id, 'model.glb', web), 400, 'it would load something from a website'); const other = Buffer.from(G); other[other.length - 1] ^= 1; id = await start(G); assert.equal(await put(id, 'model.glb', other), 400, 'another file than announced'); assert.equal((await post(`/shares/${id}/done`, {})).status, 400, 'not complete');
+  assert.equal(await put(id, 'model.glb', G), 200); assert.equal(await put(id, 'source.vforge', V), 200); assert.equal((await post(`/shares/${id}/done`, {})).status, 200); const zip = Buffer.from('PK not a project'); id = await start(G, zip, 'z'); assert.equal(await put(id, 'source.vforge', zip), 400);
+  for (const n of [1, 2, 3]) assert.ok(await start(G, V, `n${n}`)); const many = await post('/shares', { ...base, ref: 'n9', files: [f('model.glb', G), f('source.vforge', V)] }); assert.equal(many.status, 429); assert.match(((await many.json()) as any).error, /waiting for approval/);
+  writeFileSync(join(x.m, 'files', 'Crate.glb'), glb('https://example.com/track.png')); assert.throws(() => x.up.parcel('model-crate'), /not next to it/);
+});

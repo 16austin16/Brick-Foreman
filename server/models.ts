@@ -1,0 +1,62 @@
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { basename, dirname, join } from 'node:path';
+import { slug } from './slug.ts';
+import { addPictures, picturesIn } from './styles.ts';
+
+/** A finished 3D model kept for any game. Plain files, like styles. */
+export interface SavedModel { id: string; name: string; about: string; how: string; /** What the model is called in a game: ReplicatedStorage.Models.<file>. */ file: string; pictures: string[]; key: string; game: string; created: number; /** Which editable files were saved with it: vforge, blend. */ editable: string[] }
+/** A model in a game's folder: Assets/Models/<name>/<name>.glb, with its textures and its Vertex Forge or Blender file beside it. */
+export interface GameModel { name: string; path: string; key: string }
+
+/** The files a model can be worked on with again: Vertex Forge's and Blender's. */
+export const SOURCES = ['vforge', 'blend'];
+const keys = new Map<string, { stamp: string; key: string }>();
+/** Tells whether two models are the same, whatever they are called. Read again only when the file changed. */
+function keyOf(path: string) {
+  const s = statSync(path), stamp = `${s.mtimeMs}:${s.size}`, old = keys.get(path); if (old?.stamp === stamp) return old.key;
+  const key = createHash('sha1').update(readFileSync(path)).digest('hex').slice(0, 20); keys.set(path, { stamp, key }); return key;
+}
+export function gameModels(game: string): GameModel[] {
+  const base = join(game, 'Assets', 'Models'), found: GameModel[] = [];
+  for (const f of existsSync(base) ? readdirSync(base, { recursive: true, encoding: 'utf8' }).sort() : []) {
+    const name = basename(f).replace(/\.glb$/i, ''), path = join(base, f);
+    if (/\.glb$/i.test(f) && !found.some((m) => m.name === name)) found.push({ name, path, key: keyOf(path) });
+  }
+  return found;
+}
+
+export function openModels(root: string) {
+  const all = join(root, 'models'); mkdirSync(all, { recursive: true });
+  const dir = (id: string) => { if (!/^[a-z0-9-]+$/.test(id) || !existsSync(join(all, id, 'model.json'))) throw new Error('There is no such model'); return join(all, id); };
+  const get = (id: string): SavedModel => { const d = dir(id); return { ...JSON.parse(readFileSync(join(d, 'model.json'), 'utf8')), id, pictures: picturesIn(d), editable: SOURCES.filter((type) => existsSync(join(d, `source.${type}`))) }; };
+  const write = (d: string, m: Omit<SavedModel, 'id' | 'pictures' | 'editable'>) => writeFileSync(join(d, 'model.json'), JSON.stringify(m, null, 2));
+  const named = (name: unknown) => { const n = String(name ?? '').trim().slice(0, 80); if (!slug(n)) throw new Error('Give the model a name'); return n; };
+  const glb = (id: string) => join(dir(id), 'files', `${get(id).file}.glb`);
+  return {
+    get, dir, glb, source: (id: string) => { const type = get(id).editable[0]; if (!type) throw new Error('This model was saved without its editable file'); return join(dir(id), `source.${type}`); }, picture: (id: string, name: string) => join(dir(id), 'pictures', name),
+    list: () => readdirSync(all).filter((id) => existsSync(join(all, id, 'model.json'))).map(get).sort((a, b) => b.created - a.created),
+    /** Copies a model out of a game, so it stays the way it is now whatever happens there. */
+    save(m: GameModel, i: { name: string; about: string; how: string; game: string }, pictures: string[]): SavedModel {
+      const name = named(i.name), base = slug(name); let id = base; for (let n = 2; existsSync(join(all, id)); n++) id = `${base}-${n}`;
+      const d = join(all, id), folder = dirname(m.path), files = join(d, 'files'); mkdirSync(files, { recursive: true });
+      // Its own folder comes along with everything in it (textures); from a shared folder only the model itself.
+      if (basename(folder) === m.name && readdirSync(folder).filter((f) => /\.glb$/i.test(f)).length === 1) cpSync(folder, files, { recursive: true }); else cpSync(m.path, join(files, basename(m.path)));
+      for (const type of SOURCES) { const source = join(folder.slice(0, folder.lastIndexOf(join('Assets', 'Models'))), 'Assets', 'Source', `${m.name}.${type}`); if (existsSync(source)) cpSync(source, join(d, `source.${type}`)); }
+      addPictures(d, pictures); write(d, { name, about: i.about.trim().slice(0, 2000), how: i.how.slice(0, 20_000), file: m.name, key: m.key, game: i.game, created: Date.now() });
+      return get(id);
+    },
+    change(id: string, i: { name?: unknown; about?: unknown; how?: unknown }) { const { id: _, pictures: __, editable: ___, ...m } = get(id); write(dir(id), { ...m, name: named(i.name), about: String(i.about ?? '').trim().slice(0, 2000), how: typeof i.how === 'string' ? i.how.trim().slice(0, 20_000) : m.how }); return get(id); },
+    /** Puts a copy into a game's folder and says which paths are new. Never over something that is there. */
+    copyTo(id: string, game: string): string[] {
+      const m = get(id), to = join(game, 'Assets', 'Models', m.file), from = dir(id);
+      if (gameModels(game).some((x) => x.name.toLowerCase() === m.file.toLowerCase()) || existsSync(to)) throw new Error(`This game already has a model called ${m.file}`);
+      cpSync(join(from, 'files'), to, { recursive: true }); const paths = [to];
+      for (const type of SOURCES) { const source = join(game, 'Assets', 'Source', `${m.file}.${type}`); if (existsSync(join(from, `source.${type}`)) && !existsSync(source)) { cpSync(join(from, `source.${type}`), source); paths.push(source); } }
+      return paths;
+    },
+    /** Out of the library, but not gone: the folder moves to library/removed. */
+    remove(id: string) { const from = dir(id), to = join(root, 'removed'); mkdirSync(to, { recursive: true }); renameSync(from, join(to, `model-${id}-${Date.now()}`)); },
+  };
+}
+export type Models = ReturnType<typeof openModels>;

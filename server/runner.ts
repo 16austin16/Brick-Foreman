@@ -1,0 +1,151 @@
+import { createSdkMcpServer, query, tool, type EffortLevel, type McpServerConfig, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
+import type { ZodRawShape } from 'zod';
+import type { Content } from './filetools.ts';
+import type { Gate } from './gate.ts';
+import type { Model } from './settings.ts';
+import type { PlanLimit, Total } from './usage.ts';
+
+export interface AppTool { name: string; description: string; schema: ZodRawShape; run: (args: any) => Promise<string | Content[]> | string }
+export type AgentEvent =
+  | { kind: 'session'; id: string } | { kind: 'delta'; text: string } | { kind: 'text'; text: string }
+  | { kind: 'compacted' } // the older part of the conversation was replaced by a summary
+  | { kind: 'tool'; name: string; input: any } | { kind: 'problem'; text: string } | { kind: 'image'; data: string; mime: string };
+export interface RunOptions {
+  cwd: string; prompt: string; resume?: string; system: string; model: string; maxTurns: number; files: string[];
+  tools: AppTool[]; mcp?: Record<string, McpServerConfig>; gate: Gate; hidden?: string[]; effort?: string; onEvent: (e: AgentEvent) => void;
+}
+export interface RunResult { ok: boolean; stopped: boolean; error?: string; /** The conversation to go on with is gone: Claude Code clears away old ones by itself. */ lost?: boolean; /** Of the whole session, earlier runs included. */ used?: Total; undelivered: string[] }
+export const GONE = /no conversation found|no rollout found/i;
+export interface RunHandle { push(text: string): boolean; stop(): void; done: Promise<RunResult> }
+export type Runner = (o: RunOptions) => RunHandle;
+
+export const SIGNED_OUT = 'You are not signed in to Claude.', SIGNED_OUT_CODEX = 'You are not signed in to Codex.';
+
+/** Agents get a clean environment: when the app is started from another Claude session, that session's settings must not leak in. */
+export function cleanEnv() {
+  const env: Record<string, string | undefined> = { ...process.env };
+  for (const k of Object.keys(env)) if (/^(CLAUDE|MCP_|ANTHROPIC_)/.test(k) && k !== 'ANTHROPIC_API_KEY' && k !== 'CLAUDE_CONFIG_DIR') delete env[k];
+  delete env.ELECTRON_RUN_AS_NODE;
+  return env;
+}
+const totals = (cost: number, models: Record<string, { inputTokens: number; cacheReadInputTokens: number; cacheCreationInputTokens: number; outputTokens: number }>): Total =>
+  Object.values(models ?? {}).reduce((t, m) => ({ cost, input: t.input + m.inputTokens + m.cacheReadInputTokens + m.cacheCreationInputTokens, cached: t.cached + m.cacheReadInputTokens, output: t.output + m.outputTokens }), { cost, input: 0, cached: 0, output: 0 });
+const user = (text: string): SDKUserMessage => ({ type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null });
+
+/** The Claude Code to run, and the environment it gets. Asked at every start, so a change of account counts from the next one. */
+export type ClaudeProgram = () => { exe: string | null; env: Record<string, string | undefined> };
+const started = (p: ClaudeProgram) => { const { exe, env } = p(); if (!exe) throw new Error(SIGNED_OUT); return { pathToClaudeCodeExecutable: exe, env }; };
+
+/** The models this account can use, asked from Claude Code itself. Nothing is sent to a model. */
+export async function claudeModels(program: ClaudeProgram): Promise<Model[]> {
+  const abort = new AbortController(), late = setTimeout(() => abort.abort(), 30_000);
+  try {
+    const q = query({ prompt: (async function* (): AsyncGenerator<SDKUserMessage> { await new Promise<void>((ok) => abort.signal.addEventListener('abort', () => ok())); })(), options: { ...started(program), settingSources: [], tools: [], abortController: abort } });
+    const seen = new Set<string>();
+    return (await q.supportedModels()).flatMap((m: any) => { const id = m.resolvedModel ?? m.value; if (m.value === 'default' || seen.has(id)) return []; seen.add(id); return [{ id, name: m.displayName, about: m.description ?? '', efforts: m.supportedEffortLevels ?? [] }]; });
+  } finally { clearTimeout(late); abort.abort(); }
+}
+
+/** How full the plan is, asked from Claude Code itself. Nothing is sent to a model. Null: no plan limits apply. */
+export async function claudeLimits(program: ClaudeProgram): Promise<PlanLimit[] | null> {
+  const abort = new AbortController(); let late: NodeJS.Timeout | undefined;
+  try {
+    const q = query({ prompt: (async function* (): AsyncGenerator<SDKUserMessage> { await new Promise<void>((ok) => abort.signal.addEventListener('abort', () => ok())); })(), options: { ...started(program), settingSources: [], tools: [], abortController: abort } });
+    const u = await Promise.race([q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }), new Promise<never>((_, no) => { late = setTimeout(() => no(new Error('no answer')), 20_000); })]), l = u.rate_limits;
+    if (!u.rate_limits_available) return null; if (!l) throw new Error('no answer');
+    return ([['Current 5 hours', l.five_hour], ['This week', l.seven_day], ['This week, Opus only', l.seven_day_opus], ['This week, Sonnet only', l.seven_day_sonnet], ...(l.model_scoped ?? []).map((m) => [`This week, ${m.display_name} only`, m] as const)] as const)
+      .flatMap(([name, w]) => w && w.utilization !== null ? [{ name, percent: w.utilization, resets: w.resets_at }] : []);
+  } finally { clearTimeout(late); abort.abort(); }
+}
+
+export const claudeRunner = (program: ClaudeProgram): Runner => (o) => {
+  const abort = new AbortController();
+  const queue: string[] = [];
+  let open = true, stopped = false, turnOver = false, wake = () => {}, used: Total | undefined, asking: ReturnType<typeof query> | undefined;
+
+  // One message starts the turn. Messages that arrive meanwhile are handed over after the agent's next tool call
+  // (the hook below); any still left when the turn ends start another turn.
+  async function* input() {
+    yield user(o.prompt);
+    while (true) {
+      while (open && !turnOver) await new Promise<void>((r) => { wake = r; });
+      if (!open) return;
+      turnOver = false;
+      yield user(queue.splice(0).join('\n\n'));
+    }
+  }
+
+  const done = (async (): Promise<RunResult> => {
+    let error: string | undefined;
+    try {
+      const app = createSdkMcpServer({ name: 'app', tools: o.tools.map((t) => tool(t.name, t.description, t.schema, async (args) => {
+        try { const r = await t.run(args); return { content: typeof r === 'string' ? [{ type: 'text' as const, text: r }] : r.map((c) => c.type === 'image' ? { type: 'image' as const, data: c.data, mimeType: c.mime } : c) }; }
+        catch (e: any) { return { content: [{ type: 'text', text: String(e?.message ?? e) }], isError: true }; }
+      }, { alwaysLoad: true })) });
+      const q = asking = query({
+        prompt: input(),
+        options: {
+          cwd: o.cwd, resume: o.resume, systemPrompt: o.system, model: o.model, effort: (o.effort || undefined) as EffortLevel | undefined, maxTurns: o.maxTurns, abortController: abort, ...started(program),
+          settingSources: [], strictMcpConfig: true, mcpServersDelivery: 'argv', /* older versions of Claude Code know no other way */ tools: o.files, disallowedTools: o.hidden, includePartialMessages: true, permissionMode: 'default',
+          mcpServers: { ...o.mcp, app },
+          canUseTool: async () => ({ behavior: 'deny', message: 'Not available.' }), // the hook below decides; this only catches gaps
+          hooks: {
+            PreToolUse: [{ hooks: [async (h) => {
+              if (h.hook_event_name !== 'PreToolUse') return {};
+              const v = stopped ? { allow: false as const, reason: 'Stopped by the owner.' } : o.gate(h.tool_name, (h.tool_input ?? {}) as Record<string, any>);
+              return { hookSpecificOutput: v.allow
+                ? { hookEventName: 'PreToolUse', permissionDecision: 'allow', ...(v.input ? { updatedInput: v.input } : {}) }
+                : { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: v.reason } };
+            }] }],
+            PostToolUse: [{ hooks: [async () => queue.length
+              ? { hookSpecificOutput: { hookEventName: 'PostToolUse' as const, additionalContext: `New message for you, sent while you were working:\n${queue.splice(0).join('\n\n')}` } } : {}] }],
+          },
+        },
+      });
+      for await (const m of q) {
+        if (m.type === 'system' && m.subtype === 'init') {
+          o.onEvent({ kind: 'session', id: m.session_id });
+          for (const s of m.mcp_servers) if (s.status === 'failed') o.onEvent({ kind: 'problem', text: `Could not connect to ${s.name}` });
+        } else if (m.type === 'system' && m.subtype === 'compact_boundary') { o.onEvent({ kind: 'compacted' });
+        } else if (m.type === 'stream_event') {
+          if (m.event.type === 'content_block_delta' && m.event.delta.type === 'text_delta') o.onEvent({ kind: 'delta', text: m.event.delta.text });
+        } else if (m.type === 'assistant') {
+          for (const b of m.message.content) {
+            if (b.type === 'text' && b.text.trim() && !m.error) o.onEvent({ kind: 'text', text: b.text });
+            if (b.type === 'tool_use') o.onEvent({ kind: 'tool', name: b.name, input: b.input });
+          }
+        } else if (m.type === 'user' && Array.isArray(m.message.content)) {
+          for (const b of m.message.content) {
+            if (b.type !== 'tool_result') continue;
+            const parts = Array.isArray(b.content) ? b.content : [{ type: 'text' as const, text: String(b.content ?? '') }];
+            for (const c of parts) {
+              if (c.type === 'image' && c.source.type === 'base64') o.onEvent({ kind: 'image', data: c.source.data, mime: c.source.media_type });
+              if (b.is_error && c.type === 'text') o.onEvent({ kind: 'problem', text: c.text.replace(/^PreToolUse:\S+ hook error: /, 'Not allowed: ').slice(0, 600) });
+            }
+          }
+        } else if (m.type === 'result') {
+          if (m.total_cost_usd) used = totals(m.total_cost_usd, m.modelUsage);
+          error = m.subtype !== 'success' ? (m.subtype === 'error_max_turns' ? 'Reached the step limit for one run.' : m.errors?.join('\n') || m.subtype)
+            : m.is_error ? m.result : undefined;
+          if (error || !queue.length) open = false;
+          turnOver = true;
+          wake();
+        }
+      }
+    } catch (e: any) { if (!stopped) error = e?.message ?? String(e); }
+    if (error && /authenticat|not logged in|\/login|OAuth|invalid (x-)?api.key/i.test(error)) error = SIGNED_OUT;
+    open = false; wake();
+    return { ok: !error && !stopped, stopped, error: stopped ? undefined : error, lost: !!o.resume && !stopped && GONE.test(error ?? ''), used, undelivered: queue.splice(0) };
+  })();
+
+  return {
+    push: (t) => { if (!open) return false; queue.push(t); return true; },
+    stop: () => {
+      if (stopped) return; stopped = true; open = false;
+      const end = () => { abort.abort(); wake(); }; if (!asking) return end();
+      // Interrupted, it stops at once and still says what it used, then ends by itself. Cut off only if that takes too long.
+      asking.interrupt().catch(end); setTimeout(end, 3000).unref();
+    },
+    done,
+  };
+};

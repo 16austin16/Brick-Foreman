@@ -1,0 +1,77 @@
+<p align="center"><img src="desktop/icon.png" width="128" alt=""></p>
+
+# Brick Foreman
+
+A Windows app for making Roblox games with a team of AI agents. You talk to an orchestrator about your game. It asks questions, plans, and hands work to agents that write code and make 3D models. **Nothing goes into your game until you approve it.**
+
+> This is an early version. Keep backups of games that matter to you.
+
+## What it does
+
+- **Orchestrator:** describe your game in a chat, paste pictures, and answer its questions by clicking a card.
+- **Agents:** see what each one is doing, step by step. Message, stop or resume them. Make your own kinds, such as four car modelers on a stronger model.
+- **Review:** look at finished work, with 3D models you can turn and code shown as changes. Approve it, deny it, or ask for a change. An optional reviewer agent checks it for bugs first.
+- **Roblox Studio:** agents can try the game in a Studio window of their own. A small plugin brings approved work into your open place.
+- **Import a game** you already have, from its folder or from a Claude Code session. The folder is backed up and the backup is checked first.
+- **Library:** keep models, and ways of making things, to use in any game. Share them if you like; an admin approves what others get to see.
+- **Roblox page:** title, description, icon and images, and a button that publishes to your account or a group.
+- **Trending:** live Roblox charts, to help you come up with an idea.
+- **Usage:** what each agent and game used of your plan.
+
+## What you need
+
+- Windows 10 or 11
+- [Node.js](https://nodejs.org) 24 or newer, to build the app
+- [Git](https://git-scm.com/download/win)
+- [Rojo](https://rojo.space) 7.7 or newer
+- One of these for the agents: [Claude Code](https://code.claude.com), signed in; an Anthropic API key; or Codex with a ChatGPT plan, which the app can download
+- Optional: [Roblox Studio](https://create.roblox.com), and Vertex Forge or Blender for 3D models. The app can download the last two.
+
+Agents use up your plan or cost money on your API key. The Usage page shows how much.
+
+## Start
+
+There is no ready-made download yet, so you build it yourself:
+
+```powershell
+git clone https://github.com/16austin16/Brick-Foreman.git
+cd Brick-Foreman
+npm install
+npm run app
+```
+
+Then open the **Brick Foreman** shortcut that appears in the folder. The first time, it asks what the agents should sign in with.
+
+1. Make a new game, or choose **Import a game**.
+2. Tell the orchestrator what you want.
+3. Approve, deny or change what lands in **Review**.
+4. Click **Open game in Studio** to play it.
+
+Closing the window stops the agents. You can resume them later.
+
+## Your games are safe
+
+- Agents work in a copy. Only what you approve is put in your game, and each approval is one step in its git history.
+- Agents never publish. Only the button on the Roblox page does, and it asks before it replaces something.
+- API keys are locked by Windows for your user, and the app's pages cannot read them. Claude Code keeps its own sign-in.
+- Games, chats and your library stay on this PC. What agents need goes to the AI you chose, and only things you share or publish go anywhere else.
+
+## Not there yet
+
+- Approved models arrive in Studio under ReplicatedStorage > Models. They are not placed in the world for you.
+- The map of an imported game stays in Studio. Agents only see its files.
+- Shared things can be approved and taken down, but not yet browsed by everyone.
+- No installer and no automatic updates.
+
+## More
+
+- [How it works, and how to change it](docs/DEVELOPMENT.md)
+- [Running your own sharing service](share/README.md)
+
+`config.json` next to this file is optional. It can set, for example, `{ "maxAgents": 2, "shareUrl": "https://..." }`.
+
+The app runs Claude through Claude Code or your own API key. If you want to offer it to others, read Anthropic's [rules](https://code.claude.com/docs/en/legal-and-compliance) first.
+
+No license has been chosen yet, so for now all rights are reserved. `server/vendor/jpeg-decoder.cjs` is under the Apache License 2.0.
+
+Brick Foreman is not made or endorsed by Roblox, Anthropic or OpenAI.

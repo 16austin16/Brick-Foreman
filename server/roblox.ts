@@ -1,0 +1,213 @@
+import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { basename, extname, join } from 'node:path';
+import type { Db, Game } from './db.ts';
+import { gameImages, imageSize } from './images.ts';
+import { gameModels } from './models.ts';
+
+/** A picture of the game: "asset:1" is on Roblox, "file:a.png" is still only on this PC. url is null while Roblox checks it. */
+export interface Art { id: string; url: string | null }
+export interface RobloxPage {
+  linked: { universe: number; place: number } | null; title: string; about: string; icon: string | null; /** Roblox does not show the new icon yet. */ iconWait: boolean; images: Art[]; /** Made by agents and approved. */ made: { name: string; url: string; square: boolean }[];
+  info: { by: string; players: number; visits: number; favorites: number; updated: string } | null; visibility: 'public' | 'private' | null;
+  /** What would be pushed: the place kept for Studio, or one built from the files when there is none. */
+  place: { from: 'studio' | 'files'; saved: number | null; models: number }; pushed: { at: number; version: number } | null;
+  key: RobloxKey; busy: string; problem: string;
+  /** The group a new game goes to, or null for the owner's own account. */
+  group: Group | null;
+}
+export interface Group { id: number; name: string }
+/** From what the owner's role in the group may do with its games. It is a strong hint; Roblox decides when it is tried. "unknown": the key could not see the role. */
+export interface GroupChoice extends Group { role: string; icon: string | null; can: 'yes' | 'no' | 'unknown'; /** Whether the key covers uploading pictures for this group. */ pictures: boolean }
+export interface Owners { me: string; checked: boolean; groups: GroupChoice[] }
+export interface RobloxKey { state: 'none' | 'ok' | 'bad' | 'unknown'; name: string; missing: string[] }
+export interface PageEdit { title: string; about: string; icon?: string; images?: string[] }
+interface Saved { universe?: number; place?: number; /** Made by this app, so there was nothing of the owner's to replace. */ made?: boolean; group?: Group; title?: string; about?: string; icon?: string; images?: string[]; /** The icon that went to Roblox last, and which one Roblox showed before it. */ sent?: { icon: string; at: number; was: string }; pushed?: { at: number; version: number } }
+interface Deps { /** The place in the game's folder was never saved by the owner. */ untouched?: (g: Game) => boolean; db: Db; dataDir: string; build: (game: number) => Promise<string>; changed: () => void; ask?: typeof fetch; wait?: number }
+
+const API = 'https://apis.roblox.com', EMPTY_PLACE = 95206881; // Roblox's own Baseplate, which a new game starts from
+// Only permissions that Roblox's key form offers ("catalog" scopes in its docs). Its direct list of groups to publish for needs one that the form does not have.
+const NEEDS: [scope: string, what: string][] = [['universe:write', 'make a new game'], ['universe-places:write', 'upload the game'], ['universe.place:write', 'change the title and description'], ['asset:read', 'see the images'], ['asset:write', 'change the icon and images'], ['group:read', 'see which groups you can publish to']];
+
+/** The place for Studio lies next to the game's files. It has everything the owner built and added there. */
+export function roblox({ db, dataDir, build, changed, untouched = () => false, ask = fetch, wait = 1000 }: Deps) {
+  let key = '', keyInfo: RobloxKey = { state: 'none', name: '', missing: [] }, owner = '', known: Promise<Owners> | null = null, scopes: { name: string; operations?: string[]; groupIds?: unknown[] }[] = [];
+  const busy = new Map<number, string>(), problem = new Map<number, string>(), cache = new Map<string, { at: number; value: Promise<any> }>();
+  const game = (id: number) => { const g = db.get<Game>('SELECT * FROM games WHERE id=?', id); if (!g) throw new Error('No such game'); return g; };
+  /** What the orchestrator drew in the chat, newest first. */
+  const drawnInChat = (id: number) => db.all<{ pictures: string }>(`SELECT pictures FROM messages WHERE game_id=? AND role='assistant' AND pictures<>'[]' ORDER BY id DESC LIMIT 12`, id).flatMap((m) => (JSON.parse(m.pictures) as string[]).flatMap((name) => { const file = join(dataDir, 'pasted', String(id), name), size = existsSync(file) && imageSize(readFileSync(file)); return size ? [{ name, file, square: size[0] === size[1] }] : []; }));
+  /** The place the owner saved in Studio. One that is still as the app made it does not count: it may be older than what was approved since. */
+  const studioPlace = (g: Game) => { const f = join(g.path, `${basename(g.path)}.rbxl`); return existsSync(f) && !untouched(g) ? f : null; };
+  const saved = (g: Game): Saved => g.roblox ? JSON.parse(g.roblox) : {};
+  const keep = (id: number, s: Saved) => { db.update('games', id, { roblox: JSON.stringify(s) }); changed(); };
+  const line = (id: number, text: string) => { if (text) busy.set(id, text); else busy.delete(id); changed(); };
+  const art = (id: number) => join(dataDir, 'roblox', String(id));
+  const file = (id: number, name: string) => { const f = join(art(id), name); if (!/^[\w-]+\.(png|jpe?g)$/.test(name) || !existsSync(f)) throw new Error('That picture is no longer there'); return f; };
+
+  /** What anybody can see, no key needed. */
+  const look = (url: string, fresh = 60_000): Promise<any> => {
+    const hit = cache.get(url); if (hit && Date.now() - hit.at < fresh) return hit.value;
+    const value = ask(url, { signal: AbortSignal.timeout(15_000) }).then((r) => { if (!r.ok) throw new Error(`Roblox answered ${r.status}`); return r.json(); });
+    cache.set(url, { at: Date.now(), value }); value.catch(() => cache.delete(url)); return value;
+  };
+  async function call(what: string, method: string, path: string, body?: object | FormData | Buffer) {
+    if (!key) throw new Error('Save a Roblox API key first');
+    const form = body instanceof FormData, raw = Buffer.isBuffer(body);
+    const r = await ask(API + path, { method, signal: AbortSignal.timeout(180_000), headers: { 'x-api-key': key, ...(form || !body ? {} : { 'Content-Type': raw ? 'application/octet-stream' : 'application/json' }) }, body: !body ? undefined : form ? body : raw ? new Uint8Array(body) : JSON.stringify(body) })
+      .catch(() => { throw new Error(`Could not ${what}: Roblox could not be reached.`); });
+    const v: any = await r.json().catch(() => ({})); if (r.ok) return v;
+    const said = String(v.message ?? v.errors?.[0]?.message ?? '').slice(0, 300);
+    if (r.status === 401 && /key/i.test(said)) { keyInfo = { ...keyInfo, state: 'bad' }; changed(); }
+    throw new Error(`Could not ${what}: ${r.status === 401 ? 'Roblox does not accept your API key.' : r.status === 403 ? `your account or your API key is not allowed to do this.${said ? ` (${said})` : ''}` : r.status === 409 ? 'the game is open in Studio with Team Create. Close it there first.' : r.status === 429 ? 'that was too often. Wait a minute.' : said || `Roblox answered ${r.status}`}`);
+  }
+  /** Uploads are worked on by Roblox for a while after they arrive. */
+  async function finish(what: string, op: any) {
+    for (let i = 0; op.path && !op.done; i++) { if (i > 90) throw new Error(`Could not ${what}: Roblox is still working on it. Look again later.`); await new Promise((r) => setTimeout(r, wait)); op = await call(what, 'GET', `/assets/v1/${op.path}`); }
+    if (op.error) throw new Error(`Could not ${what}: ${op.error.message ?? 'Roblox refused it'}`); return op.response ?? op;
+  }
+  const request = (v: object, f?: string) => { const d = new FormData(); d.set('request', JSON.stringify(v)); if (f) d.set('fileContent', new Blob([new Uint8Array(readFileSync(f))], { type: /\.png$/i.test(f) ? 'image/png' : 'image/jpeg' }), basename(f)); return d; };
+  const upload = async (id: number, name: string, title: string, creator: object) => {
+    const f = file(id, name), r = await finish('upload a picture', await call('upload a picture', 'POST', '/assets/v1/assets', request({ assetType: 'Image', displayName: title.slice(0, 50), description: 'A picture of the game', creationContext: { creator, assetPrivacy: 'OpenUse' } }, f)));
+    if (!r.assetId) throw new Error('Could not upload a picture: Roblox did not say where it went'); return String(r.assetId);
+  };
+  const universeOf = (u: number) => call('read the game', 'GET', `/cloud/v2/universes/${u}`).catch(() => null);
+  /** Every image in order, also those Roblox has not approved yet. */
+  const previews = async (place: number): Promise<{ asset: string; altText?: string }[]> => (await call('read the images', 'GET', `/assets/v1/assets/${place}?readMask=previews`)).previews ?? [];
+
+  /** Sends title, description and pictures. One thing failing does not stop the others. What did not arrive stays saved here. */
+  async function sendPage(id: number, e: PageEdit) {
+    const { universe, place, group } = saved(game(id)), bad: string[] = [], left: Saved = { ...e }, u = await universeOf(universe!), creator = u?.group ? { groupId: String(u.group).replace('groups/', '') } : !u && group ? { groupId: String(group.id) } : { userId: owner };
+    const step = async (text: string, fn: () => Promise<void>) => { line(id, text); try { await fn(); } catch (x: any) { bad.push(x.message); } };
+    await step('Sending the title and description', async () => { await call('change the title and description', 'PATCH', `/cloud/v2/universes/${universe}/places/${place}?updateMask=displayName,description`, { displayName: e.title, description: e.about }); delete left.title; delete left.about; });
+    if (e.icon) await step('Sending the icon', async () => { const before = (await look(iconUrl(universe!), 0).catch(() => null))?.data?.[0], a = await upload(id, e.icon!.slice(5), e.title, creator); await finish('change the icon', await call('change the icon', 'PATCH', `/assets/v1/assets/${place}?updateMask=icon`, request({ assetId: String(place), icon: `assets/${a}` }))); delete left.icon; left.sent = { icon: e.icon!.slice(5), at: Date.now(), was: before?.state === 'Completed' ? same(before.imageUrl) : '' }; });
+    if (e.images) await step('Sending the images', async () => {
+      const old = await previews(place!), list: { asset: string; altText?: string }[] = [];
+      for (const [i, x] of e.images!.entries()) {
+        const a = `assets/${x.startsWith('file:') ? await upload(id, x.slice(5), e.title, creator) : x.slice(6)}`; e.images![i] = `asset:${a.slice(7)}`; // not uploaded again if a later one fails
+        list.push(old.find((p) => p.asset === a) ?? { asset: a });
+      }
+      await finish('change the images', await call('change the images', 'PATCH', `/assets/v1/assets/${place}?updateMask=previews`, request({ assetId: String(place), previews: list }))); delete left.images;
+    });
+    cache.clear(); keep(id, { universe, place, group, made: saved(game(id)).made, pushed: saved(game(id)).pushed, sent: saved(game(id)).sent, ...left }); return bad;
+  }
+  const iconUrl = (u: number) => `https://thumbnails.roblox.com/v1/games/icons?universeIds=${u}&size=512x512&format=Png`, same = (url: string) => /-([0-9a-f]{32})\//.exec(url)?.[1] ?? url; // one picture has another address for every size
+  /** The icon to show: Roblox checks a new one first and shows none or the old one until then, so the owner's own stays up. */
+  const iconNow = (id: number, s: Saved, t: any): { url: string | null; wait: boolean } => {
+    const live: string | null = t?.state === 'Completed' ? t.imageUrl : null, age = Date.now() - (s.sent?.at ?? 0); if (!s.sent || age > 3 * 86_400_000 || !existsSync(join(art(id), s.sent.icon))) return { url: live, wait: false };
+    const wait = !live || same(live) === s.sent.was; return { url: wait || age < 600_000 ? `/art/${id}/${s.sent.icon}` : live, wait };
+  };
+  /** One thing at a time per game. Problems stay on the page until the next try. */
+  async function work(id: number, fn: () => Promise<string[]>) {
+    if (busy.has(id)) throw new Error('This game is already being sent'); problem.delete(id); line(id, 'Starting');
+    try { const bad = await fn(); if (bad.length) problem.set(id, bad.join('\n')); } catch (e: any) { problem.set(id, e.message); } finally { line(id, ''); }
+  }
+  const clean = (id: number, e: PageEdit): PageEdit => {
+    const title = String(e.title ?? '').trim(), about = String(e.about ?? '').trim(); if (!title) throw new Error('Give the game a title'); if (title.length > 50) throw new Error('Roblox takes titles of up to 50 letters'); if (about.length > 1000) throw new Error('Roblox takes descriptions of up to 1000 letters');
+    const one = (x: unknown) => { if (typeof x !== 'string' || !/^(file:[\w-]+\.(png|jpe?g)|asset:\d+)$/.test(x)) throw new Error('Unknown picture'); if (x.startsWith('file:')) file(id, x.slice(5)); return x; };
+    if (e.images && (!Array.isArray(e.images) || e.images.length > 10)) throw new Error('Roblox shows up to 10 images'); return { title, about, icon: e.icon?.startsWith('file:') ? one(e.icon) : undefined, images: e.images?.map(one) };
+  };
+
+  return {
+    async page(id: number): Promise<RobloxPage> {
+      const g = game(id), s = saved(g), from = studioPlace(g), mine = (x: string): Art => ({ id: x, url: x.startsWith('file:') ? `/art/${id}/${x.slice(5)}` : null });
+      const out: RobloxPage = { linked: s.universe ? { universe: s.universe, place: s.place! } : null, title: s.title ?? g.name, about: s.about ?? '', icon: s.icon ? mine(s.icon).url : null, iconWait: false, images: (s.images ?? []).map(mine), made: [...gameImages(g.path).map((x) => ({ name: x.name, square: x.square, url: `/games/${id}/images/${encodeURIComponent(x.name)}` })), ...drawnInChat(id).map((x) => ({ name: x.name, square: x.square, url: `/pasted/${id}/${x.name}` }))], info: null, visibility: null,
+        place: { from: from ? 'studio' : 'files', saved: from ? statSync(from).mtimeMs : null, models: gameModels(g.path).length }, pushed: s.pushed ?? null, key: keyInfo, busy: busy.get(id) ?? '', problem: problem.get(id) ?? '', group: s.group ?? null };
+      if (!s.universe) return out;
+      const u = s.universe, [info, icon, shown, own, order] = await Promise.all([look(`https://games.roblox.com/v1/games?universeIds=${u}`).then((r) => r.data?.[0]?.id === 0 ? null : r.data?.[0], () => null), look(iconUrl(u), s.sent ? 10_000 : undefined).then((r) => r.data?.[0], () => null),
+        look(`https://thumbnails.roblox.com/v1/games/multiget/thumbnails?universeIds=${u}&countPerUniverse=10&defaults=false&size=768x432&format=Png&isCircular=false`).then((r) => r.data?.[0]?.thumbnails ?? [], () => []), key ? universeOf(u) : null, key ? previews(s.place!).catch(() => null) : null]);
+      if (info) out.info = { by: info.creator?.name ?? '', players: info.playing ?? 0, visits: info.visits ?? 0, favorites: info.favoritedCount ?? 0, updated: info.updated ?? '' };
+      const live = own ? [own.displayName, own.description] : info ? [info.name, info.description] : null;
+      if (live && s.title === undefined) { out.title = live[0] ?? g.name; out.about = live[1] ?? ''; }
+      out.visibility = own?.visibility === 'PUBLIC' ? 'public' : own?.visibility === 'PRIVATE' ? 'private' : null; if (!s.icon) { const i = iconNow(id, s, icon); out.icon = i.url; out.iconWait = i.wait; }
+      const urls = new Map<string, string | null>(shown.map((t: any) => [String(t.targetId), t.state === 'Completed' ? t.imageUrl : null])), ids = s.images ?? (order ? order.map((p: any) => `asset:${String(p.asset).replace('assets/', '')}`) : [...urls.keys()].map((x) => `asset:${x}`));
+      out.images = ids.map((x: string) => x.startsWith('file:') ? mine(x) : { id: x, url: urls.get(x.slice(6)) ?? null });
+      if (!info && !own && !out.problem) out.problem = 'Roblox did not say anything about this game just now.';
+      return out;
+    },
+    /** The square pictures of the games that are on Roblox. */
+    async icons(): Promise<Record<number, string>> {
+      const on = db.all<Game>('SELECT * FROM games WHERE roblox IS NOT NULL').flatMap((g) => { const u = saved(g).universe; return u ? [[g.id, u]] : []; }); if (!on.length) return {};
+      const r = await look(`https://thumbnails.roblox.com/v1/games/icons?universeIds=${[...new Set(on.map(([, u]) => u))].join(',')}&size=150x150&format=Png`, 60_000).catch(() => ({ data: [] }));
+      return Object.fromEntries(on.flatMap(([id, u]) => { const { url } = iconNow(id, saved(game(id)), r.data.find((x: any) => x.targetId === u)); return url ? [[id, url]] : []; }));
+    },
+    /** Who a new game can belong to: the owner of the key, and each group they are in with what Roblox says about publishing there. */
+    async owners(fresh = false): Promise<Owners> {
+      if (!key) throw new Error('Save a Roblox API key first'); if (fresh || !owner) await this.use(key, true); // a key can get more permissions without changing
+      if (known) return known; const now = known = this.findOwners(); now.catch(() => { if (known === now) known = null; }); return now;
+    },
+    async findOwners(): Promise<Owners> {
+      if (!owner) throw new Error('Roblox could not say whose key this is. Try again.');
+      const may = (scope: string, op: string) => scopes.filter((s) => s.name === scope && s.operations?.includes(op)), id = owner;
+      const [me, mine] = await Promise.all([look(`https://users.roblox.com/v1/users/${id}`).then((r) => String(r.name ?? ''), () => ''),
+        look(`https://groups.roblox.com/v2/users/${id}/groups/roles`).then((r) => r.data ?? [], () => { throw new Error('Roblox could not list your groups just now. Try again.'); })]);
+      // Somebody can have several roles in a group; the highest one says whether it is theirs.
+      const top = new Map<number, any>(); for (const x of mine) if (!top.has(x.group.id) || top.get(x.group.id).role.rank < x.role.rank) top.set(x.group.id, x);
+      // Roblox shows somebody what their own roles may do, and for other roles leaves that out.
+      const can = new Map<number, 'yes' | 'no' | 'unknown'>(), ask1 = async ({ group: g, role }: any) => {
+        if (role.rank === 255) return can.set(g.id, 'yes'); let answer: 'yes' | 'no' | 'unknown' = 'unknown', page = '';
+        if (may('group', 'read').length) try { do {
+          const r = await call('see your role in a group', 'GET', `/cloud/v2/groups/${g.id}/roles?maxPageSize=20${page && `&pageToken=${encodeURIComponent(page)}`}`); page = r.nextPageToken ?? '';
+          for (const x of r.groupRoles ?? []) if (x.rank > 0 && x.permissions) { if (x.permissions.manageGroupUniverses === true) answer = 'yes'; else if (answer !== 'yes' && String(x.id) === String(role.id)) answer = 'no'; }
+        } while (page && answer !== 'yes'); } catch { answer = 'unknown'; }
+        can.set(g.id, answer);
+      };
+      const all = [...top.values()]; for (let i = 0; i < all.length; i += 10) await Promise.all(all.slice(i, i + 10).map(ask1));
+      const icons = new Map<number, string>(); await Promise.all(Array.from({ length: Math.ceil(top.size / 100) }, (_, i) => look(`https://thumbnails.roblox.com/v1/groups/icons?groupIds=${[...top.keys()].slice(i * 100, i * 100 + 100).join(',')}&size=150x150&format=Png`).then((r) => { for (const t of r.data ?? []) if (t.state === 'Completed') icons.set(t.targetId, t.imageUrl); }, () => {})));
+      const covered = may('asset', 'write').flatMap((s) => s.groupIds ?? []).map(String), order = { yes: 0, unknown: 1, no: 2 };
+      const groups = [...top.values()].map(({ group: g, role }): GroupChoice => ({ id: g.id, name: g.name, role: role.name, icon: icons.get(g.id) ?? null, can: can.get(g.id)!, pictures: covered.includes('*') || covered.includes(String(g.id)) }));
+      return { me, checked: may('group', 'read').length > 0, groups: groups.sort((a, b) => order[a.can] - order[b.can] || a.name.localeCompare(b.name)) };
+    },
+    /** Chooses who a game that is not on Roblox yet will belong to. */
+    async owner(id: number, group: number | null) {
+      if (saved(game(id)).universe) throw new Error('This game is already on Roblox'); if (busy.has(id)) throw new Error('This game is already being sent');
+      const g = group === null ? undefined : (await this.owners()).groups.find((x) => x.id === group); if (group !== null && !g) throw new Error('You are not in that group');
+      if (busy.has(id) || saved(game(id)).universe) throw new Error('This game is already being sent'); keep(id, { ...saved(game(id)), group: g && { id: g.id, name: g.name } });
+    },
+    /** Takes a link to the game, its page in the Creator Hub, or just the number of its place. */
+    async link(id: number, text: string) {
+      const t = text.trim(), hub = /experiences\/(\d+)/.exec(t)?.[1], place = /(?:games|places)\/(\d+)/.exec(t)?.[1] ?? /[?&]placeId=(\d+)/i.exec(t)?.[1] ?? /^(\d+)$/.exec(t)?.[1]; if (!hub && !place) throw new Error('Paste the link of the game on roblox.com');
+      const universe = Number(hub ?? (await look(`${API}/universes/v1/places/${place}/universe`).catch(() => { throw new Error('Roblox could not be reached, or there is no such game'); })).universeId); if (!universe) throw new Error('Roblox has no game with that link');
+      const start = (await look(`https://games.roblox.com/v1/games?universeIds=${universe}`).catch(() => null))?.data?.[0]?.rootPlaceId ?? Number(/\d+$/.exec((key && (await universeOf(universe))?.rootPlace) || '')?.[0]) ?? 0, root = start || Number(place);
+      if (!root) throw new Error('Roblox did not say which place this game starts in. Use its roblox.com link.'); problem.delete(id); keep(id, { universe, place: root });
+    },
+    unlink(id: number) { if (busy.has(id)) throw new Error('This game is being sent right now'); const { title, about } = saved(game(id)); problem.delete(id); keep(id, { title, about }); },
+    addArt(id: number, path: string, square: boolean): Art {
+      game(id); if (!/\.(png|jpe?g)$/i.test(path) || !statSync(path, { throwIfNoEntry: false })?.isFile()) throw new Error('Choose a .png or .jpg picture'); if (statSync(path).size > 20e6) throw new Error('That picture is over 20 MB');
+      const size = imageSize(readFileSync(path)); if (!size) throw new Error('That picture could not be read'); if (square && size[0] !== size[1]) throw new Error(`The icon has to be square, best 512 by 512. This one is ${size[0]} by ${size[1]}.`);
+      const name = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}${extname(path).toLowerCase()}`; mkdirSync(art(id), { recursive: true }); copyFileSync(path, join(art(id), name)); return { id: `file:${name}`, url: `/art/${id}/${name}` };
+    },
+    addMade(id: number, name: string, square: boolean) { const g = game(id), m = gameImages(g.path).find((x) => x.name === name), path = m ? join(g.path, m.path) : drawnInChat(id).find((x) => x.name === name)?.file; if (!path) throw new Error('That image is no longer there'); return this.addArt(id, path, square); },
+    art: file,
+    /** For a game that is not on Roblox this only saves; otherwise it goes to Roblox. */
+    save(id: number, edit: PageEdit) {
+      const e = clean(id, edit), s = saved(game(id)); if (!s.universe) { keep(id, { ...s, title: e.title, about: e.about, icon: e.icon ?? s.icon, images: e.images ?? s.images }); return; }
+      if (!key) throw new Error('Save a Roblox API key first'); void work(id, () => sendPage(id, e));
+    },
+    /** Puts the game's place on Roblox. A game that is not there yet is made first. */
+    push(id: number, replace: boolean) {
+      const g = game(id), s0 = saved(g); if (!key) throw new Error('Save a Roblox API key first');
+      if (s0.universe && !s0.pushed && !s0.made && !replace) throw new Error('This would replace what is on Roblox now. Confirm that first.'); if (busy.has(id)) throw new Error('This game is already being sent');
+      void work(id, async () => {
+        if (g.imported && !studioPlace(g)) throw new Error(`The map of this game is not in its files, so publishing would replace your game with one that has no map. In Studio, save your place as ${join(g.path, `${basename(g.path)}.rbxl`)} first.`);
+        line(id, 'Preparing the place'); const body = readFileSync(studioPlace(g) ?? await build(id)); // before anything is made on Roblox
+        if (!saved(game(id)).universe) {
+          line(id, 'Making the game on Roblox'); const to = saved(game(id)).group, r = await call(to ? `make a new game in ${to.name}` : 'make a new game', 'POST', `/universes/v1/universes/create${to ? `?groupId=${to.id}` : ''}`, { templatePlaceId: EMPTY_PLACE, isPublish: false }); if (!r.universeId || !r.rootPlaceId) throw new Error('Could not make a new game: Roblox did not say where it is. Look in the Creator Hub.');
+          keep(id, { ...saved(game(id)), universe: r.universeId, place: r.rootPlaceId, made: true });
+        }
+        const s = saved(game(id)); line(id, 'Uploading the place'); const v = await call('upload the game', 'POST', `/universes/v1/${s.universe}/places/${s.place}/versions?versionType=Published`, body);
+        keep(id, { ...saved(game(id)), pushed: { at: Date.now(), version: v.versionNumber ?? 0 } });
+        return s.made && !s.pushed || s.title !== undefined ? sendPage(id, { title: (s.title ?? g.name).slice(0, 50), about: s.about ?? '', icon: s.icon, images: s.images }) : [];
+      });
+    },
+    // ------------------------------------------------------------ key
+    async use(next: string, stored = false): Promise<string> {
+      next = next.trim(); if (!/^[\w+/=.-]{20,4000}$/.test(next)) return 'That is not a Roblox API key.';
+      let r: Response; try { r = await ask(`${API}/api-keys/v1/introspect`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ apiKey: next }), signal: AbortSignal.timeout(15_000) }); } catch { if (stored) { key = next; keyInfo = { state: 'unknown', name: '', missing: [] }; changed(); } return 'Could not reach Roblox to check the key. Try again.'; }
+      const v: any = await r.json().catch(() => ({})), good = r.ok && v.enabled !== false && !v.expired;
+      if (!good) { if (stored) { key = next; keyInfo = { state: r.status >= 500 || r.status === 429 ? 'unknown' : 'bad', name: '', missing: [] }; changed(); } return v.expired ? 'This key has expired. Make a new one.' : v.enabled === false ? 'This key is switched off on Roblox.' : r.status >= 500 || r.status === 429 ? 'Roblox could not check the key just now. Try again.' : 'Roblox does not accept this key. Copy it again, or make a new one.'; }
+      const has = new Set((v.scopes ?? []).flatMap((s: any) => (s.operations ?? []).map((o: string) => `${s.name}:${o}`))); key = next; owner = String(v.authorizedUserId ?? ''); scopes = v.scopes ?? []; known = null;
+      keyInfo = { state: 'ok', name: String(v.name ?? ''), missing: NEEDS.filter(([s]) => !has.has(s)).map(([s, what]) => `${s.replace(':', ' (')}), to ${what}`) }; cache.clear(); changed(); return '';
+    },
+    async restore(k: string) { if (k) await this.use(k, true); }, forget() { key = owner = ''; scopes = []; known = null; cache.clear(); keyInfo = { state: 'none', name: '', missing: [] }; changed(); },
+  };
+}
+export type Roblox = ReturnType<typeof roblox>;

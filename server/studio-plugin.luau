@@ -1,0 +1,527 @@
+-- Brick Foreman: keeps this place up to date with the work you approve in the app.
+-- Installed by the app (Settings, Roblox Studio). It only acts in places that belong to one of your games there:
+-- those carry the attribute GameMakerGame on ServerStorage. Everywhere else it does nothing until you connect the place.
+--   * Scripts, folders and other things from the game's files go in by themselves.
+--   * A script you changed here is left alone until you say otherwise.
+--   * Models are added when you click "Add models", because Roblox stores their meshes in your account.
+-- It only talks to the app on this computer and never sends your place anywhere.
+
+local HttpService = game:GetService("HttpService")
+local AssetService = game:GetService("AssetService")
+local ChangeHistoryService = game:GetService("ChangeHistoryService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local ScriptEditorService = game:GetService("ScriptEditorService")
+local ServerStorage = game:GetService("ServerStorage")
+local StudioService = game:GetService("StudioService")
+
+if RunService:IsRunning() then return end -- a playtest is a copy of the place
+
+-- "localhost", not 127.0.0.1: Studio refuses addresses written as numbers
+local BASE = "http://localhost:__PORT__"
+local KEY = "__KEY__"
+local MARK = "GameMakerGame" -- on ServerStorage: which game this place belongs to
+local GONE = "GameMakerGone" -- on ServerStorage: things in Workspace the owner deleted
+local PATH, PRINT, SOURCE = "GameMakerPath", "GameMakerPrint", "GameMakerSource" -- on everything this plugin put here
+local MODEL, PIECE = "GameMakerModel", "GameMakerPiece"
+
+local rev = ""
+local latest: any = nil -- the newest version of the game the app sent
+local edited: { string } = {} -- scripts changed here, not overwritten
+local waiting: { any } = {} -- models that are not in the place yet
+local keepWorld = false -- the owner just connected a place of their own: its map is theirs
+local note, busy = "", false
+local render = function() end
+
+-- ------------------------------------------------------------------ talking to the app
+local function get(path: string, query: { [string]: string }?): (any, string?)
+	local list = {}
+	for k, v in pairs(query or {}) do table.insert(list, k .. "=" .. HttpService:UrlEncode(v)) end
+	local ok, res = pcall(function()
+		return HttpService:RequestAsync({ Url = BASE .. path .. "?" .. table.concat(list, "&"), Method = "GET", Headers = { ["X-Game-Maker-Key"] = KEY } })
+	end)
+	if not ok then
+		local e = tostring(res)
+		if string.find(e, "not enabled") then return nil, "Studio blocks the connection. Turn on File, Experience Settings, Security, Allow HTTP Requests." end
+		if string.find(e, "ConnectFail") or string.find(e, "refused") then return nil, "Waiting for Brick Foreman. Open the app to sync." end
+		return nil, "Cannot reach Brick Foreman: " .. e
+	end
+	local ok2, data = pcall(function() return HttpService:JSONDecode((res :: any).Body) end)
+	if not ok2 or type(data) ~= "table" then return nil, "Brick Foreman gave an answer this plugin cannot read." end
+	if data.error then return nil, tostring(data.error) end
+	return data
+end
+
+-- ------------------------------------------------------------------ reading and writing scripts
+local function lines(s: string): string
+	return (string.gsub(string.gsub(s, "\r\n", "\n"), "\r", "\n"))
+end
+local function fingerprint(s: string): string
+	local h = 5381
+	for i = 1, #s, 4096 do
+		for _, b in { string.byte(s, i, math.min(i + 4095, #s)) } do h = (h * 33 + b) % 4294967296 end
+	end
+	return #s .. ":" .. h
+end
+local function readSource(inst: any): string
+	local ok, s = pcall(function() return ScriptEditorService:GetEditorSource(inst) end)
+	return lines(if ok then s else inst.Source)
+end
+local function writeSource(inst: any, s: string)
+	-- through the editor, so a script that is open shows the new text too
+	local ok = pcall(function() ScriptEditorService:UpdateSourceAsync(inst, function() return s end) end)
+	if not ok or readSource(inst) ~= s then inst.Source = s end
+end
+
+-- ------------------------------------------------------------------ putting the game's files in place
+local MAKE: { [string]: (v: any) -> any } = {
+	v = function(v) return v end,
+	enum = function(v) return v end,
+	v3 = function(v) return Vector3.new(v[1], v[2], v[3]) end,
+	v2 = function(v) return Vector2.new(v[1], v[2]) end,
+	c3 = function(v) return Color3.new(v[1], v[2], v[3]) end,
+	cf = function(v) return CFrame.new(table.unpack(v)) end,
+	udim2 = function(v) return UDim2.new(v[1], v[2], v[3], v[4]) end,
+}
+-- Studio makes these itself: they are filled, never marked, never removed
+local FIXED = { StarterPlayerScripts = true, StarterCharacterScripts = true, Terrain = true, Camera = true }
+
+local function find(parent: Instance, item: any, used: { [Instance]: boolean }): Instance?
+	local first
+	for _, c in parent:GetChildren() do
+		if c.Name == item.n and c.ClassName == item.c and not used[c] then
+			if c:GetAttribute(PATH) then return c end
+			first = first or c
+		end
+	end
+	return first
+end
+
+local function sync(v: any, force: boolean): boolean
+	local changed, paths = false, {}
+	local used: { [Instance]: boolean } = {}
+	local problems: { string } = {}
+	local gone: { [string]: string } = {}
+	pcall(function() gone = HttpService:JSONDecode(ServerStorage:GetAttribute(GONE) or "{}") end)
+	edited = {}
+
+	local function setProps(inst: Instance, item: any, path: string)
+		for name, p in pairs(item.p or {}) do
+			local ok = pcall(function() (inst :: any)[name] = MAKE[p[1]](p[2]) end)
+			if not ok then table.insert(problems, path .. ": " .. name) end
+		end
+	end
+	local function walk(parent: Instance, list: { any }, path: string, inWorld: boolean)
+		for _, item in list do
+			local here = path .. "." .. item.n .. ":" .. item.c
+			local plainPath = string.gsub(here, ":%w+", "")
+			paths[here] = true
+			local inst = find(parent, item, used)
+			if inst then
+				used[inst] = true
+				gone[here] = nil
+				if not FIXED[item.c] then
+					local ours = inst:GetAttribute(PATH) ~= nil
+					if inst:GetAttribute(PATH) ~= here then inst:SetAttribute(PATH, here); changed = true end
+					if item.s then
+						local current, last = readSource(inst), inst:GetAttribute(SOURCE)
+						if current == item.s then
+							if last ~= fingerprint(item.s) then inst:SetAttribute(SOURCE, fingerprint(item.s)); changed = true end
+						elseif force or (last ~= nil and last == fingerprint(current)) then
+							writeSource(inst, item.s)
+							inst:SetAttribute(SOURCE, fingerprint(item.s))
+							changed = true
+						else
+							table.insert(edited, plainPath)
+						end
+					end
+					if item.h and inst:GetAttribute(PRINT) ~= item.h then
+						-- something that was here before the plugin keeps its settings
+						if ours then setProps(inst, item, plainPath) end
+						inst:SetAttribute(PRINT, item.h)
+						changed = true
+					end
+				end
+				walk(inst, item.k, here, inWorld)
+			elseif inWorld and (keepWorld or gone[here] == (item.h or "")) then
+				-- deleted by the owner, or never part of this place: stays away until the game has a new version of it
+			else
+				local ok, made = pcall(function() return Instance.new(item.c :: any) end)
+				if ok then
+					made.Name = item.n
+					setProps(made, item, plainPath)
+					if item.s then
+						(made :: any).Source = item.s
+						made:SetAttribute(SOURCE, fingerprint(item.s))
+					end
+					made:SetAttribute(PATH, here)
+					if item.h then made:SetAttribute(PRINT, item.h) end
+					made.Parent = parent
+					used[made] = true
+					if inWorld then gone[here] = item.h or "" end -- if it is missing next time, the owner removed it
+					changed = true
+					walk(made, item.k, here, inWorld)
+				else
+					table.insert(problems, plainPath .. ": cannot be made here")
+				end
+			end
+			if inWorld then gone[here] = item.h or "" end
+		end
+	end
+	local services: { Instance } = {}
+	for _, s in v.items do
+		local ok, service = pcall(function() return game:GetService(s.c) end)
+		if ok and service then
+			table.insert(services, service)
+			walk(service, s.k, s.c, s.c == "Workspace")
+		end
+	end
+
+	-- what the game no longer has, as long as it still is where it was put and the owner added nothing to it
+	for _, name in { "Workspace", "ReplicatedStorage", "ReplicatedFirst", "ServerScriptService", "ServerStorage", "StarterGui", "StarterPack", "StarterPlayer", "Lighting", "SoundService", "Teams" } do
+		local service = game:GetService(name :: any) :: Instance
+		local function keepIt(inst: Instance): boolean
+			if inst:GetAttribute(PATH) == nil then return true end
+			if inst:IsA("LuaSourceContainer") and inst:GetAttribute(SOURCE) ~= fingerprint(readSource(inst)) then return true end
+			for _, c in inst:GetChildren() do if keepIt(c) then return true end end
+			return false
+		end
+		local function tidy(inst: Instance, path: string)
+			for _, c in inst:GetChildren() do
+				local mine = path .. "." .. c.Name .. ":" .. c.ClassName
+				if c:GetAttribute(PATH) == mine and not paths[mine] and not used[c] then
+					if force or not keepIt(c) then
+						c:Destroy()
+						gone[mine] = nil
+						changed = true
+					else
+						if c:IsA("LuaSourceContainer") then table.insert(edited, (string.gsub(mine, ":%w+", "")) .. " (no longer in the game)") end
+						tidy(c, mine)
+					end
+				else
+					tidy(c, mine)
+				end
+			end
+		end
+		tidy(service, name)
+	end
+	local saved = HttpService:JSONEncode(gone)
+	if (ServerStorage:GetAttribute(GONE) or "{}") ~= saved and next(gone) ~= nil then
+		ServerStorage:SetAttribute(GONE, saved)
+		changed = true
+	end
+	keepWorld = false
+	for _, p in problems do warn("[Brick Foreman] Could not set " .. p) end
+	return changed
+end
+
+-- one step in Studio's undo list; false when Studio is busy with another change
+local function record(name: string, fn: () -> boolean): boolean
+	local id = ChangeHistoryService:TryBeginRecording("Brick Foreman: " .. name)
+	if not id then return false end
+	local ok, changed = pcall(fn)
+	ChangeHistoryService:FinishRecording(id, if ok and changed then Enum.FinishRecordingOperation.Commit else Enum.FinishRecordingOperation.Cancel)
+	if not ok then error(changed, 0) end
+	return true
+end
+
+-- ------------------------------------------------------------------ models
+local function shelf(): Instance
+	local f = ReplicatedStorage:FindFirstChild("Models")
+	if not f then
+		f = Instance.new("Folder")
+		f.Name = "Models"
+		f.Parent = ReplicatedStorage
+	end
+	return f :: Instance
+end
+local function findModels()
+	waiting = {}
+	local f = ReplicatedStorage:FindFirstChild("Models")
+	for _, m in if latest then latest.models else {} do
+		local have = f and f:FindFirstChild(m.name)
+		if not have or have:GetAttribute(MODEL) ~= m.key then table.insert(waiting, m) end
+	end
+end
+
+local B64: { [number]: number } = {}
+for i = 1, 64 do B64[string.byte("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/", i)] = i - 1 end
+local function decode(s: string): buffer
+	local pad = if string.sub(s, -2) == "==" then 2 elseif string.sub(s, -1) == "=" then 1 else 0
+	local len = (#s // 4) * 3 - pad
+	local out, o = buffer.create(len), 0
+	for i = 1, #s, 4 do
+		local a, b, c, d = string.byte(s, i, i + 3)
+		local v = B64[a] * 262144 + B64[b] * 4096 + (B64[c] or 0) * 64 + (B64[d] or 0)
+		if o < len then buffer.writeu8(out, o, v // 65536) end
+		if o + 1 < len then buffer.writeu8(out, o + 1, v // 256 % 256) end
+		if o + 2 < len then buffer.writeu8(out, o + 2, v % 256) end
+		o += 3
+	end
+	return out
+end
+
+local function must<T>(v: T?, err: string?): T
+	if v == nil then error(err or "Something went wrong", 0) end
+	return v :: T
+end
+-- what was uploaded before, so nothing is uploaded twice: fingerprint and owner to asset id
+local uploads: { [string]: number } = plugin:GetSetting("GameMakerUploads") or {}
+local function upload(key: string, name: string, kind: Enum.AssetType, make: () -> any): number
+	local id, who = StudioService:GetUserId(), Enum.AssetCreatorType.User
+	if game.CreatorType == Enum.CreatorType.Group and game.CreatorId > 0 then id, who = game.CreatorId, Enum.AssetCreatorType.Group end
+	local slot = key .. "@" .. tostring(id)
+	if uploads[slot] then return uploads[slot] end
+	local object = make()
+	local ok, result, value = pcall(function()
+		return AssetService:CreateAssetAsync(object, kind, { Name = string.sub(name, 1, 50), Description = "Made in Brick Foreman", CreatorId = id, CreatorType = who })
+	end)
+	pcall(function() object:Destroy() end)
+	if not ok then error("Roblox did not take " .. name .. ": " .. tostring(result), 0) end
+	if result ~= Enum.CreateAssetResult.Success then error("Roblox did not take " .. name .. ": " .. tostring(result) .. " " .. tostring(value or ""), 0) end
+	uploads[slot] = value :: any
+	plugin:SetSetting("GameMakerUploads", uploads)
+	return value :: any
+end
+local function editableMesh(d: any): any
+	local ok, mesh = pcall(function()
+		local m = AssetService:CreateEditableMesh()
+		local V, U, N, T = d.verts, d.uvs, d.normals, d.tris
+		local vid, uid, nid = {}, {}, {}
+		for i = 0, #V // 3 - 1 do
+			vid[i] = m:AddVertex(Vector3.new(V[3 * i + 1], V[3 * i + 2], V[3 * i + 3]))
+			uid[i] = m:AddUV(Vector2.new(U[2 * i + 1], U[2 * i + 2]))
+			nid[i] = m:AddNormal(Vector3.new(N[3 * i + 1], N[3 * i + 2], N[3 * i + 3]))
+		end
+		for t = 1, #T, 3 do
+			local a, b, c = T[t], T[t + 1], T[t + 2]
+			local f = m:AddTriangle(vid[a], vid[b], vid[c])
+			m:SetFaceUVs(f, { uid[a], uid[b], uid[c] })
+			m:SetFaceNormals(f, { nid[a], nid[b], nid[c] })
+		end
+		return m
+	end)
+	if not ok then error(tostring(mesh) .. " If Studio says this is not allowed, turn on File, Experience Settings, Security, Allow Mesh / Image APIs.", 0) end
+	return mesh
+end
+local MAPS = { color = "ColorMapContent", normal = "NormalMapContent", roughness = "RoughnessMapContent", metalness = "MetalnessMapContent" }
+
+-- uploads everything first; the place only changes once all of it worked
+local function buildModel(m: any): Model
+	local mark = ServerStorage:GetAttribute(MARK) :: string
+	local data = must(get("/model", { game = mark, key = m.key }))
+	local model = Instance.new("Model")
+	model.Name = m.name
+	for i, pc in data.pieces do
+		note = "Adding " .. m.name .. " (" .. i .. " of " .. #data.pieces .. ")"
+		render()
+		local label = m.name .. " " .. pc.name
+		local id = upload(pc.key, label, Enum.AssetType.Mesh, function() return editableMesh(must(get("/mesh", { game = mark, key = m.key, part = pc.key }))) end)
+		local part = AssetService:CreateMeshPartAsync(Content.fromAssetId(id))
+		part.Name = pc.name
+		part.Anchored = true
+		part.CFrame = CFrame.new(pc.at[1], pc.at[2], pc.at[3])
+		part.PivotOffset = CFrame.new(pc.pivot[1], pc.pivot[2], pc.pivot[3])
+		part.Color = Color3.new(pc.color[1], pc.color[2], pc.color[3])
+		part.Material = if pc.metal then Enum.Material.Metal else Enum.Material.SmoothPlastic
+		part.Transparency = pc.transparency
+		pcall(function() (part :: any).DoubleSided = pc.doubleSided end)
+		part:SetAttribute(PIECE, true)
+		if next(pc.maps) then
+			local look = Instance.new("SurfaceAppearance")
+			for kind, image in pairs(pc.maps) do
+				local asset = upload(image, label .. " " .. kind, Enum.AssetType.Image, function()
+					local d = must(get("/image", { game = mark, key = m.key, part = image }))
+					local im = AssetService:CreateEditableImage({ Size = Vector2.new(d.w, d.h) })
+					im:WritePixelsBuffer(Vector2.zero, Vector2.new(d.w, d.h), decode(d.rgba))
+					return im
+				end)
+				local surface: any = look
+				surface[MAPS[kind]] = Content.fromUri("rbxassetid://" .. tostring(asset))
+			end
+			look.AlphaMode = if pc.alpha then Enum.AlphaMode.Transparency else Enum.AlphaMode.Overlay
+			look.Parent = part
+		end
+		part.Parent = model
+	end
+	model.WorldPivot = CFrame.new() -- the model's own origin, usually the middle of its underside
+	model:SetAttribute(MODEL, m.key)
+	return model
+end
+local function addModels()
+	if busy then return end
+	busy = true
+	local todo, failed = table.clone(waiting), nil
+	for _, m in todo do
+		local ok, made = pcall(buildModel, m)
+		if ok then
+			local placed = record("Add " .. m.name, function()
+				local old = shelf():FindFirstChild(m.name)
+				if old then
+					-- scripts and other things the owner put on the old version move along
+					for _, c in old:GetChildren() do if not c:GetAttribute(PIECE) then c.Parent = made end end
+					for k, a in pairs(old:GetAttributes()) do if k ~= MODEL then made:SetAttribute(k, a) end end
+					old:Destroy()
+				end
+				made.Parent = shelf()
+				return true
+			end)
+			if not placed then failed = "Studio was busy with another change. Click again." end
+		else
+			failed = tostring(made)
+			break
+		end
+	end
+	busy = false
+	findModels()
+	note = failed or ""
+	if failed then warn("[Brick Foreman] " .. failed) end
+	render()
+end
+
+-- ------------------------------------------------------------------ panel
+local toolbar = plugin:CreateToolbar("Brick Foreman")
+local button = toolbar:CreateButton("GameMakerPanel", "Show what is synced with Brick Foreman", "", "Brick Foreman")
+button.ClickableWhenViewportHidden = true
+local widget = plugin:CreateDockWidgetPluginGuiAsync("RobloxGameMaker", DockWidgetPluginGuiInfo.new(Enum.InitialDockState.Right, false, false, 300, 320, 240, 160))
+widget.Title = "Brick Foreman"
+local page = Instance.new("ScrollingFrame")
+page.Size = UDim2.fromScale(1, 1)
+page.CanvasSize = UDim2.new()
+page.AutomaticCanvasSize = Enum.AutomaticSize.Y
+page.ScrollBarThickness = 6
+page.BorderSizePixel = 0
+page.Parent = widget
+local pad = Instance.new("UIPadding")
+pad.PaddingTop, pad.PaddingBottom, pad.PaddingLeft, pad.PaddingRight = UDim.new(0, 12), UDim.new(0, 12), UDim.new(0, 12), UDim.new(0, 12)
+pad.Parent = page
+local column = Instance.new("UIListLayout")
+column.Padding = UDim.new(0, 8)
+column.SortOrder = Enum.SortOrder.LayoutOrder
+column.Parent = page
+
+local shown: { GuiObject } = {}
+local function row(class: string, text: string, bold: boolean?): any
+	local theme = (settings() :: any).Studio.Theme
+	local t: any = Instance.new(class :: any)
+	t.Size = UDim2.new(1, 0, 0, 0)
+	t.AutomaticSize = Enum.AutomaticSize.Y
+	t.Text = text
+	t.TextWrapped = true
+	t.TextSize = 15
+	t.Font = if bold then Enum.Font.SourceSansBold else Enum.Font.SourceSans
+	t.LayoutOrder = #shown
+	if class == "TextButton" then
+		t.BackgroundColor3 = theme:GetColor(Enum.StudioStyleGuideColor.DialogMainButton)
+		t.TextColor3 = theme:GetColor(Enum.StudioStyleGuideColor.DialogMainButtonText)
+		local p = Instance.new("UIPadding")
+		p.PaddingTop, p.PaddingBottom = UDim.new(0, 7), UDim.new(0, 7)
+		p.Parent = t
+	else
+		t.BackgroundTransparency = 1
+		t.TextXAlignment = Enum.TextXAlignment.Left
+		t.TextColor3 = theme:GetColor(Enum.StudioStyleGuideColor.MainText)
+	end
+	t.Parent = page
+	table.insert(shown, t)
+	return t
+end
+
+local tick: () -> ()
+local games: { any }? = nil
+render = function()
+	if not widget.Enabled then return end
+	page.BackgroundColor3 = (settings() :: any).Studio.Theme:GetColor(Enum.StudioStyleGuideColor.MainBackground)
+	for _, g in shown do g:Destroy() end
+	shown = {}
+	if not ServerStorage:GetAttribute(MARK) then
+		row("TextLabel", "This place is not connected", true)
+		row("TextLabel", "Connect it to a game from the app, and work you approve there goes into this place. What is already here stays.")
+		if note ~= "" then row("TextLabel", note) end
+		if not games then
+			row("TextButton", "Choose a game").Activated:Connect(function()
+				local d, err = get("/games")
+				games, note = d and d.games, err or ""
+				render()
+			end)
+		else
+			for _, g in games :: { any } do
+				row("TextButton", "Connect to " .. g.name).Activated:Connect(function()
+					ServerStorage:SetAttribute(MARK, g.id)
+					games, rev, note, keepWorld = nil, "", "", true
+					tick()
+				end)
+			end
+			if #(games :: { any }) == 0 then row("TextLabel", "There are no games in the app yet.") end
+		end
+		return
+	end
+	row("TextLabel", if latest then latest.name else "Connecting", true)
+	if note ~= "" then row("TextLabel", note) elseif latest then row("TextLabel", "In sync. Work you approve goes in by itself. Save the place as usual.") end
+	if #waiting > 0 then
+		local names = {}
+		for _, m in waiting do table.insert(names, m.name) end
+		row("TextLabel", "New models: " .. table.concat(names, ", "), true)
+		row("TextLabel", "They go into ReplicatedStorage, Models. Their meshes and pictures are uploaded to your Roblox account.")
+		if not busy then row("TextButton", if #waiting == 1 then "Add 1 model" else "Add " .. #waiting .. " models").Activated:Connect(addModels) end
+	end
+	if #edited > 0 then
+		row("TextLabel", "Changed here, so not updated", true)
+		row("TextLabel", table.concat(edited, "\n"))
+		row("TextButton", "Replace with the app's version").Activated:Connect(function()
+			if latest and not busy then
+				if not record("Use the app's version", function() return sync(latest, true) end) then note = "Studio was busy with another change. Click again." end
+				render()
+			end
+		end)
+	end
+	row("TextButton", "Disconnect this place").Activated:Connect(function()
+		ServerStorage:SetAttribute(MARK, nil)
+		rev, latest, edited, waiting, note = "", nil, {}, {}, ""
+		render()
+	end)
+end
+button.Click:Connect(function()
+	widget.Enabled = not widget.Enabled
+	render()
+end)
+widget:GetPropertyChangedSignal("Enabled"):Connect(function() button:SetActive(widget.Enabled) end)
+
+-- ------------------------------------------------------------------ main loop
+local asking = false
+tick = function()
+	local mark = ServerStorage:GetAttribute(MARK)
+	if type(mark) ~= "string" or busy or asking then return end
+	asking = true
+	local before = rev .. note .. #waiting .. #edited
+	local v, err = get("/sync", { game = mark, rev = rev, edited = table.concat(edited, "\n"), models = tostring(#waiting), note = note })
+	asking = false
+	if ServerStorage:GetAttribute(MARK) ~= mark or busy then return end
+	if not v then
+		note = err or ""
+	elseif v.items then
+		local ok, done = pcall(record, "Sync", function() return sync(v, false) end)
+		if not ok then
+			note = "Could not update the place: " .. tostring(done)
+			if string.find(tostring(done), "capability") or string.find(tostring(done), "ermission") or string.find(tostring(done), "Source") then note ..= " Allow this plugin to change scripts under Plugins, Manage Plugins." end
+		elseif done then
+			latest, rev, note = v, v.rev, ""
+			for _, s in v.skipped do warn("[Brick Foreman] Not synced: " .. s) end
+			for _, s in v.problems do warn("[Brick Foreman] " .. s) end
+		end
+	else
+		note = ""
+	end
+	findModels()
+	if before ~= rev .. note .. #waiting .. #edited then render() end
+end
+
+local alive = true
+plugin.Unloading:Connect(function() alive = false end)
+render()
+task.spawn(function()
+	while alive do
+		tick()
+		task.wait(if note == "" then 2 else 5)
+	end
+end)

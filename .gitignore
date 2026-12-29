@@ -1,0 +1,12 @@
+node_modules/
+dist/
+data/
+games/
+app/
+*.lnk
+library/
+config.json
+.wrangler/
+.dev.vars
+.claude/
+*.log

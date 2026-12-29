@@ -1,0 +1,16 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "brick-foreman-share",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  // The id is not a secret, but belongs to one Cloudflare account: your own comes from npx wrangler d1 create brick-foreman
+  "d1_databases": [{ "binding": "DB", "database_name": "brick-foreman", "database_id": "6e4c0086-03c9-4c36-ae55-590e9ac61a8a", "migrations_dir": "migrations" }],
+  "r2_buckets": [
+    { "binding": "PENDING", "bucket_name": "brick-foreman-pending" },
+    { "binding": "MODELS", "bucket_name": "brick-foreman-models" }
+  ]
+  // ADMINS: who may approve uploads, by account number, like "github:123, discord:456". Names can be changed and taken over, numbers cannot.
+  // It and these are secrets, set with "npx wrangler secret put NAME": GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET, DISCORD_CLIENT_ID, DISCORD_CLIENT_SECRET
+}

@@ -1,0 +1,82 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { DeskState } from '../../server/desk.ts';
+import type { ShareInfo } from '../../server/share.ts';
+import type { Game, Question, Review, Task } from '../../server/db.ts';
+export type { Game, Question, Review, Task };
+export type { Trends, TrendGame, Chart } from '../../server/trends.ts';
+export type LiveTask = Task & { /** What the one doing it is called. */ agent: string; busy: boolean; since: number | null };
+export interface Message { id: number; role: 'user' | 'assistant' | 'app'; text: string; /** JSON list of the names of pasted pictures. */ pictures: string; created: number }
+export interface State { game: Game; leadBusy: boolean; leadSince: number | null; leadText: string; maxAgents: number; idle: { key: string; name: string; about: string; runsOn: string }[]; now: number; studio: DeskState; messages: Message[]; tasks: LiveTask[]; reviews: Review[]; questions: Question[]; decisions: { id: number; text: string }[] }
+export interface AgentEvent { id: number; kind: string; text: string; image: string | null; created: number }
+export interface ReviewFile { status: string; path: string; diff: string | null }
+
+export async function api<T = any>(path: string, body?: unknown): Promise<T> {
+  let r: Response;
+  try { r = await fetch(`/api${path}`, body === undefined ? undefined : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); }
+  catch { throw new Error('The app is not responding. Close it and open it again.'); }
+  const v = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(v.error ?? `Error ${r.status}`);
+  return v;
+}
+
+/** Sends one picture as it is, and gets back the name it is kept under. */
+export async function sendPicture(game: number, file: Blob): Promise<string> {
+  const r = await fetch(`/api/games/${game}/pictures`, { method: 'POST', headers: { 'Content-Type': file.type }, body: file }).catch(() => { throw new Error('The app is not responding. Close it and open it again.'); });
+  const v = await r.json().catch(() => ({})); if (!r.ok) throw new Error(v.error ?? `Error ${r.status}`); return v.name;
+}
+
+export type { Settings, Provider, Who, Ai, Kind, Model, Modeling } from '../../server/settings.ts';
+export type { ProgramInfo } from '../../server/programs.ts';
+export type { RobloxPage, Art, Owners } from '../../server/roblox.ts';
+export type { Parcel, Sending, Shared } from '../../server/uploads.ts';
+export type { Look, Progress, SessionInfo } from '../../server/importing.ts';
+export type { SavedModel } from '../../server/models.ts';
+export type { GameItem } from '../../server/engine.ts';
+export type { Style } from '../../server/styles.ts';
+export type { PlanLimit, Usage, UsageRow } from '../../server/usage.ts';
+export type { Study } from '../../server/engine.ts';
+export type { ClaudeInfo } from '../../server/claude.ts';
+export interface Account { state: 'checking' | 'in' | 'out' | 'signing-in' | 'unfinished' | 'missing' | 'installing'; percent: number | null; error: string }
+
+type Listener = (kind: 'auth' | 'roblox' | 'settings' | 'usage' | 'library' | 'import' | 'shares' | 'studio' | 'programs' | 'change' | 'event' | 'delta' | 'open' | 'lost', v: any) => void;
+const listeners = new Set<Listener>();
+let source: EventSource | null = null;
+export function useStream(fn: Listener) {
+  const ref = useRef(fn); ref.current = fn;
+  useEffect(() => {
+    const l: Listener = (k, v) => ref.current(k, v); listeners.add(l);
+    if (!source) {
+      source = new EventSource('/api/stream');
+      const send = (k: any, v: any) => listeners.forEach((x) => x(k, v));
+      for (const k of ['auth', 'roblox', 'settings', 'usage', 'library', 'import', 'shares', 'studio', 'programs', 'change', 'event', 'delta']) source.addEventListener(k, (e) => send(k, JSON.parse((e as MessageEvent).data)));
+      source.onopen = () => send('open', null); source.onerror = () => send('lost', null);
+    }
+    return () => { listeners.delete(l); };
+  }, []);
+}
+
+/** Loads something and loads it again when asked, never two requests at once. */
+export function useLoad<T>(load: (() => Promise<T>) | null, key: unknown) {
+  const [data, set] = useState<T | null>(null), [error, setError] = useState('');
+  const st = useRef({ busy: false, again: false, key }), fn = useRef(load); fn.current = load;
+  const reload = useCallback(async () => {
+    if (!fn.current) return;
+    if (st.current.busy) { st.current.again = true; return; }
+    st.current.busy = true;
+    const k = st.current.key;
+    try { const v = await fn.current(); if (k === st.current.key) { set(v); setError(''); } } catch (e: any) { if (k === st.current.key) setError(e.message); }
+    st.current.busy = false;
+    if (st.current.again) { st.current.again = false; reload(); }
+  }, []);
+  useEffect(() => { st.current.key = key; set(null); setError(''); reload(); }, [key, reload]);
+  return { data, error, reload };
+}
+export const num = (n: number) => n >= 1e9 ? `${(n / 1e9).toFixed(1)}B` : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e4 ? `${Math.round(n / 1e3)}K` : n.toLocaleString();
+export const span = (ms: number) => { const s = Math.max(0, Math.round(ms / 1000)); return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor(s / 60) % 60}m`; };
+export const ROLE: Record<string, string> = { scripter: 'Scripter', modeler: 'Modeler' };
+/** What to call a task's state, also while something is busy with it. */
+/** An agent that uses Studio, or stands in line for it, says so. */
+export const deskOf = (s: State, id: number) => s.studio.using?.task === id ? { dot: 'running', text: 'Using Studio' } : s.studio.waiting.some((w) => w.task === id) ? { dot: 'waiting', text: 'Waiting for Studio' } : null;
+export const statusOf = (t: LiveTask) => STATUS[t.busy && t.status !== 'checking' ? 'running' : t.status];
+export const STATUS: Record<string, string> = { queued: 'Up next', running: 'Working', checking: 'Being checked', waiting: 'Needs your answer', review: 'Ready for review', approved: 'Approved', denied: 'Denied', stopped: 'Stopped', failed: 'Hit a problem' };
+export type { ShareInfo };

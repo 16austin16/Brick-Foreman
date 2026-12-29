@@ -1,0 +1,173 @@
+// Keeps open places in Roblox Studio up to date. A small Studio plugin asks this server, on this PC only, what the approved game looks like.
+import { execFile } from 'node:child_process';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createServer, type ServerResponse } from 'node:http';
+import { basename, join, resolve } from 'node:path';
+import type { Config } from './config.ts';
+import type { Db, Game } from './db.ts';
+import { readGlb, type Model } from './glb.ts';
+import * as g from './git.ts';
+import { readPlace, type Item } from './place.ts';
+
+export const STUDIO_PORT = 4879;
+const FILE = 'BrickForeman.lua', OLD_FILE = 'RobloxGameMaker.lua'; // the app's name until 28 December 2026
+interface Version { rev: string; items: Item[]; skipped: string[]; models: { name: string; key: string; path: string }[]; problems: string[] }
+interface Seen { at: number; edited: string[]; models: number; note: string }
+export interface StudioState { installed: boolean; problem: string; connected: { game: number; edited: string[]; models: number; note: string }[] }
+
+/** A place file that says nothing about its lighting counts as an old "Compatibility" one, and Studio shows a message about that each time.
+ *  So places get Roblox's current lighting, unless the game chose its own. Syncing leaves this out: plugins may not set it. */
+export function withLighting(project: any) {
+  const at = project.tree.Lighting ??= {}, own = at.$properties ?? {}; if ('Technology' in own) return project;
+  at.$properties = { ...own, ...('LightingStyle' in own ? {} : { LightingStyle: 'Realistic', PrioritizeLightingQuality: own.PrioritizeLightingQuality ?? true }), Technology: 'Future' }; return project;
+}
+const PARTS = new Set(['Part', 'MeshPart', 'WedgePart', 'CornerWedgePart', 'TrussPart', 'SpawnLocation', 'Seat', 'VehicleSeat', 'UnionOperation', 'Attachment']);
+/** Rojo writes a part's Position and Orientation into the place, but Roblox only reads CFrame there: every part would end up in the middle of the world. */
+function placed(p: any) {
+  const three = (v: any): number[] | null => { const x = Array.isArray(v) ? v : v?.Vector3; return Array.isArray(x) && x.length === 3 && x.every((n: any) => typeof n === 'number') ? x : null; };
+  const at = three(p.Position), turn = three(p.Orientation) ?? three(p.Rotation); if (p.CFrame || !(at || turn)) return;
+  const [x, y, z] = (turn ?? [0, 0, 0]).map((d) => d * Math.PI / 180), [cx, sx, cy, sy, cz, sz] = [Math.cos(x), Math.sin(x), Math.cos(y), Math.sin(y), Math.cos(z), Math.sin(z)];
+  const m = three(p.Orientation) || !turn ? [cy * cz + sy * sx * sz, -cy * sz + sy * sx * cz, sy * cx, cx * sz, cx * cz, -sx, -sy * cz + cy * sx * sz, sy * sz + cy * sx * cz, cy * cx] // turned around Y, then X, then Z
+    : [cy * cz, -cy * sz, sy, cx * sz + sx * sy * cz, cx * cz - sx * sy * sz, -sx * cy, sx * sz - cx * sy * cz, sx * cz + cx * sy * sz, cx * cy]; // Rotation: X, then Y, then Z
+  p.CFrame = [...(at ?? [0, 0, 0]), ...m.map((n) => Math.round(n * 1e6) / 1e6 + 0)]; delete p.Position; delete p.Orientation; delete p.Rotation;
+}
+/** default.project.json of a game, ready to be built from another folder, with the mark that tells the plugin which game it is. */
+export function markedProject(dir: string, mark?: string) {
+  const project = JSON.parse(readFileSync(join(dir, 'default.project.json'), 'utf8'));
+  const absolute = (n: any) => {
+    if (!n || typeof n !== 'object') return;
+    if (PARTS.has(n.$className) && n.$properties) placed(n.$properties);
+    if (typeof n.$path === 'string') n.$path = resolve(dir, n.$path); else if (n.$path?.optional) n.$path.optional = resolve(dir, n.$path.optional);
+    for (const [k, v] of Object.entries(n)) if (!k.startsWith('$')) absolute(v);
+  };
+  absolute(project.tree);
+  if (!mark) return project;
+  const at = project.tree.ServerStorage ??= {}; at.$attributes = { ...at.$attributes, GameMakerGame: mark };
+  return project;
+}
+
+export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; pluginsDir?: string; onChange: () => void }) {
+  const { cfg, db, rojo } = d, port = d.port ?? STUDIO_PORT, dir = d.pluginsDir ?? process.env.GAME_MAKER_PLUGINS ?? join(process.env.LOCALAPPDATA ?? '', 'Roblox', 'Plugins'), target = join(dir, FILE);
+  const saved = db.get<{ value: string }>(`SELECT value FROM settings WHERE key='studio'`);
+  /** key: only our own plugin may read the games. id: tells games of different copies of this app apart. */
+  const own: { key: string; id: string } = saved ? JSON.parse(saved.value) : { key: randomBytes(24).toString('hex'), id: randomBytes(5).toString('hex') };
+  if (!saved) db.run(`INSERT INTO settings(key, value) VALUES('studio', ?)`, JSON.stringify(own));
+  const source = () => readFileSync(new URL('./studio-plugin.luau', import.meta.url), 'utf8').replace('__PORT__', String(port)).replace('__KEY__', own.key);
+  const installed = () => { try { return readFileSync(target, 'utf8').includes(own.key); } catch { return false; } };
+  const mark = (id: number) => `${own.id}-${id}`, seen = new Map<number, Seen>(); let problem = '';
+  const game = (m: string | null) => { const id = m?.startsWith(`${own.id}-`) ? Number(m.slice(own.id.length + 1)) : NaN; return Number.isInteger(id) ? db.get<Game>('SELECT * FROM games WHERE id=?', id) : undefined; };
+
+  const build = (project: string, out: string) => new Promise<void>((ok, no) => {
+    if (!rojo) return no(new Error('Rojo is not installed on this PC'));
+    execFile(rojo, ['build', project, '-o', out], { windowsHide: true, timeout: 60_000 }, (e, so, se) => e ? no(new Error(`The game does not build: ${(se || so || e.message).trim()}`)) : ok());
+  });
+  const note = (id: number) => join(cfg.dataDir, 'builds', `place-${id}.print`), print = (f: string) => createHash('sha1').update(readFileSync(f)).digest('hex');
+  /** The place in the game's folder is still exactly what this app put there: the owner never saved it in Studio. */
+  function untouched(x: Game) { const f = join(x.path, `${basename(x.path)}.rbxl`); try { return readFileSync(note(x.id), 'utf8') === print(f); } catch { return false; } }
+  /** Places from before this was written down: made again the same way, they are the same to the last byte if nobody saved them. */
+  async function known(x: Game) {
+    const f = join(x.path, `${basename(x.path)}.rbxl`), project = join(cfg.dataDir, 'builds', `place-${x.id}.project.json`), again = join(cfg.dataDir, 'builds', `place-${x.id}-again.rbxl`); if (existsSync(note(x.id)) || !existsSync(f) || !existsSync(project)) return;
+    try { await build(project, again); if (print(again) === print(f)) writeFileSync(note(x.id), print(f)); } catch { /* then it counts as the owner's */ } finally { rmSync(again, { force: true }); }
+  }
+  const heads = new Map<number, { stamp: string; rev: string }>(), versions = new Map<number, Version>(), making = new Map<number, Promise<Version>>();
+  /** The approved version. Git is only asked again after its log changed, since the plugin asks every two seconds. */
+  async function head(x: Game) {
+    const s = statSync(join(x.path, '.git', 'logs', 'HEAD'), { throwIfNoEntry: false }), stamp = s ? `${s.mtimeMs}:${s.size}` : '', old = heads.get(x.id);
+    if (stamp && old?.stamp === stamp) return old.rev;
+    const rev = (await g.head(x.path)).trim(); heads.set(x.id, { stamp, rev }); return rev;
+  }
+  function modelsIn(root: string) {
+    const found: Version['models'] = [], problems: string[] = [], base = join(root, 'Assets', 'Models');
+    for (const f of existsSync(base) ? readdirSync(base, { recursive: true, encoding: 'utf8' }).sort() : []) {
+      if (!/\.glb$/i.test(f)) continue;
+      const path = join(base, f), name = basename(f).replace(/\.glb$/i, '');
+      if (found.some((m) => m.name === name)) problems.push(`Two models are called ${name}; only the first is used`);
+      else found.push({ name, path, key: createHash('sha1').update(readFileSync(path)).digest('hex').slice(0, 20) });
+    }
+    return { found, problems };
+  }
+  async function version(x: Game): Promise<Version> {
+    const rev = await head(x), have = versions.get(x.id);
+    if (have?.rev === rev) return have;
+    if (!making.has(x.id)) making.set(x.id, (async () => {
+      const out = join(cfg.dataDir, 'builds', `sync-${x.id}.rbxlx`);
+      for (let i = 0; ; i++) {
+        const before = await head(x), copy = `${out}.project.json`; let project = join(x.path, 'default.project.json');
+        // Ignore rules only work next to the game, and Rojo itself says best what is wrong with a broken file.
+        try { const p = markedProject(x.path); if (!p.globIgnorePaths) { writeFileSync(copy, JSON.stringify(p)); project = copy; } } catch { /* see above */ }
+        await build(project, out);
+        const read = readPlace(readFileSync(out, 'utf8')), m = modelsIn(x.path);
+        if (await head(x) !== before && i < 5) continue; // something was approved while this was being read
+        const v = { rev: before, ...read, models: m.found, problems: m.problems }; versions.set(x.id, v); return v;
+      }
+    })().finally(() => making.delete(x.id)));
+    return making.get(x.id)!;
+  }
+  let opened: { key: string; model: Model } | undefined;
+  async function model(x: Game, key: string) {
+    if (opened?.key === key) return opened.model;
+    const m = (await version(x)).models.find((y) => y.key === key); if (!m) throw new Error('That model changed in the meantime. Try again.');
+    try { opened = { key, model: readGlb(readFileSync(m.path)) }; } catch (e: any) { throw new Error(`${m.name} cannot be added: ${e.message}`); }
+    return opened.model;
+  }
+
+  const json = (res: ServerResponse, code: number, v: unknown) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(v)); };
+  const same = (a: unknown) => typeof a === 'string' && a.length === own.key.length && timingSafeEqual(Buffer.from(a), Buffer.from(own.key));
+  const server = createServer(async (req, res) => {
+    try {
+      // Websites send an Origin and other programs do not know the key.
+      if (req.headers.origin || !/^(localhost|127\.0\.0\.1):\d+$/.test(req.headers.host ?? '') || !same(req.headers['x-game-maker-key'])) return json(res, 403, { error: 'This plugin belongs to another copy of Brick Foreman. Set up syncing again in its Settings.' });
+      const url = new URL(req.url!, 'http://localhost'), q = url.searchParams;
+      if (req.method !== 'GET') return json(res, 405, { error: 'Only reading is possible' });
+      if (url.pathname === '/games') return json(res, 200, { games: db.all<Game>('SELECT * FROM games ORDER BY id DESC').map((x) => ({ id: mark(x.id), name: x.name })) });
+      const x = game(q.get('game')); if (!x) return json(res, 404, { error: 'This place belongs to a game that is not in this copy of Brick Foreman', unknown: true });
+      if (url.pathname === '/sync') {
+        const v = await version(x), old = seen.get(x.id);
+        const now: Seen = { at: Date.now(), edited: (q.get('edited') ?? '').split('\n').filter(Boolean).slice(0, 50), models: Math.max(0, Number(q.get('models')) || 0), note: (q.get('note') ?? '').slice(0, 300) };
+        seen.set(x.id, now); if (!old || JSON.stringify({ ...old, at: 0 }) !== JSON.stringify({ ...now, at: 0 })) d.onChange();
+        return json(res, 200, q.get('rev') === v.rev ? { rev: v.rev } : { rev: v.rev, name: x.name, items: v.items, skipped: v.skipped, problems: v.problems, models: v.models.map(({ name, key }) => ({ name, key })) });
+      }
+      const key = q.get('key') ?? '', part = q.get('part') ?? '';
+      if (url.pathname === '/model') return json(res, 200, { pieces: (await model(x, key)).pieces });
+      if (url.pathname === '/mesh') { const m = (await model(x, key)).meshes.get(part); return m ? json(res, 200, m) : json(res, 404, { error: 'No such mesh' }); }
+      if (url.pathname === '/image') { const m = (await model(x, key)).images.get(part); return m ? json(res, 200, { w: m.w, h: m.h, rgba: m.rgba.toString('base64') }) : json(res, 404, { error: 'No such picture' }); }
+      json(res, 404, { error: 'Not found' });
+    } catch (e: any) { if (!res.headersSent) json(res, 500, { error: e.message }); else res.destroy(); }
+  });
+  server.on('error', (e: any) => { problem = e.code === 'EADDRINUSE' ? `Another program uses port ${port}, which syncing needs. If a second copy of this app is open, close it.` : e.message; d.onChange(); });
+  // Studio closed, or the place was: nobody says goodbye, so notice the silence.
+  const watch = setInterval(() => { let gone = false; for (const [id, s] of seen) if (Date.now() - s.at > 9000) { seen.delete(id); gone = true; } if (gone) d.onChange(); }, 3000); watch.unref();
+
+  return {
+    /** Starts answering, and brings an installed plugin up to date with this version of the app. */
+    start() {
+      const old = join(dir, OLD_FILE); // with both files Studio would run the plugin twice
+      try { if (readFileSync(old, 'utf8').includes(own.key)) { writeFileSync(target, source()); rmSync(old); } } catch (e: any) { if (e.code !== 'ENOENT') console.error(`Studio plugin: ${e.message}`); }
+      if (installed() && readFileSync(target, 'utf8') !== source()) try { writeFileSync(target, source()); } catch (e: any) { console.error(`Studio plugin: ${e.message}`); }
+      return new Promise<void>((ok) => { server.once('listening', ok); server.once('error', () => ok()); server.listen(port, '127.0.0.1'); });
+    },
+    stop() { clearInterval(watch); server.close(); server.closeAllConnections(); },
+    state: (): StudioState => ({ installed: installed(), problem, connected: [...seen].map(([id, { at: _, ...s }]) => ({ game: id, ...s })) }),
+    install() {
+      if (!rojo) throw new Error('Syncing needs Rojo, which is not installed on this PC');
+      if (!d.pluginsDir && !process.env.GAME_MAKER_PLUGINS && !existsSync(join(process.env.LOCALAPPDATA ?? '', 'Roblox'))) throw new Error('Roblox Studio is not installed for this Windows user');
+      mkdirSync(dir, { recursive: true }); writeFileSync(target, source()); d.onChange();
+    },
+    remove() { if (installed()) rmSync(target); d.onChange(); },
+    /** The game's own place. Once the owner saved it, it is their file and only the plugin changes it. */
+    async place(x: Game) {
+      const file = join(x.path, `${basename(x.path)}.rbxl`); await known(x);
+      // Yours from the first time you save it. Until then it is only a copy of the game's files, so it is made again from the newest ones, unless it is open now.
+      if (existsSync(file) && (!untouched(x) || existsSync(`${file}.lock`))) return file;
+      if (x.imported) throw new Error(`The map of this game is not in its files, so opening it from here would show an empty place. In Studio, open your place and use File > Save to File As, then save it as ${file}`);
+      const project = join(cfg.dataDir, 'builds', `place-${x.id}.project.json`); writeFileSync(project, JSON.stringify(withLighting(markedProject(x.path, mark(x.id)))));
+      try { await build(project, file); } catch (e) { if (existsSync(file) && /being used|denied|os error (5|32)/i.test(String(e))) return file; throw e; }
+      writeFileSync(note(x.id), print(file)); return file;
+    },
+    untouched,
+    async lookBack() { for (const x of db.all<Game>('SELECT * FROM games')) await known(x); },
+    installed,
+  };
+}
+export type Studio = ReturnType<typeof studio>;

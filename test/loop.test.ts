@@ -1,0 +1,422 @@
+// The whole loop with stand-in agents: no AI, no Studio, no Vertex Forge. Real git, real files, real database.
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { after, describe, test } from 'node:test';
+import { programSignIn, type SignIn } from '../server/auth.ts';
+import { claudeAccount, older } from '../server/claude.ts';
+import { loadConfig } from '../server/config.ts';
+import { openDb } from '../server/db.ts';
+import { Engine } from '../server/engine.ts';
+import { inside, makeGate } from '../server/gate.ts';
+import { git } from '../server/git.ts';
+import { CLAUDE_MODELS, openSettings } from '../server/settings.ts';
+import { roblox } from '../server/roblox.ts';
+import { gameImages } from '../server/images.ts';
+import { SIGNED_OUT } from '../server/runner.ts';
+import { record, usage } from '../server/usage.ts';
+import type { RunOptions, Runner, RunResult } from '../server/runner.ts';
+
+const cleanup: (() => void)[] = [];
+after(() => cleanup.reverse().forEach((f) => f()));
+type Script = (o: RunOptions, use: (tool: string, args: any) => Promise<string>, stopped: Promise<void>) => Promise<unknown>;
+
+function setup(script: Script, o: { maxAgents?: number; vf?: any; review?: boolean; draw?: any; blender?: any; gone?: Set<string> } = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'rgm-'));
+  const cfg = loadConfig({ dataDir: join(root, 'data'), libraryDir: join(root, 'library'), gamesDir: join(root, 'games'), maxAgents: o.maxAgents ?? 2, review: o.review ?? false });
+  const db = openDb(join(cfg.dataDir, 't.db')); const runs: RunOptions[] = [];
+  const runner: Runner = (r) => {
+    runs.push(r); if (r.resume && o.gone?.has(r.resume)) return { push: () => false, stop: () => {}, done: Promise.resolve({ ok: false, stopped: false, lost: true, error: 'No conversation found', undelivered: [] }) };
+    let stop = () => {}, wasStopped = false; const stopped = new Promise<void>((ok) => { stop = () => { wasStopped = true; ok(); }; });
+    r.onEvent({ kind: 'session', id: `s${runs.length}` });
+    const use = async (n: string, a: any) => r.tools.find((t) => t.name === n)!.run(a) as Promise<string>;
+    const lead = !r.tools.some((t) => ['submit_for_review', 'finish_check'].includes(t.name)); // the stand-in orchestrator only listens
+    const done = (lead ? Promise.resolve() : script(r, use, stopped)).then((): RunResult => ({ ok: true, stopped: wasStopped, undelivered: [] }), (e): RunResult => ({ ok: false, stopped: wasStopped, error: e.message, undelivered: [] }));
+    return { push: () => false, stop, done };
+  };
+  const vf = o.vf ?? { openTab: async () => { throw new Error('Vertex Forge is not open'); } };
+  const engine = new Engine({ cfg, db, runner, trends: {} as any, vf, blender: o.blender, draw: o.draw, models: () => ({ claude: CLAUDE_MODELS, codex: [] }) });
+  cleanup.push(() => { db.close(); rmSync(root, { recursive: true, force: true, maxRetries: 5 }); });
+  const add = (gid: number, title: string, deps: number[] = [], role = 'scripter') => { const id = db.run('INSERT INTO tasks(game_id,title,role,brief,depends_on,created,updated) VALUES(?,?,?,?,?,1,1)', gid, title, role, title, JSON.stringify(deps)); engine.tick(); return id; };
+  const until = async (id: number, status: string) => { for (let i = 0; i < 600; i++) { const s = engine.state(engine.task(id).game_id).tasks.find((t) => t.id === id)!; if (s.status === status && !s.busy) return; await new Promise((r) => setTimeout(r, 20)); } assert.fail(`task ${id} is ${engine.task(id).status}, expected ${status}: ${engine.task(id).error}`); };
+  const pending = (id: number) => engine.state(engine.task(id).game_id).reviews.findLast((r: any) => r.task_id === id) as any;
+  return { engine, db, runs, add, until, pending, cfg };
+}
+const write = (o: RunOptions, f: string, s: string) => { mkdirSync(dirname(join(o.cwd, f)), { recursive: true }); writeFileSync(join(o.cwd, f), s); };
+/** The smallest thing the app takes for a model. */
+const GLB = (() => { const j = JSON.stringify({ asset: { version: '2.0' }, accessors: [{ count: 3 }], meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }] }).padEnd(256), h = Buffer.alloc(20); h.write('glTF'); h.writeUInt32LE(2, 4); h.writeUInt32LE(20 + j.length, 8); h.writeUInt32LE(j.length, 12); h.write('JSON', 16); return h.toString('latin1') + j; })();
+const SUB = { summary: 'Done', how_to_check: 'Look' };
+const clean = async (p: string) => assert.equal((await git(p, 'status', '--porcelain')).trim(), '');
+
+describe('core loop', { concurrency: true }, () => {
+test('approve puts exactly the reviewed version in the game, then starts what depended on it', async () => {
+  const x = setup(async (o, use) => { write(o, `src/shared/${/Second/.test(o.prompt) ? 'B' : 'A'}.luau`, 'return 1\n'); await use('submit_for_review', SUB); });
+  const game = await x.engine.createGame('Test One'), a = x.add(game.id, 'First'), b = x.add(game.id, 'Second', [a]);
+  await x.until(a, 'review');
+  assert.equal(existsSync(join(game.path, 'src/shared/A.luau')), false, 'nothing in the game before approval');
+  assert.equal(x.engine.task(b).status, 'queued');
+  assert.equal((await x.engine.decide(x.pending(a).id, 'approve', '')).outcome, 'approved');
+  assert.equal(readFileSync(join(game.path, 'src/shared/A.luau'), 'utf8'), 'return 1\n');
+  assert.equal(existsSync(x.engine.dir(a)), false); await clean(game.path);
+  await x.until(b, 'review');
+  assert.ok(existsSync(join(x.engine.dir(b), 'src/shared/A.luau')), 'the second agent sees approved work');
+  await assert.rejects(x.engine.decide(x.pending(a).id, 'approve', ''), /no longer waiting/);
+});
+
+test('deny leaves the game exactly as it was, keeps the work recoverable and tells later agents why', async () => {
+  const x = setup(async (o, use) => { write(o, 'src/shared/Bad.luau', 'x'); await use('submit_for_review', SUB); });
+  const game = await x.engine.createGame('Test Two'), before = await git(game.path, 'rev-parse', 'HEAD'), a = x.add(game.id, 'Bad idea'), b = x.add(game.id, 'Needs it', [a]);
+  await x.until(a, 'review'); const { sha } = x.pending(a);
+  await x.engine.decide(x.pending(a).id, 'deny', 'Too noisy');
+  assert.equal(await git(game.path, 'rev-parse', 'HEAD'), before); await clean(game.path);
+  assert.equal(existsSync(x.engine.dir(a)), false); assert.equal(x.engine.task(b).status, 'stopped');
+  assert.equal((await git(game.path, 'rev-parse', `refs/denied/${a}`)).trim(), sha);
+  assert.ok(x.runs.some((r) => /denied task .*Too noisy/s.test(r.prompt)), 'the orchestrator hears it');
+  const c = x.add(game.id, 'Next'); await x.until(c, 'review');
+  assert.match(x.runs.at(-1)!.prompt, /Bad idea: Too noisy/);
+});
+
+test('request change goes back to the same agent, and both versions stay viewable', async () => {
+  let n = 0;
+  const x = setup(async (o, use) => { write(o, 'src/shared/A.luau', `return ${++n}\n`); await use('submit_for_review', SUB); });
+  const game = await x.engine.createGame('Test Three'), a = x.add(game.id, 'Thing');
+  await x.until(a, 'review'); const v1 = x.pending(a);
+  await assert.rejects(x.engine.decide(v1.id, 'change', ' '), /what should change/);
+  await x.engine.decide(v1.id, 'change', 'Make it two');
+  await x.until(a, 'review'); const v2 = x.pending(a);
+  assert.equal(v2.version, 2); assert.equal(x.runs[1].resume, 's1'); assert.match(x.runs[1].prompt, /Make it two/);
+  assert.match((await x.engine.reviewFiles(v1.id))[0].diff!, /return 1/); assert.match((await x.engine.reviewFiles(v2.id))[0].diff!, /return 2/);
+  await x.engine.decide(v2.id, 'approve', '');
+  assert.equal(readFileSync(join(game.path, 'src/shared/A.luau'), 'utf8'), 'return 2\n');
+  assert.match((await x.engine.reviewFiles(v1.id))[0].diff!, /return 1/, 'old versions can be viewed after approval');
+});
+
+test('work that overlaps with newer approved work is sent back, combined and reviewed again', async () => {
+  const x = setup(async (o, use) => {
+    const f = join(o.cwd, 'src/shared/S.luau');
+    if (/conflict markers/.test(o.prompt)) { assert.match(readFileSync(f, 'utf8'), /<<<<<<</); await assert.rejects(use('submit_for_review', SUB), /conflict markers/); write(o, 'src/shared/S.luau', 'one and two\n'); }
+    else write(o, 'src/shared/S.luau', /Task \d+: One/.test(o.prompt) ? 'one\n' : 'two\n');
+    await use('submit_for_review', SUB);
+  });
+  const game = await x.engine.createGame('Test Four'), a = x.add(game.id, 'One'), b = x.add(game.id, 'Two');
+  await x.until(a, 'review'); await x.until(b, 'review');
+  await x.engine.decide(x.pending(a).id, 'approve', '');
+  assert.equal((await x.engine.decide(x.pending(b).id, 'approve', '')).outcome, 'conflict');
+  assert.equal(readFileSync(join(game.path, 'src/shared/S.luau'), 'utf8'), 'one\n'); await clean(game.path);
+  await x.until(b, 'review');
+  const d = await x.engine.reviewFiles(x.pending(b).id); assert.match(d[0].diff!, /-one/);
+  await x.engine.decide(x.pending(b).id, 'approve', '');
+  assert.equal(readFileSync(join(game.path, 'src/shared/S.luau'), 'utf8'), 'one and two\n');
+});
+
+test('an agent can ask, waits, and carries on with the answer', async () => {
+  const x = setup(async (o, use) => { if (!/answered/.test(o.prompt)) return use('ask_owner', { question: 'Red or blue?', options: [{ label: 'Red' }] }); write(o, 'a.txt', 'red'); await use('submit_for_review', SUB); });
+  const game = await x.engine.createGame('Test Five'), a = x.add(game.id, 'Ask'); await x.until(a, 'waiting');
+  const q: any = x.engine.state(game.id).questions[0]; x.engine.answer(q.id, 'Red');
+  await x.until(a, 'review'); assert.match(x.runs[1].prompt, /Red or blue\?": Red/); assert.throws(() => x.engine.answer(q.id, 'Blue'), /already answered/);
+});
+
+test('a question closes when the owner writes something else, or with its X', async () => {
+  const x = setup(async (o, use) => { if (!/closed your question/.test(o.prompt)) return use('ask_owner', { question: 'Round or square?', options: [] }); write(o, 'a.txt', 'x'); await use('submit_for_review', SUB); });
+  const game = await x.engine.createGame('Test Cards', undefined, 'Hello'), ask = (question: string) => x.runs[0].tools.find((t) => t.name === 'ask_owner')!.run({ question, options: [] }), open = () => x.engine.state(game.id).questions.filter((q: any) => q.answer === null).map((q: any) => q.question), idle = async () => { for (let i = 0; i < 300 && x.engine.state(game.id).leadBusy; i++) await new Promise((r) => setTimeout(r, 10)); };
+  await idle(); assert.equal(x.engine.state(game.id).leadSince, null); await ask('Which idea?'); await ask('How many players?'); const a = x.add(game.id, 'Table'); await x.until(a, 'waiting'); assert.equal(open().length, 3); const before = x.runs.length;
+  x.engine.chat(game.id, 'Make a coin game'); assert.ok(Date.now() - x.engine.state(game.id).leadSince! < 5000); await idle(); assert.deepEqual(open(), ['Round or square?'], 'an agent still waits for its own answer'); assert.match(x.runs[before].prompt, /^Make a coin game\n\n\[App\].*"Which idea\?", "How many players\?"/); assert.equal((x.engine.state(game.id).messages as any[]).filter((m) => m.role === 'user').at(-1).text, 'Make a coin game');
+  await ask('Day or night?'); const id = (x.engine.state(game.id).questions.at(-1) as any).id, runs = x.runs.length; x.engine.dismiss(id); x.engine.dismiss(id); assert.equal(x.runs.length, runs, 'closing one costs nothing'); assert.throws(() => x.engine.answer(id, 'Day'), /already answered/); x.engine.chat(game.id, 'Go on'); await idle(); assert.match(x.runs[runs].prompt, /closed without answering: "Day or night\?"/); x.engine.chat(game.id, 'And on'); await idle(); assert.doesNotMatch(x.runs[runs + 1].prompt, /Day or night/);
+  x.engine.dismiss((x.engine.state(game.id).questions as any[]).find((q) => q.task_id === a).id); await x.until(a, 'review'); assert.match(x.runs.at(-1)!.prompt, /Decide it yourself/);
+});
+
+test('stop, resume, the agent limit, and problems that are reported instead of hidden', async () => {
+  let mode = 'hang';
+  const x = setup(async (o, use, stopped) => { if (mode === 'hang') return stopped; if (mode === 'empty') { await assert.rejects(use('submit_for_review', SUB), /Nothing in the project folder changed/); return; } write(o, 'a.txt', 'x'); await use('submit_for_review', SUB); }, { maxAgents: 1 });
+  const game = await x.engine.createGame('Test Six'), a = x.add(game.id, 'A'), b = x.add(game.id, 'B');
+  for (let i = 0; i < 200 && x.engine.task(a).status !== 'running'; i++) await new Promise((r) => setTimeout(r, 20));
+  assert.equal(x.engine.task(b).status, 'queued', 'one at a time'); x.engine.stop(b);
+  mode = 'empty'; x.engine.stop(a); await x.until(a, 'stopped');
+  x.engine.resume(a); await x.until(a, 'failed'); assert.match(x.engine.task(a).error!, /without handing anything in/);
+  mode = 'ok'; x.engine.message(a, 'try again'); await x.until(a, 'review');
+  const m = x.add(game.id, 'Model', [], 'modeler'); await x.until(m, 'failed'); assert.match(x.engine.task(m).error!, /Vertex Forge/);
+});
+
+test('work that was handed in just as its agent was stopped still reaches the review', async () => {
+  const x = setup(async (o, use, stopped) => { write(o, 'src/shared/A.luau', 'return 1\n'); await use('submit_for_review', SUB); if (x.runs.length === 1) await stopped; });
+  const game = await x.engine.createGame('Late'), a = x.add(game.id, 'A'); for (let i = 0; i < 300 && !x.pending(a); i++) await new Promise((r) => setTimeout(r, 20));
+  x.engine.stop(a); await x.until(a, 'stopped'); x.engine.resume(a); await x.until(a, 'review'); assert.equal(x.pending(a).version, 1); assert.equal((await x.engine.decide(x.pending(a).id, 'approve', '')).outcome, 'approved');
+});
+
+test('a run that fails before it starts loses nothing', async () => {
+  let down = false;
+  const x = setup(async (o, use) => { if (down) throw new Error('not signed in'); o.onEvent({ kind: 'text', text: 'ok' }); write(o, 'a.txt', o.prompt); await use('submit_for_review', SUB); });
+  const game = await x.engine.createGame('Test Seven'); down = true;
+  const a = x.add(game.id, 'A'); await x.until(a, 'failed'); assert.equal(x.engine.task(a).session_id, null);
+  down = false; x.engine.resume(a); await x.until(a, 'review'); assert.match(x.runs.at(-1)!.prompt, /Task 1: A/);
+  down = true; await x.engine.decide(x.pending(a).id, 'change', 'Bigger please'); await x.until(a, 'failed');
+  down = false; x.engine.resume(a); await x.until(a, 'review'); assert.match(x.runs.at(-1)!.prompt, /Bigger please/);
+});
+
+test('work that stopped because Claude was signed out carries on after signing in', async () => {
+  let out = true;
+  const x = setup(async (o, use) => { if (out) throw new Error(SIGNED_OUT); write(o, 'a.txt', 'x'); await use('submit_for_review', SUB); });
+  let told = 0; x.engine.on('signed-out', () => told++);
+  const game = await x.engine.createGame('Test Eight'), a = x.add(game.id, 'A'); await x.until(a, 'failed'); assert.equal(told, 1);
+  out = false; x.engine.signedIn(); await x.until(a, 'review');
+});
+
+test('the Codex sign-in button runs the sign-in program and notices success and giving up', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rgm sign in-')); cleanup.push(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
+  // a stand-in: the first sign-in is given up, the second one works
+  const exe = join(dir, 'codex.cmd'); writeFileSync(exe, '@echo off\r\nif "%2"=="status" (if exist "%~dp0in" (echo yes) else (echo no))\r\nif "%2"=="go" (if exist "%~dp0once" (echo x>"%~dp0in") else (echo x>"%~dp0once"))\r\nexit\r\n');
+  const seen: SignIn[] = [], s = programSignIn({ exe: () => exe, env: () => process.env, status: ['login', 'status'], login: ['login', 'go'], isIn: (_f, out) => /yes/.test(out) }, (v) => seen.push(v));
+  const reach = async (v: SignIn) => { for (let i = 0; i < 300 && s.state() !== v; i++) await new Promise((r) => setTimeout(r, 50)); assert.equal(s.state(), v); };
+  assert.equal(await s.check(), false); s.start(); s.start(); await reach('unfinished'); s.start(); await reach('in');
+  assert.deepEqual(seen, ['out', 'signing-in', 'unfinished', 'signing-in', 'in']);
+});
+
+test('the owner\'s Claude Code is noticed when installed, updated and signed in, and an API key can take over', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rgm claude-')); cleanup.push(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
+  const exe = join(dir, 'claude.cmd'), db = openDb(join(dir, 't.db')); cleanup.push(() => db.close()); const install = (v: string) => writeFileSync(exe, `@echo off\r\nif "%1"=="--version" echo ${v} (Claude Code)\r\nif "%2"=="status" (if exist "%~dp0in" (echo {"loggedIn":true,"authMethod":"claude.ai"}) else (echo {"loggedIn":false}))\r\n`);
+  let answer = 200; const asked: string[] = [], seen: string[] = [], ask = (async (_u: string, o: any) => { asked.push(o.headers['x-api-key']); if (!answer) throw new Error('offline'); return new Response('{}', { status: answer }); }) as any;
+  const make = () => { const a = claudeAccount({ db, dataDir: dir, changed: (s) => seen.push(s), find: () => existsSync(exe) ? exe : null, ask }); cleanup.push(a.stop); return a; }, a = make(), state = async () => { await a.check(); return a.info().state; };
+  assert.equal(await state(), 'missing'); install('2.0.9'); assert.equal(await state(), 'old'); await new Promise((r) => setTimeout(r, 20)); install('2.1.400'); assert.equal(await state(), 'out');
+  writeFileSync(join(dir, 'in'), ''); assert.equal(await state(), 'in'); assert.equal(a.info().payPerUse, false); assert.equal(a.program().exe, exe); assert.deepEqual(seen, ['missing', 'old', 'out', 'in']);
+  const key = 'sk-ant-api03-test_key-1234567890'; assert.match(await a.use('hello'), /not a Claude API key/); assert.equal(asked.length, 0, 'other text is not sent anywhere');
+  answer = 401; assert.match(await a.use(key), /does not accept/); answer = 0; assert.match(await a.use(key), /Could not reach/); assert.equal(a.info().mode, 'plan', 'a key that was not confirmed is not used'); assert.notEqual(a.program().env.ANTHROPIC_API_KEY, key);
+  answer = 200; assert.equal(await a.use(` ${key}\n`), ''); assert.deepEqual([a.info().mode, a.info().state, a.program().env.ANTHROPIC_API_KEY], ['key', 'in', key]); assert.ok(a.program().exe!.endsWith('claude.exe'), 'nothing has to be installed for a key');
+  assert.ok(!JSON.stringify([a.info(), db.all('SELECT * FROM settings')]).includes('test_key'), 'the key is neither shown nor in the database');
+  const b = make(); assert.equal((await b.check(), b.info().state), 'no-key'); answer = 0; await b.restore(key); assert.equal(b.info().state, 'in', 'being offline does not take the key away'); answer = 401; await b.refused(); assert.equal(b.info().state, 'bad-key');
+  await a.set('plan'); assert.notEqual(a.program().env.ANTHROPIC_API_KEY, key); assert.equal(a.info().hasKey, true); await a.forget(); assert.equal(a.info().hasKey, false); assert.equal(older('2.1.99', '2.1.314'), true); assert.equal(older('2.2.0', '2.1.314'), false);
+});
+
+test('a new game is saved where you choose, never over something else, and its description starts the orchestrator', async () => {
+  const x = setup(async () => {}), place = mkdtempSync(join(tmpdir(), 'rgm place-')); cleanup.push(() => rmSync(place, { recursive: true, force: true }));
+  const game = await x.engine.createGame(' Sky  Farm! ', place, 'Grow things on islands');
+  assert.equal(game.path, join(place, 'sky-farm')); await clean(game.path);
+  assert.equal(x.runs[0].prompt, 'Grow things on islands'); assert.equal(x.engine.defaultFolder(), place);
+  writeFileSync(join(game.path, 'mine.txt'), 'keep');
+  await assert.rejects(x.engine.createGame('Sky Farm', place), /already a "sky-farm" folder/); assert.equal(readFileSync(join(game.path, 'mine.txt'), 'utf8'), 'keep');
+  await assert.rejects(x.engine.createGame('A', join(place, 'nope')), /does not exist/); await assert.rejects(x.engine.createGame('A', 'games'), /full folder path/); await assert.rejects(x.engine.createGame('!!', place), /letter or number/);
+  assert.equal((await x.engine.createGame('Quiet', place)).name, 'Quiet'); assert.equal(x.runs.length, 1, 'no description, no run');
+});
+
+test('an agent can delete its own files and nothing outside its folder', async () => {
+  const x = setup(async (o, use) => {
+    write(o, 'keep.txt', 'x'); write(o, 'junk.txt', 'x'); await use('delete_file', { path: 'junk.txt' });
+    for (const path of ['../../t.db', join(x.cfg.dataDir, 't.db'), '.git', 'src', 'nope.txt']) await assert.rejects(use('delete_file', { path }), /no such file/);
+    await use('submit_for_review', SUB);
+  });
+  const game = await x.engine.createGame('Test Nine'), a = x.add(game.id, 'A'); await x.until(a, 'review');
+  assert.deepEqual((await x.engine.reviewFiles(x.pending(a).id)).map((f) => f.path), ['keep.txt']); assert.ok(existsSync(join(x.cfg.dataDir, 't.db')));
+});
+
+test('a saved style reaches the agent, whose pictures it may open but not change', async () => {
+  const x = setup(async (o, use) => { write(o, 'a.txt', 'x'); await use('submit_for_review', { ...SUB, method: '- red, 4 studs' }); });
+  const pic = join(x.cfg.dataDir, 'p.png'); writeFileSync(pic, 'png');
+  const s = x.engine.styles.save(null, { name: 'Toy Cars', about: 'Cars', guide: 'Wheels are 2 studs.', roles: ['scripter'], careful: true }, [pic]);
+  const game = await x.engine.createGame('Test Ten'); x.engine.chat(game.id, 'hi'); assert.match(x.runs[0].system, /toy-cars: Toy Cars/);
+  await x.runs[0].tools.find((t) => t.name === 'create_task')!.run({ title: 'Car', agent: 'scripter', brief: 'A car', depends_on: [], styles: [s.id], careful: false });
+  const id = x.engine.state(game.id).tasks[0].id; await x.until(id, 'review'); const run = x.runs.at(-1)!;
+  assert.match(run.prompt, /Wheels are 2 studs/); assert.equal(run.effort, 'xhigh');
+  const file = x.engine.styles.picture(s.id, s.pictures[0]); assert.ok(run.prompt.includes(file));
+  assert.equal(run.gate('Read', { file_path: file }).allow, true); assert.equal(run.gate('Write', { file_path: file, content: '' }).allow, false); assert.equal(run.gate('Edit', { file_path: file }).allow, false);
+  assert.equal(run.gate('Read', { file_path: join(x.cfg.libraryDir, 'styles') }).allow, false, 'only that style');
+  assert.match(x.engine.styleFromReview(x.pending(id).id).guide, /red, 4 studs/);
+  await assert.rejects(async () => x.runs[0].tools.find((t) => t.name === 'create_task')!.run({ title: 'B', agent: 'scripter', brief: 'b', depends_on: [], styles: ['nope'], careful: false }), /no such style/);
+  x.engine.styles.remove(s.id); assert.ok(!x.engine.styles.list().some((y) => y.id === s.id)); assert.equal(readdirSync(join(x.cfg.libraryDir, 'removed')).length, 1);
+});
+
+test('what is in a game can be kept in the library and used in another game', async () => {
+  const x = setup(async (o, use) => { write(o, 'Assets/Models/Red Car/Red Car.glb', GLB); write(o, 'Assets/Models/Red Car/textures/a.png', 'a'); write(o, 'Assets/Source/Red Car.vforge', 'src'); write(o, 'src/shared/A.luau', 'return 1\n'); await use('submit_for_review', { summary: 'A **red** car.', how_to_check: 'Look', method: '- 12 studs long' }); });
+  const one = await x.engine.createGame('One', undefined, 'Hi'), two = await x.engine.createGame('Two'), a = x.add(one.id, 'Car'); await x.until(a, 'review'); assert.deepEqual(await x.engine.gameLibrary(one.id), [], 'nothing before it is approved');
+  mkdirSync(join(x.cfg.dataDir, 'shots'), { recursive: true }); writeFileSync(join(x.cfg.dataDir, 'shots', 'car.png'), 'png'); x.db.run(`UPDATE tasks SET role='modeler' WHERE id=?`, a); x.db.run(`INSERT INTO events(game_id, task_id, kind, text, image, created) VALUES(?,?,'image','',?,1)`, one.id, a, 'car.png'); await x.engine.decide(x.pending(a).id, 'approve', '');
+  x.db.run('INSERT INTO decisions(game_id, text, created) VALUES(?,?,1)', one.id, 'Cars are realistic'); const items = await x.engine.gameLibrary(one.id), made = `made-${x.pending(a).id}`;
+  assert.deepEqual(items.map((i) => [i.id, i.kind, i.name, i.about.length > 0, i.guide, i.pictures, i.saved]), [['model-Red Car', 'model', 'Car', true, '- 12 studs long', ['/shots/car.png'], null], [made, 'style', 'Car', true, '- 12 studs long', ['/shots/car.png'], null], ['rules', 'style', 'What was settled for One', true, '- Cars are realistic', [], null]]);
+  assert.deepEqual([await x.engine.keep(one.id, 'model-Red Car'), await x.engine.keep(one.id, 'model-Red Car'), await x.engine.keep(one.id, made), await x.engine.keep(one.id, 'rules')], ['model-car', 'model-car', 'style-car', 'style-what-was-settled-for-one'], 'saving twice makes one'); await assert.rejects(x.engine.keep(one.id, 'model-Nope'), /no longer/);
+  assert.ok((await x.engine.gameLibrary(one.id)).every((i) => i.saved)); assert.deepEqual([x.engine.models.list().length, x.engine.models.get('car').pictures.length, x.engine.models.get('car').game], [1, 1, 'One']);
+  writeFileSync(join(two.path, 'mine.txt'), 'not committed'); assert.equal(await x.engine.useModel(two.id, 'car'), 'Red Car'); for (const f of ['Assets/Models/Red Car/Red Car.glb', 'Assets/Models/Red Car/textures/a.png', 'Assets/Source/Red Car.vforge']) assert.ok(existsSync(join(two.path, f)), f);
+  assert.equal((await git(two.path, 'status', '--porcelain')).trim(), '?? mine.txt', 'only the model is committed'); await assert.rejects(x.engine.useModel(two.id, 'car'), /already has a model/); await assert.rejects(x.engine.useModel(one.id, 'car'), /already has a model/); await clean(one.path);
+  const there = await x.engine.gameLibrary(two.id); assert.deepEqual(there.map((i) => [i.name, i.pictures.length, i.saved]), [['Car', 1, 'model-car']], 'it is known in the other game too');
+  // The orchestrator can only ask for it; the owner decides.
+  const three = await x.engine.createGame('Three', undefined, 'Hi'), lead = x.runs.at(-1)!; assert.match(lead.system, /car: Car\. A \*\*red/); const ask = () => lead.tools.find((t) => t.name === 'use_saved_model')!.run({ id: 'car', reason: 'For the race.' });
+  await ask(); x.engine.answer((x.engine.state(three.id).questions[0] as any).id, 'No'); assert.equal(existsSync(join(three.path, 'Assets/Models/Red Car')), false); await ask(); x.engine.answer((x.engine.state(three.id).questions[1] as any).id, 'Add it');
+  for (let i = 0; i < 300 && !x.runs.some((r) => /in the game now, as ReplicatedStorage\.Models\.Red Car/.test(r.prompt)); i++) await new Promise((r) => setTimeout(r, 20)); assert.ok(existsSync(join(three.path, 'Assets/Models/Red Car/Red Car.glb'))); assert.ok(x.runs.some((r) => /in the game now, as/.test(r.prompt)));
+  assert.equal(x.engine.models.change('car', { name: 'Race Car', about: 'Fast' }).name, 'Race Car'); assert.throws(() => x.engine.models.get('../styles'), /no such model/); x.engine.models.remove('car'); assert.equal(x.engine.models.list().length, 0); assert.ok(readdirSync(join(x.cfg.libraryDir, 'removed')).some((f) => f.startsWith('model-car')));
+});
+
+test('more agents only after the owner agrees, and only when there is work for them', async () => {
+  let release = () => {}; const gate = new Promise<void>((ok) => { release = ok; });
+  const x = setup(async (o, use, stopped) => { await Promise.race([gate, stopped]); write(o, `${Math.random()}.txt`, 'x'); await use('submit_for_review', SUB); }, { maxAgents: 1 });
+  const game = await x.engine.createGame('Test Eleven'); x.engine.chat(game.id, 'hi'); const suggest = (agents: number) => x.runs[0].tools.find((t) => t.name === 'suggest_more_agents')!.run({ agents, reason: 'Three props.' });
+  assert.throws(() => suggest(3), /Only 0 tasks/); const ids = ['A', 'B', 'C'].map((n) => x.add(game.id, n)); for (let i = 0; i < 300 && x.runs.length < 2; i++) await new Promise((r) => setTimeout(r, 20));
+  const busy = () => x.engine.state(game.id).tasks.filter((t) => t.busy).length; assert.equal(busy(), 1);
+  await suggest(6); assert.throws(() => suggest(3), /already suggested/); assert.equal(x.engine.getSettings().maxAgents, 1, 'nothing changes by itself');
+  const q = x.engine.state(game.id).questions.at(-1) as any; assert.match(q.question, /Let 3 agents/);
+  x.engine.answer(q.id, 'Use 3 agents'); assert.equal(x.engine.getSettings().maxAgents, 3);
+  for (let i = 0; i < 300 && busy() < 3; i++) await new Promise((r) => setTimeout(r, 20)); assert.equal(busy(), 3);
+  release(); for (const id of ids) await x.until(id, 'review');
+  for (const n of [0, 9, 1.5, '3' as any]) assert.throws(() => x.engine.setSettings({ maxAgents: n }), /between 1 and 8/);
+});
+
+test('work moves from Claude to Codex with its files and what the owner said', async () => {
+  const x = setup(async (o, use) => { write(o, 'a.txt', String(Math.random())); await use('submit_for_review', SUB); });
+  const game = await x.engine.createGame('Test Twelve'), a = x.add(game.id, 'A'); await x.until(a, 'review'); assert.equal(x.engine.task(a).provider, 'claude');
+  x.engine.setSettings({ ai: { scripter: { provider: 'codex', model: '' } } as any }); (x.engine as any).d.codex = (x.engine as any).d.runner;
+  await x.engine.decide(x.pending(a).id, 'change', 'Make it blue'); await x.until(a, 'review'); const run = x.runs.at(-1)!;
+  assert.equal(run.resume, undefined); assert.match(run.prompt, /Another agent already worked on this[^]*Make it blue/); assert.equal(x.engine.task(a).provider, 'codex');
+  await x.engine.decide(x.pending(a).id, 'change', 'Bigger'); await x.until(a, 'review'); assert.ok(x.runs.at(-1)!.resume, 'the next change continues its own conversation');
+});
+
+test('learning from a project can only read there', async () => {
+  const x = setup(async () => {}), place = mkdtempSync(join(tmpdir(), 'rgm study-')); cleanup.push(() => rmSync(place, { recursive: true, force: true })); writeFileSync(join(place, 'car.png'), 'x');
+  assert.throws(() => x.engine.study(homedir(), 'x'), /own folder/); assert.throws(() => x.engine.study('C:\\', 'x'), /own folder/);
+  x.engine.study(place, 'the cars'); const run = x.runs[0]; assert.deepEqual(run.files, ['Read', 'Glob', 'Grep']); assert.equal(run.gate('Write', { file_path: join(place, 'x'), content: '' }).allow, false);
+  await run.tools[0].run({ name: 'Cars', about: '', guide: 'g', for: ['modeler'], careful: true, pictures: ['car.png', '../../secret.png'] }); assert.equal(x.engine.styles.get('cars').pictures.length, 1);
+});
+
+test('pasted pictures reach the orchestrator and the agents, and nothing else does', async () => {
+  const x = setup(async (_o, _u, stopped) => stopped), game = await x.engine.createGame('Pics'), png = Buffer.from('89504e470d0a1a0a00', 'hex'), { name } = x.engine.addPicture(game.id, png), full = join(x.engine.pictureDir(game.id), name);
+  assert.throws(() => x.engine.addPicture(game.id, Buffer.from('<svg/>')), /Only PNG and JPG/); for (const bad of ['../t.db', 'none.png']) assert.throws(() => x.engine.chat(game.id, 'hi', [bad]), /no longer there/); assert.throws(() => x.engine.chat(game.id, ''), /Write something/); assert.throws(() => x.engine.chat(game.id, 'x', Array(9).fill(name)), /up to 8/);
+  x.engine.chat(game.id, '', [name]); assert.ok(x.runs[0].prompt.includes(full)); assert.equal(x.runs[0].gate('Read', { file_path: full }).allow, true); assert.equal(x.runs[0].gate('Read', { file_path: join(x.cfg.dataDir, 't.db') }).allow, false);
+  const m = x.engine.state(game.id).messages.at(-1) as any; assert.equal(m.text, ''); assert.deepEqual(JSON.parse(m.pictures), [name]);
+  const id = x.add(game.id, 'Look'); for (let i = 0; i < 300 && x.runs.length < 2; i++) await new Promise((r) => setTimeout(r, 20)); assert.equal(x.runs[1].gate('Read', { file_path: full }).allow, true); assert.equal(x.runs[1].gate('Write', { file_path: full }).allow, false); x.engine.stop(id); await x.until(id, 'stopped');
+});
+
+test('an agent makes an image from its own pictures, and approved ones can go to the Roblox page', async () => {
+  const jobs: any[] = [], png = Buffer.alloc(33); png.write('89504e470d0a1a0a', 'hex'); png.writeUInt32BE(512, 16); png.writeUInt32BE(512, 20); const svg = (href: string) => `<svg viewBox="0 0 512 512"><use href="#a"/><image href="${href}"/></svg>`, img = (n: number) => ({ kind: 'image' as const, data: Buffer.from(`shot${n}`).toString('base64'), mime: 'image/png' });
+  const x = setup(async (o, use) => {
+    const make = (href: string, name = 'Icon') => use('make_image', { name, width: 512, height: 512, svg: svg(href) }); await assert.rejects(make('look:1'), /no picture look:1/); for (const bad of ['../../t.db', 'C:/Windows/win.ini', 'https://x.y/a.png', 'default.project.json']) await assert.rejects(make(bad), /cannot be used/);
+    await assert.rejects(use('make_image', { name: 'I', width: 512, height: 512, svg: 'hello' }), /complete <svg>/); o.onEvent(img(1)); o.onEvent(img(2)); const r: any = await make('look:2:cut'); assert.equal(r[1].type, 'image'); o.onEvent({ ...img(3), data: r[1].data }); await make('look:1'); await make('Assets/Images/Icon.png'); await use('submit_for_review', SUB);
+  }, { draw: async (d: any) => { jobs.push(d); return png; } });
+  const game = await x.engine.createGame('Pictures', undefined, 'Hi'); assert.match(x.runs[0].system, /can make image files/); const id = x.add(game.id, 'Icon'); await x.until(id, 'review'); const data = (j: any) => Buffer.from(j.pictures[0].data, 'base64').toString();
+  assert.deepEqual([data(jobs[0]), jobs[0].pictures[0].cut, data(jobs[1]), jobs[1].pictures[0].cut], ['shot1', true, 'shot2', false], 'what it made does not count as a look'); assert.match(jobs[0].svg, /href="#a".*href="picture:0"/); assert.ok(data(jobs[2]).includes('PNG'));
+  assert.deepEqual(gameImages(game.path), []); await x.engine.decide(x.pending(id).id, 'approve', ''); assert.deepEqual(gameImages(game.path), [{ name: 'Icon.png', path: 'Assets/Images/Icon.png', square: true }]);
+  const y = setup(async () => {}), g2 = await y.engine.createGame('Plain', undefined, 'Hi'); assert.ok(!y.runs[0].system.includes('can make image files')); const p = y.add(g2.id, 'P'); await y.until(p, 'failed'); assert.ok(!y.runs[1].tools.some((t) => t.name === 'make_image'));
+});
+
+test('the orchestrator draws in the chat, and its drawing can become the icon', async () => {
+  const png = Buffer.alloc(33); png.write('89504e470d0a1a0a', 'hex'); png.writeUInt32BE(512, 16); png.writeUInt32BE(512, 20); const jobs: any[] = [];
+  const x = setup(async () => {}, { draw: async (d: any) => { jobs.push(d); return png; } }), game = await x.engine.createGame('Drawn', undefined, 'Hi'), tool = x.runs[0].tools.find((t) => t.name === 'make_image')!, svg = (h = '') => `<svg viewBox="0 0 9 9">${h && `<image href="${h}"/>`}</svg>`, size = { caption: 'A coin', width: 512, height: 512 };
+  await assert.rejects(async () => tool.run({ ...size, svg: svg('C:/Windows/win.ini') }), /cannot be used/); assert.equal(((await tool.run({ ...size, svg: svg() })) as any)[1].type, 'image');
+  const m = x.db.get<any>(`SELECT * FROM messages WHERE game_id=? AND pictures<>'[]'`, game.id), [name] = JSON.parse(m.pictures); assert.deepEqual([m.role, m.text], ['assistant', 'A coin']);
+  await tool.run({ ...size, svg: svg(join(x.engine.pictureDir(game.id), name) + ':cut') }); assert.equal(jobs[1].pictures[0].cut, true); assert.deepEqual(gameImages(game.path), [], 'the game files stay as they are');
+  const page = roblox({ db: x.db, dataDir: x.cfg.dataDir, build: async () => '', changed: () => {} } as any); const p = await page.page(game.id); assert.equal(p.made.length, 2); assert.ok(p.made[0].square); assert.match(page.addMade(game.id, name, true).id, /^file:.*png$/); assert.throws(() => page.addMade(game.id, '../t.db', true), /no longer there/);
+});
+
+test('with Blender chosen, modelers and the Reviewer work in a hidden Blender instead of Vertex Forge', async () => {
+  const log: string[] = [], blender = (keep: string | null) => { const who = keep ? 'agent' : 'reviewer'; log.push(`${who} starts`); return { call: async (what: string, a: any) => { log.push(`${who} ${what}`); if (what === 'export') { writeFileSync(a.glb, GLB); writeFileSync(a.blend, 'scene'); writeFileSync(keep!, 'scene'); } return 'fine'; }, close: async () => { log.push(`${who} ends`); } }; };
+  const x = setup(async (o, use) => {
+    const has = o.tools.map((t) => t.name); assert.equal(o.mcp, undefined); if (has.includes('finish_check')) { assert.deepEqual(has, ['blender_look', 'blender_info', 'finish_check']); assert.match(o.system, /hidden Blender/); await use('finish_check', { ok: true, report: 'Good.', fixes: '' }); return; }
+    assert.ok(has.includes('blender_run')); assert.match(o.system, /front of the model faces \+Y/); assert.doesNotMatch(o.system, /You build in Vertex Forge/); await assert.rejects(async () => use('blender_open', { path: '../../t.blend' }), /no such/); await use('blender_run', { code: '1' }); await use('blender_export', { name: 'Coin' }); await use('submit_for_review', SUB);
+  }, { review: true, blender, vf: new Proxy({}, { get: () => { throw new Error('Vertex Forge was asked'); } }) });
+  assert.equal(x.engine.getSettings().modeling, 'vertex-forge'); assert.throws(() => x.engine.setSettings({ modeling: 'maya' as any }), /Unknown program/); x.engine.setSettings({ modeling: 'blender' });
+  const game = await x.engine.createGame('Blend', undefined, ''), id = x.add(game.id, 'Coin', [], 'modeler'); await x.until(id, 'review'); assert.deepEqual(log, ['agent starts', 'agent run', 'agent export', 'agent ends', 'reviewer starts', 'reviewer open', 'reviewer ends']);
+  await x.engine.decide(x.pending(id).id, 'approve', ''); assert.ok(existsSync(join(game.path, 'Assets/Source/Coin.blend')));
+});
+
+test('the orchestrator always sees what was settled, and a conversation that is gone starts again from the history', async () => {
+  const gone = new Set<string>(), x = setup(async (o, use) => { write(o, 'src/shared/A.luau', `return ${x.runs.length}`); await use('submit_for_review', SUB); }, { gone }), game = await x.engine.createGame('Old', undefined, 'A coin game please'), idle = async (n: number) => { for (let i = 0; i < 300 && (x.runs.length < n || x.engine.state(game.id).leadBusy); i++) await new Promise((r) => setTimeout(r, 10)); };
+  await idle(1); const lead = (n: string, a: any) => x.runs[0].tools.find((t) => t.name === n)!.run(a); assert.doesNotMatch(x.runs[0].system, /Settled about the game so far/); await lead('save_decision', { text: 'Coins are worth 5' }); await lead('ask_owner', { question: 'Which map?', options: [{ label: 'Desert' }] });
+  x.engine.answer(x.db.get<any>('SELECT id FROM questions').id, 'Desert'); await idle(2); assert.match(x.runs[1].system, /Settled about the game so far[^]*- Coins are worth 5/); assert.equal(x.runs[1].resume, 's1'); assert.doesNotMatch(x.runs[1].prompt, /taking over/);
+  gone.add('s2'); x.engine.chat(game.id, 'Add a shop'); await idle(4); assert.equal(x.runs.length, 4, 'tried once more, not again and again'); const again = x.runs[3]; assert.equal(again.resume, undefined); assert.match(again.prompt, /taking over[^]*Owner: A coin game please[^]*You asked: Which map\?\nOwner chose: Desert[^]*New:\nAdd a shop$/); assert.match(again.system, /Coins are worth 5/);
+  assert.ok(x.db.all<any>(`SELECT text FROM messages WHERE role='app'`).some((m) => /started a new one from the chat/.test(m.text))); x.engine.chat(game.id, 'Thanks'); await idle(5); assert.equal(x.runs[4].resume, 's4', 'and it goes on from there');
+  const id = x.add(game.id, 'A'); await x.until(id, 'review'); const n = x.runs.length; gone.add(x.engine.task(id).session_id!); await x.engine.decide(x.pending(id).id, 'change', 'Make it blue'); for (let i = 0; i < 300 && x.runs.length < n + 2; i++) await new Promise((r) => setTimeout(r, 10)); await x.until(id, 'review'); const back = x.runs.filter((r) => r.tools.some((t) => t.name === 'submit_for_review')).at(-1)!; assert.equal(back.resume, undefined); assert.match(back.prompt, /already worked on this[^]*Make it blue/); assert.equal(x.pending(id).version, 2);
+});
+
+test('the owner is told when a conversation was summarized', async () => {
+  const x = setup(async (o, use) => { o.onEvent({ kind: 'compacted' }); write(o, 'src/shared/A.luau', 'return 1'); await use('submit_for_review', SUB); }), game = await x.engine.createGame('Long', undefined, 'Hi');
+  x.runs[0].onEvent({ kind: 'compacted' }); assert.equal(x.db.all<any>(`SELECT text FROM messages WHERE role='app'`).filter((m) => /works from a summary/.test(m.text)).length, 1);
+  const id = x.add(game.id, 'A'); await x.until(id, 'review'); assert.ok(x.db.all<any>('SELECT text FROM events WHERE task_id=?', id).some((m) => /summary of the older part/.test(m.text)));
+});
+
+test('a model is only handed in with its editable file, and the library keeps that file', async () => {
+  let n = 0; const x = setup(async (o, use) => {
+    n++; write(o, 'Assets/Models/Cup/Cup.glb', n === 1 ? GLB : `${GLB}    `); await assert.rejects(use('submit_for_review', SUB), n === 1 ? /editable file of Cup is missing[^]*blender_export/ : /from before your last changes/);
+    write(o, 'Assets/Source/Cup.blend', 'the same'); await use('submit_for_review', SUB);
+  }, { blender: () => ({ call: async () => 'fine', close: async () => {} }) }); x.engine.setSettings({ modeling: 'blender' }); const game = await x.engine.createGame('Cups', undefined, ''), id = x.add(game.id, 'Cup', [], 'modeler'); await x.until(id, 'review');
+  await x.engine.decide(x.pending(id).id, 'change', 'Bigger'); await x.until(id, 'review'); assert.equal(x.pending(id).version, 2); await x.engine.decide(x.pending(id).id, 'approve', '');
+  await x.engine.keep(game.id, 'model-Cup'); const m = x.engine.models.list()[0]; assert.deepEqual(m.editable, ['blend']); assert.equal(readFileSync(x.engine.models.source(m.id), 'utf8'), 'the same');
+});
+
+test('every agent with nothing to do is listed, and one that works or waits for an answer is not', async () => {
+  const x = setup(async (o, use, stopped) => { if (/Ask/.test(o.prompt)) { await use('ask_owner', { question: 'Red?', options: [] }); return; } await stopped; }, { maxAgents: 4 }), game = await x.engine.createGame('One'), other = await x.engine.createGame('Two'), names = () => x.engine.state(game.id).idle.map((i) => i.name);
+  assert.deepEqual(names(), ['Scripter', 'Modeler']); x.engine.setSettings({ review: true }); x.engine.saveKind({ name: 'Car coder', role: 'scripter', about: 'Cars', count: 3, provider: 'claude', model: 'claude-sonnet-5-6', effort: 'high' });
+  assert.deepEqual(names(), ['Scripter', 'Modeler', 'Car coder', 'Car coder', 'Car coder', 'Reviewer']); assert.match(x.engine.state(game.id).idle[2].runsOn, /high thinking/); assert.equal(new Set(x.engine.state(game.id).idle.map((i) => i.key)).size, 6);
+  const add = (gid: number, title: string) => x.db.run(`INSERT INTO tasks(game_id,title,role,kind,brief,depends_on,created,updated) VALUES(?,?,'scripter','car-coder',?,'[]',1,1)`, gid, title, title), a = x.add(game.id, 'A'), b = add(other.id, 'B'), c = add(game.id, 'Ask'); x.engine.tick();
+  for (let i = 0; i < 400 && !(x.runs.length === 3 && x.engine.task(c).status === 'waiting'); i++) await new Promise((r) => setTimeout(r, 20)); assert.deepEqual([a, b, c].map((t) => x.engine.task(t).status), ['running', 'running', 'waiting']);
+  assert.deepEqual(names(), ['Modeler', 'Car coder', 'Reviewer'], 'one Car coder works in another game, one waits for an answer'); x.engine.stop(a); x.engine.stop(b); await x.until(a, 'stopped'); await x.until(b, 'stopped'); assert.deepEqual(names(), ['Scripter', 'Modeler', 'Car coder', 'Car coder', 'Reviewer']);
+});
+
+test('own kinds of agent run on their own model, wait at their own number, and can outnumber the limit', async () => {
+  const x = setup(async (o, use, stopped) => { if (/Hold/.test(o.prompt)) return stopped; write(o, `src/shared/${/Task (\d+)/.exec(o.prompt)![1]}.luau`, 'return 1\n'); await use('submit_for_review', SUB); }, { maxAgents: 3 });
+  const game = await x.engine.createGame('Crew', undefined, 'Hi'), lead = async (n: string, a: any) => x.runs[0].tools.find((t) => t.name === n)!.run(a) as Promise<string>;
+  await assert.rejects(lead('save_agent', { name: 'Car Coder', role: 'scripter', makes: 'Cars', how_many: 4, model: 'gpt-9', thinking: '' }), /not available/); await assert.rejects(lead('create_task', { title: 'T', agent: 'car-coder', brief: 'b', depends_on: [], styles: [] }), /There is no agent/);
+  assert.match(await lead('save_agent', { name: 'Car Coder', role: 'scripter', makes: 'Cars with working doors', how_many: 2, model: 'claude-opus-5-6', thinking: 'xhigh' }), /Added.*car-coder/); x.engine.saveKind({ name: 'Prop Coder', role: 'scripter', about: '', count: 8, provider: 'claude', model: 'claude-haiku-5-5', effort: 'low' });
+  for (const name of ['Scripter', 'reviewer', 'car coder']) assert.throws(() => x.engine.saveKind({ name, role: 'scripter', about: '', count: 1, provider: 'claude', model: 'm', effort: '' }), /already an agent/); assert.throws(() => x.engine.saveKind({ name: 'X', role: 'scripter', about: '', count: 9, provider: 'claude', model: 'm', effort: '' }), /between 1 and 8/);
+  const add = async (agent: string, careful = false) => Number(/\d+/.exec(await lead('create_task', { title: agent, agent, brief: 'Hold', depends_on: [], styles: [], careful }))![0]);
+  const cars = [await add('car-coder'), await add('Car Coder'), await add('car-coder'), await add('car-coder')], props = [await add('prop-coder', true), await add('prop-coder')], plain = await add('scripter', true);
+  await x.until(props[0], 'queued').catch(() => {}); for (let i = 0; i < 300 && x.engine.busy() < 3; i++) await new Promise((r) => setTimeout(r, 20));
+  const running = () => x.engine.state(game.id).tasks.filter((t) => t.busy).map((t) => t.id); assert.deepEqual(running(), [cars[0], cars[1], props[0]], 'two cars at most, so a prop goes before the third car');
+  const by = (id: number) => x.runs.find((r) => r.prompt.includes(`Task ${id}:`))!; assert.deepEqual([by(cars[0]).model, by(cars[0]).effort, by(props[0]).model, by(props[0]).effort], ['claude-opus-5-6', 'xhigh', 'claude-haiku-5-5', 'low'], 'careful work keeps the thinking chosen for the kind');
+  assert.match(by(cars[0]).system, /you are the Car Coder[^]*working doors/); assert.equal(x.engine.state(game.id).tasks[0].agent, 'Car Coder');
+  x.engine.removeKind('prop-coder'); x.engine.stop(props[0]); await x.until(props[0], 'stopped'); for (let i = 0; i < 300 && !running().includes(props[1]); i++) await new Promise((r) => setTimeout(r, 20));
+  assert.equal(by(props[1]).model, x.cfg.models.scripter, 'work of a removed kind goes to the standard one'); assert.equal(x.engine.state(game.id).tasks[4].agent, 'Scripter');
+  for (const id of [cars[2], cars[3], plain]) x.engine.stop(id); for (const id of running()) x.engine.stop(id); for (let i = 0; i < 300 && x.engine.busy(); i++) await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(openSettings(x.db, x.cfg).get().crew.map((k) => k.id), ['car-coder'], 'kept for the next start');
+});
+
+test('usage counts each run once, also when a session goes on or starts again', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rgm usage-')), db = openDb(join(dir, 't.db')); cleanup.push(() => { db.close(); rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); });
+  const g = db.run(`INSERT INTO games(name, path, created) VALUES('G','p',1)`), t = db.run(`INSERT INTO tasks(game_id,title,role,brief) VALUES(?,'Car','modeler','b')`, g);
+  const run = (session: string, cost: number | null, output: number, name = 'Modeler', game: number | null = g) => record(db, { who: 'agent', name, provider: cost === null ? 'codex' : 'claude', model: 'm', effort: '', session, ms: 5, game, task: game && t }, { cost, input: output * 10, cached: 0, output });
+  const near = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-9, `${a} is not ${b}`);
+  near(run('a', 1, 100), 1); near(run('a', 1.5, 150), 0.5); near(run('a', 0.2, 20), 0.2); near(run('b', 2, 200, 'Car Modeler'), 2); near(run('c', null, 50), 0); near(run('d', 0.3, 30, 'Learning a style', null), 0.3); assert.equal(record(db, { who: 'agent', name: 'x', provider: 'claude', model: 'm', effort: '', session: 'z', ms: 1, game: g, task: t }, undefined), 0);
+  const all = usage(db, 0, null); near(all.total.cost, 4); assert.deepEqual([all.total.runs, all.total.unpriced, all.total.output], [6, 1, 450]); assert.deepEqual(all.agents.map((r) => [r.name, r.provider, r.runs]), [['Car Modeler', 'claude', 1], ['Modeler', 'claude', 3], ['Learning a style', 'claude', 1], ['Modeler', 'codex', 1]]);
+  assert.deepEqual(all.games.map((r) => r.name), ['G', 'Learning styles']); near(all.tasks[0].cost, 3.7); assert.equal(usage(db, Date.now() + 9e5, null).total.runs, 0); near(usage(db, 0, g).total.cost, 3.7);
+  // A database from before usage was written down keeps what is known, once.
+  const old = join(dir, 'old.db'), a = openDb(old); a.run(`INSERT INTO tasks(game_id,title,role,brief,cost,check_cost,session_id,updated) VALUES(1,'T','modeler','b',0.5,0.25,'s',7)`); a.run('DROP TABLE usage'); a.close();
+  openDb(old).close(); const b = openDb(old); near(usage(b, 0, null).total.cost, 0.75); assert.equal(usage(b, 0, null).total.runs, 2); near(record(b, { who: 'agent', name: 'Modeler', provider: 'claude', model: 'm', effort: '', session: 's', ms: 1, game: 1, task: 1 }, { cost: 0.8, input: 1, cached: 0, output: 1 }), 0.3); b.close();
+});
+
+test('the Reviewer sends work back twice at most, then the owner decides, and owner changes start a new count', async () => {
+  const x = setup(async (o, use) => {
+    if (o.system.includes('You are the Reviewer')) { for (const t of ['Write', 'Edit']) assert.equal(o.gate(t, { file_path: 'a.txt' }).allow, false); await use('finish_check', { ok: false, report: 'Too small', fixes: '- make it 4 studs' }); }
+    else { write(o, 'a.txt', String(Math.random())); await use('submit_for_review', { ...SUB, summary: 'My crate' }); }
+  }, { review: true });
+  const game = await x.engine.createGame('Test Review'), a = x.add(game.id, 'A'); await x.until(a, 'review');
+  const all = () => x.engine.state(game.id).reviews as any[]; assert.deepEqual(all().map((r) => [r.version, r.status, r.sent_back]), [[1, 'changes', 1], [2, 'changes', 1], [3, 'pending', 0]]);
+  assert.match(x.pending(a).report, /Too small[^]*4 studs/); const runs = x.runs.map((r) => /Reviewer/.test(r.system) ? 'check' : 'make'); assert.deepEqual(runs, ['make', 'check', 'make', 'check', 'make', 'check']);
+  assert.match(x.runs[1].prompt, /My crate/); assert.match(x.runs[2].prompt, /reviewer[^]*4 studs/); assert.match(x.runs[3].prompt, /Version 1, by you: - make it 4 studs/); assert.equal(x.runs[1].model, 'claude-opus-5-6'); assert.equal(x.runs[1].effort, 'high');
+  assert.equal(existsSync(join(game.path, 'a.txt')), false); await x.engine.decide(x.pending(a).id, 'change', 'Make it blue'); await x.until(a, 'review');
+  assert.equal(all().length, 6); await x.engine.decide(x.pending(a).id, 'approve', ''); assert.ok(existsSync(join(game.path, 'a.txt')));
+});
+
+test('a Reviewer that fails, is stopped or is cut off by closing the app never blocks the work', async () => {
+  let hang = false;
+  const x = setup(async (o, use, stopped) => { if (o.system.includes('You are the Reviewer')) { if (hang) await stopped; else throw new Error('usage limit'); } else { write(o, 'a.txt', String(Math.random())); await use('submit_for_review', SUB); } }, { review: true });
+  const game = await x.engine.createGame('Test Fail'), a = x.add(game.id, 'A'); await x.until(a, 'review'); assert.match(x.pending(a).report, /did not finish[^]*usage limit/);
+  hang = true; const checking = async (id: number) => { for (let i = 0; i < 300; i++) { const t = x.engine.state(game.id).tasks.find((y) => y.id === id)!; if (t.status === 'checking' && t.busy) return; await new Promise((r) => setTimeout(r, 20)); } assert.fail('never checked'); };
+  const b = x.add(game.id, 'B'); await checking(b); x.engine.stop(b); await x.until(b, 'review'); assert.match(x.pending(b).report, /stopped/);
+  const c = x.add(game.id, 'C'); await checking(c); await x.engine.decide(x.pending(b).id, 'approve', ''); x.engine.message(c, 'Also blue'); x.engine.stop(c); hang = false; await x.until(c, 'review'); assert.ok(x.runs.some((r) => /Also blue/.test(r.prompt)), 'a message during the check still reaches the agent');
+  x.engine.setSettings({ review: true }); hang = true; const d = x.add(game.id, 'D'); await checking(d); const again = new Engine({ cfg: x.cfg, db: (x.engine as any).d.db, runner: (() => {}) as any, trends: {} as any, vf: {} as any }); assert.equal(again.task(d).status, 'review'); x.engine.stop(d); await x.until(d, 'review');
+});
+
+test('settings from before thinking time was added keep the owner\'s choices and give the Modeler the stronger model', async () => {
+  const x = setup(async () => {}), db = (x.engine as any).d.db, old = { maxAgents: 4, setupDone: true, ai: { orchestrator: { provider: 'claude', model: 'haiku' }, scripter: { provider: 'codex', model: 'gpt-x' }, modeler: { provider: 'claude', model: 'sonnet' } } };
+  db.run(`INSERT INTO settings(key, value) VALUES('app', ?)`, JSON.stringify(old)); const s = openSettings(db, x.cfg).get();
+  assert.deepEqual(s.ai, { orchestrator: { provider: 'claude', model: 'claude-haiku-5-5', effort: '' }, scripter: { provider: 'codex', model: 'gpt-x', effort: '' }, modeler: { provider: 'claude', model: 'claude-opus-5-6', effort: 'xhigh' }, reviewer: { provider: 'claude', model: 'claude-opus-5-6', effort: 'high' } });
+  assert.equal(s.maxAgents, 4); assert.equal(s.setupDone, true); assert.throws(() => x.engine.setSettings({ ai: { modeler: { provider: 'claude', model: 'claude-opus-5-6', effort: 'huge' } } as any }), /thinking time/);
+});
+
+test('an agent cannot reach outside its folder, use other tools, or touch another Vertex Forge tab', () => {
+  const root = mkdtempSync(join(tmpdir(), 'rgm-gate-')), out = mkdtempSync(join(tmpdir(), 'rgm-out-')); cleanup.push(() => { rmSync(root, { recursive: true, force: true }); rmSync(out, { recursive: true, force: true }); });
+  symlinkSync(out, join(root, 'link'), 'junction');
+  const gate = makeGate(root, { write: true, vfTab: 'mine' }), ok = (t: string, i: any) => gate(t, i).allow;
+  assert.ok(ok('Write', { file_path: 'src/new/a.luau' })); assert.ok(ok('Read', { file_path: join(root, 'x') })); assert.ok(ok('Grep', { pattern: '../x' }));
+  for (const p of ['../x', 'C:/Windows/win.ini', 'link/x', '.git/config', '.GIT/hooks/x', 'a.txt:stream', '\\\\server\\share\\x', `${root}-other/x`]) assert.equal(ok('Write', { file_path: p }), false, p);
+  assert.equal(ok('Glob', { pattern: '../**' }), false); assert.equal(ok('Glob', { pattern: 'C:/**' }), false);
+  for (const t of ['Bash', 'WebFetch', 'mcp__Roblox_Studio__execute_luau', 'mcp__vertex-forge__execute_js', 'mcp__vertex-forge__run_command', 'mcp__vertex-forge__instance_close']) assert.equal(ok(t, {}), false, t);
+  const v = gate('mcp__vertex-forge__export', { path: 'Assets/a.glb', instance_id: 'theirs' }); assert.ok(v.allow && v.input!.instance_id === 'mine' && v.input!.path === join(root, 'Assets', 'a.glb'));
+  assert.equal(ok('mcp__vertex-forge__export', { path: 'D:/Roblox Games/x.glb' }), false); assert.equal(ok('mcp__vertex-forge__save_project', {}), false);
+  assert.equal(makeGate(root, { write: false })('Write', { file_path: 'a' }).allow, false); assert.equal(makeGate(root, { write: true })('mcp__vertex-forge__export', { path: 'a' }).allow, false);
+  assert.equal(inside(root, 'a/b')!, join(root, 'a', 'b'));
+});
+});

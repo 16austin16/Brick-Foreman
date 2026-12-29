@@ -1,0 +1,91 @@
+# Development
+
+How Brick Foreman is built, for people who want to change it. What it does is in the [readme](../README.md).
+
+## Layout
+
+| Folder | What is in it |
+|---|---|
+| `desktop/` | The Electron window, and the script that builds the .exe |
+| `server/` | The part that does the work: agents, games, git, Studio, Roblox. Runs as a hidden helper of the window |
+| `web/` | The pages (React) |
+| `share/` | The optional sharing service, a Cloudflare Worker. It has [its own readme](../share/README.md) |
+| `test/` | Tests |
+
+These are made while the app runs and are never committed: `data/` (database, log, screenshots, backups, working copies), `games/`, `library/`, `app/` (the built app) and `config.json`.
+
+## Commands
+
+- `npm start`: try the app without building it.
+- `npm run app`: build the .exe into `app/`. If the app is open, only its code is updated, and it shows after you open the app again.
+- `npm run check`: check the types.
+- `npm test`: run the tests, with stand-ins for AI, Roblox, GitHub and Discord. The sharing tests need `npm install` in `share/` first. The Codex tests need `GAME_MAKER_CODEX` set to a `codex.exe` if the app has not downloaded one.
+- `node test/app-smoke.mjs <empty folder>`: check the built .exe.
+- `test/scripted.ts`: scripted agents with the real Vertex Forge and Rojo.
+
+`GAME_MAKER_HOME=<folder>` runs a second copy with its own data, games and library.
+
+## How work gets into a game
+
+A game is a Rojo project with git history. Each task gets its own git worktree in `data/work`, so an agent never touches the real folder. Handing in makes a commit there. Approving merges it into `main`. Denied work is kept under `refs/denied/<task number>`. Every tool call of an agent passes `server/gate.ts`, which only lets it write in its own copy.
+
+## Importing a game
+
+Code: `server/importing.ts`, `server/sessions.ts`; tests: `test/import.test.ts`.
+
+- It takes a folder with a `default.project.json`, folders named after Roblox services (as Studio's script sync makes them), or one `.rbxl` place, whose scripts are taken out with `rojo syncback`.
+- The game stays in its folder. First the whole folder is copied to `data/backups/<name>-<time>`, and each copy is read again and compared (SHA-256) with what was read from the original. The list of files is next to it as `.json`. If a file changes meanwhile, it stops.
+- Then it adds what is missing (`.git`, `default.project.json`, for a place also `src/`) and lets Rojo build the game once. If anything fails, what it added is removed again.
+- `.env` files, places, `node_modules` and files that are too big are left out of git through `.git/info/exclude`. Agents do not get copies of those.
+- From a Claude Code session, up to 30 of the last messages come along as text. Things that look like keys are taken out. The session is only read.
+- Such a game cannot be opened or published from the app until its place was saved as `<folder name>.rbxl` in the folder, since a place built from the files would have no map.
+
+## Styles, settings and Codex
+
+- **Library > Saved > Design choices** are saved ways of making things, shared by all games: `library/styles/<name>` holds `guide.md`, `style.json` and `pictures/`. Removed styles move to `library/removed`. Make one with "Learn from a project" (a read-only agent), "Save as style" in Review, by hand, or by asking the orchestrator.
+- **Settings**: how many agents work at the same time (1 to 8), accounts, and which model does which job with how much thinking. The model list comes from Claude Code (or Codex) itself. The Modeler starts at Opus 5.6 with extra high. The orchestrator can suggest more agents; only the owner's click changes the number.
+- **Codex** is downloaded on demand from npm (fixed version and checksum in `server/codex.ts`) into `data/tools`, with its own sign-in in `data/codex`. Its own shell, file and web tools are switched off; it gets the same tools as Claude agents, through the same gate. `test/codex.test.ts` runs the real program against a stand-in server; set `GAME_MAKER_CODEX` to a `codex.exe` if it is not downloaded in `data`.
+- **Reviewer**: checks every finished piece (read-only; models are opened in its own Vertex Forge tab) and can send it back twice before the owner gets it anyway. If it fails or is skipped, the work goes straight to the owner. Turn it off under Settings > Reviewer > Model.
+
+## Claude: your Claude Code or an API key
+
+- **My Claude Code**: agents run through the Claude Code installed on the PC (2.1.314 or newer), on whatever it is signed in to. The app only asks it "signed in, yes or no?".
+- **API key**: agents run through the unmodified Claude Code that comes with Anthropic's agent kit, so nothing has to be installed. The key is checked with Anthropic, then kept in `data/claude-key.bin`, locked by Windows for this user. The page can hand a key in or remove it, never read it.
+- Code: `server/claude.ts`, `desktop/main.mjs`. `test/key-smoke.mjs <scratch folder>` checks saving, restarting and removing in the built app with a made-up key.
+
+## Your own agents and usage
+
+- **Settings > Your own agents**: any number of kinds (up to 20), such as a car modeler on Opus at extra high and a prop modeler on Haiku. Each has a name, a purpose, a model, a thinking time and how many of it may work at once. The orchestrator picks the one that fits and can add them (`save_agent`) when asked. "Agents at the same time" only limits how many work at once.
+- **Usage**: how full the Claude plan is (asked from Claude Code, whole account) and what this app used per agent, piece of work and game. Prices are Claude Code's own estimate at API prices. Codex gives tokens only. Code: `server/usage.ts`.
+- The plan limits come from a call Anthropic marks as experimental (`usage_EXPERIMENTAL_…` in `server/runner.ts`), so it may need a change after an update of Claude Code.
+
+## Library models
+
+`library/models/<id>` holds each saved model: the .glb, its Vertex Forge or Blender file if there is one, pictures and a description. "Add to <game>" copies it into the game as one commit. The orchestrator knows the saved models and can suggest one with a button. Code: `server/models.ts`.
+
+## Roblox page
+
+- Connect a game that is already on Roblox by its link; its public details show without a key.
+- Publishing needs a Roblox API key that you make in the Creator Hub. It is kept in `data/roblox-key.bin`, locked by Windows for this user, and only sent to `apis.roblox.com`.
+- A new game can go to your account or to a group. The page lists your groups and checks whether your role there may manage the group's games (`manageGroupUniverses`); that needs `group` (read) on the key. Groups you own always count. Roblox makes the final decision when you publish. Its direct list of groups to publish for (`ownership-transfer`) cannot be added in the key form.
+- What is uploaded: the place saved from Studio (`<game folder>/<name>.rbxl`) if there is one, otherwise a place built from the files, which has no 3D models in it.
+- Making a new game uses a Roblox call marked experimental. If it stops working, publish once from Studio and connect the game by its link.
+- Code: `server/roblox.ts`. `test/roblox.test.ts` uses a stand-in for Roblox; nothing is published by tests.
+
+## Agents in Studio
+
+Agents that write code can play the game in Roblox Studio before you see it. The Reviewer does not play: it reads the code for bugs and syntax, and looks at models. There is one lock for all games: the Agents page shows at the top who has Studio and who waits, and each agent says "Using Studio" or "Waiting for Studio".
+- Each agent gets a Studio window of its own with its own version. The app only ever talks to that window, never to places you have open, and closes it afterwards.
+- They can play, look, read the output, walk, press keys and run short code while playing. They cannot save, publish, upload or open other places.
+- An agent loses Studio when it hands in, stops, does nothing there for 5 minutes, or has had it for 15 minutes while others wait. "Take Studio back" ends it at once.
+- It needs Studio's own "Enable Studio as MCP server" (Assistant > ... > Manage MCP Servers). Turn it off in Settings > Roblox Studio. Code: `server/desk.ts`; `test/desk.test.ts`.
+
+## Studio syncing
+
+Settings > Roblox Studio > Turn on adds a small plugin (`BrickForeman.lua`) to Studio's plugin folder. From then on "Open game in Studio" opens one lasting place, `<game folder>/<name>.rbxl`, which is yours to edit and save.
+
+- Only approved work syncs, and only from the app to Studio.
+- A place is connected through the attribute `GameMakerGame` on ServerStorage. Other places can be connected from the Brick Foreman panel; the plugin does nothing in the rest.
+- Scripts you changed in Studio are listed, not overwritten. Things you delete from Workspace stay deleted.
+- Models are uploaded to the owner's Roblox account when they click Add. Roblox needs that to save meshes in a place.
+- The plugin reads from `localhost:4879` with a key of its own. Code: `server/studio.ts`, `server/studio-plugin.luau`; `test/studio.test.ts` runs the real plugin in a stand-in Studio.
