@@ -94,7 +94,7 @@ export function importing(d: { db: Db; dataDir: string; rojo?: string; root: str
     if (kind === 'folders') adds.push('default.project.json, which says where each folder belongs in Roblox'); if (kind === 'place') adds.push('src and default.project.json, with the scripts taken out of the place');
     const before = removedGames(d.db).find((g) => same(resolve(g.path), folder)); if (before) notes.push(`You removed this game from the app before, as "${before.name}". To have its chat and tasks back, go to New game and press Put back there instead.`);
     const own = `${basename(folder)}.rbxl`; if (kind === 'place' && !same(places[0], own)) adds.push(`${own}, a copy of ${places[0]} for the app to use`);
-    if (kind !== 'place' && !places.some((p) => same(p, own))) notes.push(`The map is not in these files. Before you open or publish the game from the app, save your place from Studio as ${own} in this folder.`);
+    if (kind !== 'place' && !places.some((p) => same(p, own))) notes.push(`The map is not in these files. Before you open or publish the game from the app, open your place in Studio, choose File > Download a Copy, and save it as ${own} in this folder.`);
     if (left.length) notes.push(`${left.length} large files (${gb(left.reduce((n, f) => n + f.size, 0))}) stay only in your folder. Agents work with copies that have the scripts and text, but not these.`);
     if (links.length) notes.push(`${links.length} links to other places are not followed or backed up.`);
     if (files.some((f) => !never(f.rel) && Date.now() - f.mtime < 10 * 60_000)) notes.push('Something in it changed in the last 10 minutes. If Claude Code or another program is working in it, stop that first.');
@@ -117,7 +117,7 @@ export function importing(d: { db: Db; dataDir: string; rojo?: string; root: str
       if (l.kind === 'folders') put('default.project.json', `${JSON.stringify(projectFor(name, folder), null, 2)}\n`);
       if (l.kind === 'place') {
         const own = `${basename(folder)}.rbxl`, src = ['src', 'game-src'].find((x) => !existsSync(join(folder, x))); if (!src) throw new Error('There is already a "src" folder in it');
-        if (!same(l.places[0], own)) { if (/x$/i.test(l.places[0])) throw new Error('Open the .rbxlx place in Studio and save it as .rbxl first'); if (existsSync(join(folder, own))) throw new Error(`There is already something called ${own}`); made.push(own); await copyFile(join(folder, l.places[0]), join(folder, own)); }
+        if (!same(l.places[0], own)) { if (/x$/i.test(l.places[0])) throw new Error('Open the .rbxlx place in Studio and use File > Download a Copy to save it as .rbxl first'); if (existsSync(join(folder, own))) throw new Error(`There is already something called ${own}`); made.push(own); await copyFile(join(folder, l.places[0]), join(folder, own)); }
         const services = SERVICES.filter((s) => s !== 'Workspace'), tree: any = { $className: 'DataModel', StarterPlayer: {} }; made.push(src);
         for (const s of services) { mkdirSync(join(folder, src, s), { recursive: true }); tree[s] = { $path: `${src}/${s}` }; } for (const s of PLAYER) { mkdirSync(join(folder, src, s), { recursive: true }); tree.StarterPlayer[s] = { $path: `${src}/${s}` }; }
         put('default.project.json', '{}'); tell({ doing: `Taking the scripts out of ${own}` });

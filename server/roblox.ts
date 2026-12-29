@@ -188,7 +188,7 @@ export function roblox({ db, dataDir, build, changed, untouched = () => false, a
       const g = game(id), s0 = saved(g); if (!key) throw new Error('Save a Roblox API key first');
       if (s0.universe && !s0.pushed && !s0.made && !replace) throw new Error('This would replace what is on Roblox now. Confirm that first.'); if (busy.has(id)) throw new Error('This game is already being sent');
       void work(id, async () => {
-        if (g.imported && !studioPlace(g)) throw new Error(`The map of this game is not in its files, so publishing would replace your game with one that has no map. In Studio, save your place as ${join(g.path, `${basename(g.path)}.rbxl`)} first.`);
+        if (g.imported && !studioPlace(g)) throw new Error(`The map of this game is not in its files, so publishing would replace your game with one that has no map. In Studio, open your place, choose File > Download a Copy, and save it as ${join(g.path, `${basename(g.path)}.rbxl`)} first.`);
         line(id, 'Preparing the place'); const body = readFileSync(studioPlace(g) ?? await build(id)); // before anything is made on Roblox
         if (!saved(game(id)).universe) {
           line(id, 'Making the game on Roblox'); const to = saved(game(id)).group, r = await call(to ? `make a new game in ${to.name}` : 'make a new game', 'POST', `/universes/v1/universes/create${to ? `?groupId=${to.id}` : ''}`, { templatePlaceId: EMPTY_PLACE, isPublish: false }); if (!r.universeId || !r.rootPlaceId) throw new Error('Could not make a new game: Roblox did not say where it is. Look in the Creator Hub.');

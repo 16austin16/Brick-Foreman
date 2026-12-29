@@ -173,7 +173,7 @@ export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; p
       const file = join(x.path, `${basename(x.path)}.rbxl`); await known(x);
       // Yours from the first time you save it. Until then it is only a copy of the game's files, so it is made again from the newest ones, unless it is open now.
       if (existsSync(file) && (!untouched(x) || existsSync(`${file}.lock`))) return file;
-      if (x.imported) throw new Error(`The map of this game is not in its files, so opening it from here would show an empty place. In Studio, open your place and use File > Save to File As, then save it as ${file}`);
+      if (x.imported) throw new Error(`The map of this game is not in its files, so opening it from here would show an empty place. In Studio, open your place, choose File > Download a Copy (Save to File As in older versions), and save it as ${file}. Or keep working in your online place: open it in Studio, click Brick Foreman under Plugins, and connect it to this game.`);
       const project = join(cfg.dataDir, 'builds', `place-${x.id}.project.json`); writeFileSync(project, JSON.stringify(withLighting(markedProject(x.path, mark(x.id)))));
       try { await build(project, file); } catch (e) { if (existsSync(file) && /being used|denied|os error (5|32)/i.test(String(e))) return file; throw e; }
       writeFileSync(note(x.id), print(file)); return file;
