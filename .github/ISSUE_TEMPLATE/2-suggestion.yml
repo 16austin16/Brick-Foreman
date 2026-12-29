@@ -1,0 +1,19 @@
+name: Suggestion
+description: Something new, or something that could be better
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like?
+      description: One idea for each suggestion, please.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: What would it help you with?
+      placeholder: When I make a game with friends, I always have to ...
+  - type: markdown
+    attributes:
+      value: Look first whether somebody already suggested it. A thumbs up there counts more than a second suggestion.

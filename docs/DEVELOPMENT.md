@@ -12,12 +12,13 @@ How Brick Foreman is built, for people who want to change it. What it does is in
 | `share/` | The optional sharing service, a Cloudflare Worker. It has [its own readme](../share/README.md) |
 | `test/` | Tests |
 
-These are made while the app runs and are never committed: `data/` (database, log, screenshots, backups, working copies), `games/`, `library/`, `app/` (the built app) and `config.json`.
+These are made while the app runs and are never committed: `data/` (database, log, screenshots, backups, working copies), `games/`, `library/`, `app/` (the built app), `release/` (the installer) and `config.json`.
 
 ## Commands
 
 - `npm start`: try the app without building it.
 - `npm run app`: build the .exe into `app/`. If the app is open, only its code is updated, and it shows after you open the app again.
+- `npm run release`: build the installer into `release/`. It holds only the app: no games, no data, no `config.json`, and not Anthropic's Claude program.
 - `npm run check`: check the types.
 - `npm test`: run the tests, with stand-ins for AI, Roblox, GitHub and Discord. The sharing tests need `npm install` in `share/` first. The Codex tests need `GAME_MAKER_CODEX` set to a `codex.exe` if the app has not downloaded one.
 - `node test/app-smoke.mjs <empty folder>`: check the built .exe.
@@ -124,3 +125,13 @@ Settings > Roblox Studio > Turn on adds a small plugin (`BrickForeman.lua`) to S
 - Models an imported game had already count as in the place. They are known by their contents and by name (`modelsBefore` in `server/models.ts`), so one whose file changed later is listed as changed, not as new, and nothing happens to it until the owner clicks. A model with a parts list is offered like a new one, because the list says where it goes.
 - Models are uploaded to the owner's Roblox account when they click Add. Roblox needs that to save meshes in a place.
 - The plugin reads from `localhost:4879` with a key of its own. Code: `server/studio.ts`, `server/studio-plugin.luau`; `test/studio.test.ts` runs the real plugin in a stand-in Studio.
+
+## Releases and updates
+
+1. Raise `version` in `package.json`, for example to `0.1.0-beta.2`, and run `npm install --package-lock-only`.
+2. `npm run release`.
+3. Make a GitHub release with the tag `v<version>` and `Brick-Foreman-Setup-<version>.exe` as its file. Mark betas as a pre-release.
+
+Installed copies find it by themselves (`desktop/update.mjs`). They read the public list of releases, so the repository has to be public. They only take a file with exactly that name, from this repository, that matches the checksum GitHub lists. Somebody on a beta gets newer betas and finished versions; somebody on a finished version gets only finished ones. The update is installed when the app closes. The installer never closes a running copy by force: `desktop/installer.nsh` makes it wait instead, so that no agent is stopped in the middle of its work.
+
+A copy from the installer keeps its data in `Brick Foreman` in the user folder. A copy built with `npm run app` keeps it in the project folder and has no updates. To try an installer next to the real app, build it with `BF_TEST_NAME`, `BF_TEST_VERSION` and `BF_TEST_OUT` set, and give the installed copy `GAME_MAKER_HOME` and `GAME_MAKER_UPDATES` (a list of releases on 127.0.0.1).

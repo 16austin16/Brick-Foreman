@@ -15,7 +15,7 @@ import * as g from './git.ts';
 import { drawing, IMAGES, imageSize, madeForPage, type Drawing } from './images.ts';
 import { bigFiles, keepLarge, LEFT_OUT, leftOut, lostWork, type Large, largeWork, sizeOf, swapLarge } from './leftout.ts';
 import { PLAYERS, PLAYER_NAME, openPlayer, playerNames, readPlayer } from './testplayers.ts';
-import { deskFile, type Desk } from './desk.ts';
+import { deskFile, openInStudio, type Desk } from './desk.ts';
 import { CAN_DO, LUAU, BRIEFLY, IMAGE_MAKER, MODELING, NO_STUDIO, ORCHESTRATOR, REVIEWER, ROLE_NAMES, STUDY, WITH_STUDIO, WORKER } from './prompts.ts';
 import { OUT_OF_STEPS, SIGNED_OUT, SIGNED_OUT_CODEX, type AgentEvent, type AppTool, type Limit, type RunHandle, type Runner } from './runner.ts';
 import { luauTool } from './luau.ts';
@@ -1230,7 +1230,7 @@ export class Engine extends EventEmitter {
     if (!this.d.rojo) throw new UserError('Rojo is not installed, so a place file cannot be built');
     const { t, r, game } = this.reviewable(reviewId), out = join(this.d.cfg.dataDir, 'builds', `${basename(game.path)}-task${t.id}-v${r.version}`), { tests } = this.d, slot = slotOf(game.id, player ? 'player' : undefined);
     try {
-      for (const f of ['.rbxl', '.rbxlx']) if (existsSync(`${out}${f}.lock`)) throw new UserError('That version is still open in Studio. Close it there first.');
+      for (const f of ['.rbxl', '.rbxlx']) if (openInStudio(`${out}${f}`)) throw new UserError('That version is still open in Studio. Close it there first.');
       if (player && tests) tests.saves.start(slot, openPlayer(this.dir(t.id), player));
       return await this.prepare(this.dir(t.id), game, out, `${t.title}, version ${r.version}`, slot, true, true);
     } catch (e: any) { throw this.stillOpen(e); }
@@ -1242,7 +1242,7 @@ export class Engine extends EventEmitter {
     if (!this.d.rojo) throw new UserError('Rojo is not installed, so a place file cannot be built');
     const game = this.game(gameId), out = join(this.d.cfg.dataDir, 'builds', `${basename(game.path)}-test`), { tests } = this.d, slot = slotOf(game.id, player ? 'player' : undefined);
     return this.locked(gameId, async () => { try {
-      for (const f of ['.rbxl', '.rbxlx']) if (existsSync(`${out}${f}.lock`)) throw new UserError('The last test is still open in Studio. Close it there first.');
+      for (const f of ['.rbxl', '.rbxlx']) if (openInStudio(`${out}${f}`)) throw new UserError('The last test is still open in Studio. Close it there first.');
       const as = player ? openPlayer(game.path, player) : undefined; if (as && tests) tests.saves.start(slot, as);
       return await this.prepare(game.path, game, out, `${game.name}${player ? `, as ${player}` : ''}`, slot, true, true);
     } catch (e: any) { throw this.stillOpen(e); } });

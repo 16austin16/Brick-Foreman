@@ -1,0 +1,41 @@
+name: Something does not work
+description: Report a problem with Brick Foreman
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Everybody can read what you write here. Leave out API keys, passwords and private parts of your game, also in pictures.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead? Pictures help; paste them right here.
+    validations:
+      required: true
+  - type: textarea
+    id: again
+    attributes:
+      label: How can we make it happen again?
+      placeholder: |
+        1. Open Review
+        2. Press Try this version in Studio
+        3. ...
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: It is in the app under Settings, About.
+      placeholder: 0.1.0-beta.1
+    validations:
+      required: true
+  - type: dropdown
+    id: ai
+    attributes:
+      label: What do your agents run on?
+      options: [Claude Code, Claude API key, Codex, Several of them, It has nothing to do with agents]
+  - type: textarea
+    id: message
+    attributes:
+      label: Message from the app
+      description: If it showed an error, paste it here.
+      render: text

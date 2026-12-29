@@ -6,7 +6,7 @@ import { basename, join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { loadConfig } from '../server/config.ts';
 import { openDb } from '../server/db.ts';
-import { studioDesk, type DeskDeps } from '../server/desk.ts';
+import { openInStudio, studioDesk, type DeskDeps } from '../server/desk.ts';
 import { Engine } from '../server/engine.ts';
 import { findRojo } from '../server/rojo.ts';
 import type { RunOptions, Runner, RunResult } from '../server/runner.ts';
@@ -48,6 +48,11 @@ test('nobody can keep it: stopped, idle, too long, window closed, or taken back'
   await two; await assert.rejects(x.desk.call(1, 'x', {}), /did not use Studio for a while/); x.desk.free(); await assert.rejects(x.desk.call(2, 'x', {}), /owner took Studio back/); await assert.rejects(x.desk.open(seat(2), build), /owner took Studio back/); x.desk.fresh(2);
   await x.desk.open(seat(2), build); x.gone([...x.open.keys()][0]); await assert.rejects(x.desk.call(2, 'x', {}), /window was closed/); await x.desk.open(seat(4), build); await x.desk.leave(4);
   const y = fake({ idleMs: 400, turnMs: 100 }); await y.desk.open(seat(1), build); const next = y.desk.open(seat(2), build); for (const t0 = Date.now(); Date.now() - t0 < 5000 && y.desk.state().using[0]?.task === 1;) { await y.desk.call(1, 'x', {}).catch(() => {}); await wait(20); } await next; await assert.rejects(y.desk.call(1, 'x', {}), /Another agent was waiting/);
+});
+test('a crashed Studio does not keep a place open for ever', () => {
+  const d = mkdtempSync(join(tmpdir(), 'rgm lock-')), place = join(d, 'a.rbxl'), lock = `${place}.lock`; cleanup.push(() => rmSync(d, { recursive: true, force: true })); const is = (pid: number) => { writeFileSync(lock, `${pid}\nRobloxStudioBeta\nPC\n`); return openInStudio(place); };
+  assert.equal(openInStudio(place), false); writeFileSync(lock, '4711\nRobloxStudioBeta\n'); assert.equal(openInStudio(place, () => true), true); assert.ok(existsSync(lock), 'an open one stays');
+  assert.equal(is(3_999_999), false, 'that Studio is gone'); assert.equal(existsSync(lock), false); assert.equal(is(process.pid), false, 'its number belongs to another program now'); writeFileSync(lock, 'what'); assert.equal(openInStudio(place), true, 'not understood, so left alone');
 });
 test('several players: finds only the windows of its own test, sends each call to the right one, and closes them', async () => {
   let mark = '', running = false, ended: number[][] = [], slow = false, refuse = ''; const x = fake(), d: any = x.desk, got: [string, string, string][] = [];

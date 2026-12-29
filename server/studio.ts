@@ -1,4 +1,5 @@
 // Keeps open places in Roblox Studio up to date. A small Studio plugin asks this server, on this PC only, what the approved game looks like.
+import { openInStudio } from './desk.ts';
 import { mapApply } from './store.ts';
 import { testSaves, uploaded } from './testplace.ts';
 import { execFile } from 'node:child_process';
@@ -224,7 +225,7 @@ export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; p
     async place(x: Game) {
       const file = join(x.path, `${basename(x.path)}.rbxl`); await known(x);
       // Yours from the first time you save it. Until then it is only a copy of the game's files, so it is made again from the newest ones, unless it is open now.
-      if (existsSync(file) && (!untouched(x) || existsSync(`${file}.lock`))) return file;
+      if (existsSync(file) && (!untouched(x) || openInStudio(file))) return file;
       if (x.imported) throw new Error(`The map of this game is not in its files, so opening it from here would show an empty place. Connect your online place instead, or save a copy of it as ${file}.`);
       const project = withLighting(markedProject(x.path, mark(x.id)));
       try { await outside(x.path, join(cfg.dataDir, 'builds', `place-${x.id}`), project, (f) => build(f, file)); } catch (e) { if (existsSync(file) && /being used|denied|os error (5|32)/i.test(String(e))) return file; throw e; }

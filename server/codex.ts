@@ -1,11 +1,11 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { execFile, spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { z } from 'zod';
+import { fetchPackage } from './download.ts';
 import { FILE_TOOLS, type Content } from './filetools.ts';
 import type { Model } from './settings.ts';
 import type { PlanLimit, Total } from './usage.ts';
@@ -21,20 +21,7 @@ export function codexProgram(dataDir: string): string | null {
   const exe = process.env.GAME_MAKER_CODEX ?? join(folder(dataDir), 'package/vendor/x86_64-pc-windows-msvc/bin/codex.exe');
   return existsSync(exe) ? exe : null;
 }
-export async function installCodex(dataDir: string, progress: (percent: number | null) => void) {
-  const to = folder(dataDir), tmp = `${to}.part`, tgz = `${to}.tgz`;
-  rmSync(tmp, { recursive: true, force: true }); mkdirSync(tmp, { recursive: true });
-  try {
-    const res = await fetch(PACKAGE.url); if (!res.ok || !res.body) throw new Error(`the server answered ${res.status}`);
-    const size = Number(res.headers.get('content-length')) || 0, parts: Uint8Array[] = []; let got = 0;
-    for await (const c of res.body as any) { parts.push(c); got += c.length; progress(size ? Math.floor((got / size) * 100) : null); }
-    const all = Buffer.concat(parts);
-    if (createHash('sha512').update(all).digest('base64') !== PACKAGE.sha512) throw new Error('the download was damaged');
-    writeFileSync(tgz, all);
-    await new Promise<void>((ok, no) => execFile(join(process.env.SystemRoot ?? 'C:/Windows', 'System32/tar.exe'), ['-xzf', tgz, '-C', tmp], { windowsHide: true }, (e) => e ? no(e) : ok()));
-    rmSync(to, { recursive: true, force: true }); renameSync(tmp, to);
-  } finally { rmSync(tgz, { force: true }); rmSync(tmp, { recursive: true, force: true }); }
-}
+export const installCodex = (dataDir: string, progress: (percent: number | null) => void) => fetchPackage(PACKAGE, folder(dataDir), progress);
 
 /** Codex gets a home of its own, so its sign-in, settings and history stay apart from any Codex the owner uses elsewhere. */
 export function codexEnv(dataDir: string) {

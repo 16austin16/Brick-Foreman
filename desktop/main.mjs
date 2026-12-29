@@ -7,14 +7,16 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { draw } from './draw.mjs';
 import { rightClick, WORDS } from './menu.mjs';
+import { REPO, updater } from './update.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const NAME = 'Brick Foreman';
-const LINKS = ['https://github.com/16austin16/Vertex-Forge/releases', 'https://www.blender.org/download/', 'https://code.claude.com/docs/en/setup', 'https://platform.claude.com/settings/keys'];
+const LINKS = [`${REPO}/issues/new/choose`, 'https://github.com/16austin16/Vertex-Forge/releases', 'https://www.blender.org/download/', 'https://code.claude.com/docs/en/setup', 'https://platform.claude.com/settings/keys'];
 const CREATOR = 'https://create.roblox.com/dashboard/';
-// Games and data stay in the project folder, so rebuilding the app never touches them.
-const homeFile = join(ROOT, 'home.json');
-const HOME = process.env.GAME_MAKER_HOME ?? (existsSync(homeFile) ? JSON.parse(readFileSync(homeFile, 'utf8')).home : ROOT);
+// Games and data stay in the project folder, so rebuilding the app never touches them. A copy from the installer keeps them in a folder of the
+// Windows user, apart from the program, so updating or removing the app never touches them either.
+const homeFile = join(ROOT, 'home.json'), installed = app.isPackaged && !existsSync(homeFile);
+const HOME = process.env.GAME_MAKER_HOME ?? (installed ? join(app.getPath('home'), NAME) : existsSync(homeFile) ? JSON.parse(readFileSync(homeFile, 'utf8')).home : ROOT);
 const data = join(HOME, 'data'); mkdirSync(data, { recursive: true });
 app.setName(NAME); app.setAppUserModelId('local.brick-foreman'); app.setPath('userData', join(data, 'window'));
 
@@ -78,6 +80,13 @@ async function start() {
   });
 
   const ours = (e) => e.sender === win.webContents && e.senderFrame?.url.startsWith(`${origin}/`);
+  // Only a copy from the installer updates itself; one built from the source code is built again instead. (GAME_MAKER_UPDATES: a stand-in on this PC, for tests.)
+  const near = /^http:\/\/127\.0\.0\.1:\d+\//.exec(process.env.GAME_MAKER_UPDATES ?? '')?.[0];
+  const updates = installed ? updater({ version: app.getVersion(), dir: join(data, 'updates'), changed: (now) => { if (!win.isDestroyed()) win.webContents.send('update', now); }, ...(near ? { feed: process.env.GAME_MAKER_UPDATES, start: near } : {}) }) : null;
+  if (updates) { setTimeout(() => void updates.check(), near ? 0 : 10_000); setInterval(() => void updates.check(), 4 * 3_600_000); }
+  ipcMain.handle('update', (e) => ours(e) ? updates?.info() ?? { state: 'off', version: app.getVersion(), next: '', percent: null, error: '' } : null);
+  ipcMain.handle('check-update', (e) => { if (ours(e)) void updates?.check(); });
+  ipcMain.handle('install-update', (e) => { if (ours(e) && updates?.info().state === 'ready') void leave(true); });
   let asked = 0;
   ipcMain.handle('save-key', async (e, key, which) => {
     if (!ours(e) || !Object.hasOwn(keyFiles, which)) return 'Not allowed';
@@ -115,23 +124,32 @@ async function start() {
   });
   win.on('focus', () => win.flashFrame(false));
 
-  win.on('close', async (e) => {
-    if (quitting) return;
-    e.preventDefault();
-    const busy = await fetch(`${origin}/api/busy`, { headers: { 'X-Game-Maker-Key': KEY }, signal: AbortSignal.timeout(2000) }).then((r) => r.json()).then((r) => r.importing ? 'import' : r.busy, () => 0);
-    if (busy === 'import') {
-      const { response } = await dialog.showMessageBox(win, { type: 'question', title: NAME, message: 'A game is being imported', detail: 'Closing now stops it. Your files stay, but you have to start the import again.', buttons: ['Keep importing', 'Close anyway'], defaultId: 0, cancelId: 0, noLink: true });
-      if (response !== 1) return;
-    } else if (busy) {
-      const { response } = await dialog.showMessageBox(win, { type: 'question', title: NAME, message: 'Agents are still working', detail: 'Closing the app stops them. You can resume their tasks next time.', buttons: ['Stop them and close', 'Keep working'], defaultId: 1, cancelId: 1, noLink: true });
-      if (response !== 0) return;
-    }
+  win.on('close', (e) => { if (!quitting) { e.preventDefault(); void leave(false); } });
+  let leaving = false;
+  /** Closes the app. An update that is ready is installed right after, and with again the new version is opened. */
+  async function leave(again) {
+    if (quitting || leaving) return; leaving = true;
+    try { if (!await mayStop()) return; } finally { leaving = false; }
     quitting = true;
     const b = win.getNormalBounds(); writeFileSync(stateFile, JSON.stringify({ width: b.width, height: b.height, maximized: win.isMaximized() }));
     win.hide();
     const gone = new Promise((r) => server.once('exit', r));
     if (server.exitCode === null) { server.disconnect(); await Promise.race([gone, new Promise((r) => setTimeout(r, 8000))]); }
-    server.kill(); app.exit(0);
-  });
+    server.kill();
+    const setup = await updates?.installer().catch(() => null);
+    if (setup) await new Promise((ok) => { const p = spawn(setup, ['--updated', '/S', ...(again ? ['--force-run'] : [])], { detached: true, stdio: 'ignore' }); p.once('error', ok); p.once('spawn', () => { p.unref(); ok(); }); });
+    app.exit(0);
+  }
+  async function mayStop() {
+    const busy = await fetch(`${origin}/api/busy`, { headers: { 'X-Game-Maker-Key': KEY }, signal: AbortSignal.timeout(2000) }).then((r) => r.json()).then((r) => r.importing ? 'import' : r.busy, () => 0);
+    if (busy === 'import') {
+      const { response } = await dialog.showMessageBox(win, { type: 'question', title: NAME, message: 'A game is being imported', detail: 'Closing now stops it. Your files stay, but you have to start the import again.', buttons: ['Keep importing', 'Close anyway'], defaultId: 0, cancelId: 0, noLink: true });
+      return response === 1;
+    } else if (busy) {
+      const { response } = await dialog.showMessageBox(win, { type: 'question', title: NAME, message: 'Agents are still working', detail: 'Closing the app stops them. You can resume their tasks next time.', buttons: ['Stop them and close', 'Keep working'], defaultId: 1, cancelId: 1, noLink: true });
+      return response === 0;
+    }
+    return true;
+  }
   await win.loadURL(origin);
 }

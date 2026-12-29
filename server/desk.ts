@@ -1,6 +1,6 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { execFile, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { freemem } from 'node:os';
 import { basename, join } from 'node:path';
@@ -41,6 +41,12 @@ function startStudio(file: string, script?: string): Window {
   return { kids, end, alive: () => !over, close: async (force) => { if (over) return; if (!force) { await kill(); for (let i = 0; i < 32 && !over; i++) await wait(250); } if (!over) await kill('/T', '/F'); for (let i = 0; i < 20 && !over; i++) await wait(100); } };
 }
 
+/** Whether a Studio has this place open. Studio leaves a file next to it that says so, with the number of its process first; after a crash that file stays, and is cleared away here. */
+export function openInStudio(place: string, running = (pid: number) => { try { return /RobloxStudio/i.test(execFileSync(join(process.env.SystemRoot ?? 'C:/Windows', 'System32/tasklist.exe'), ['/FI', `PID eq ${pid}`, '/NH', '/FO', 'CSV'], { encoding: 'utf8', windowsHide: true, timeout: 10_000 })); } catch { return true; } }): boolean {
+  const lock = `${place}.lock`; if (!existsSync(lock)) return false;
+  let pid = 0; try { pid = Number(/^\d+/.exec(readFileSync(lock, 'utf8'))?.[0] ?? 0); } catch { /* somebody is writing it */ } if (!pid || running(pid)) return true;
+  try { rmSync(lock, { force: true }); return false; } catch { return true; }
+}
 /** A window with a small game takes about 3 GB while it plays; the rest is for the owner's own programs. */
 const WINDOW_GB = 3, SPARE_GB = 4;
 /** Closes the player list, and a player's menu opened from it. The short wait lets it leave the screen. */

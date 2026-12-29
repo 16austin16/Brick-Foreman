@@ -1,10 +1,11 @@
 {
   "name": "brick-foreman",
-  "version": "0.1.0",
+  "version": "0.1.0-beta.1",
   "private": true,
   "type": "module",
   "scripts": {
     "app": "node desktop/build.mjs",
+    "release": "node desktop/release.mjs",
     "start": "vite build --logLevel warn && electron .",
     "check": "tsc --noEmit",
     "test": "node --test test/*.test.ts"
@@ -23,6 +24,7 @@
     "@types/three": "^0.188.0",
     "@vitejs/plugin-react": "^6.4.0",
     "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
     "luau-web": "^1.5.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

@@ -4,7 +4,7 @@
 
 A Windows app for making Roblox games with a team of AI agents. You talk to an orchestrator about your game. It asks questions, plans, and hands work to agents that write code and make 3D models. **Nothing goes into your game until you approve it.**
 
-> This is an early version. Keep backups of games that matter to you.
+> This is a beta. Things can break or change, so keep backups of games that matter to you. Found a problem, or have an idea? [Tell us on the Issues page](https://github.com/16austin16/Brick-Foreman/issues/new/choose).
 
 ## What it does
 
@@ -27,26 +27,28 @@ A Windows app for making Roblox games with a team of AI agents. You talk to an o
 ## What you need
 
 - Windows 10 or 11
-- [Node.js](https://nodejs.org) 24 or newer, to build the app
 - [Git](https://git-scm.com/download/win)
 - [Rojo](https://rojo.space) 7.7 or newer
-- One of these for the agents: [Claude Code](https://code.claude.com), signed in; an Anthropic API key; or Codex with a ChatGPT plan, which the app can download
+- One of these for the agents: [Claude Code](https://code.claude.com), signed in; an Anthropic API key, for which the app downloads Anthropic's Claude program; or Codex with a ChatGPT plan, which the app can download too
 - Optional: [Roblox Studio](https://create.roblox.com), and Vertex Forge or Blender for 3D models. The app can download the last two.
 
 Agents use up your plan or cost money on your API key. The Usage page shows how much.
 
+## Install
+
+1. Download **Brick-Foreman-Setup** from the newest entry on the [Releases page](https://github.com/16austin16/Brick-Foreman/releases).
+2. Open it. It installs for your Windows user only and needs no administrator.
+3. Windows may say it protected your PC, because the installer is not signed yet. If you downloaded it from the page above, choose **More info**, then **Run anyway**.
+
+The first time, the app asks what the agents should sign in with.
+
+## Updates
+
+The app looks for a new version when it starts and every few hours. It downloads it by itself, checks it against the checksum GitHub lists, and installs it when you close the app. You can also press **Restart now**. If agents are working, it asks before it stops them. **Settings**, **About** shows your version and has a **Check now** button.
+
+Your games, chats and settings are in a `Brick Foreman` folder in your Windows user folder, apart from the program. Updating or uninstalling the app leaves them alone.
+
 ## Start
-
-There is no ready-made download yet, so you build it yourself:
-
-```powershell
-git clone https://github.com/16austin16/Brick-Foreman.git
-cd Brick-Foreman
-npm install
-npm run app
-```
-
-Then open the **Brick Foreman** shortcut that appears in the folder. The first time, it asks what the agents should sign in with.
 
 1. Make a new game, or choose **Import a game**.
 2. Tell the orchestrator what you want.
@@ -67,14 +69,31 @@ Closing the window stops the agents. You can resume them later.
 
 - The map of an imported game stays in Studio. Agents only see its files.
 - Shared things can be approved and taken down, but not yet browsed by everyone.
-- No installer and no automatic updates.
+- The installer is not signed, so Windows warns about it.
+
+## Problems and suggestions
+
+Tell us on the [Issues page](https://github.com/16austin16/Brick-Foreman/issues/new/choose): choose **Something does not work** or **Suggestion**. The app has a link to it under **Settings**, **About**. Everybody can read issues, so leave out API keys and private parts of your game.
+
+## Build it yourself
+
+You need [Node.js](https://nodejs.org) 24 or newer.
+
+```powershell
+git clone https://github.com/16austin16/Brick-Foreman.git
+cd Brick-Foreman
+npm install
+npm run app
+```
+
+Then open the **Brick Foreman** shortcut that appears in the folder. A copy like this keeps its games in that folder and does not update itself: get the new code and run `npm run app` again.
 
 ## More
 
 - [How it works, and how to change it](docs/DEVELOPMENT.md)
 - [Running your own sharing service](share/README.md)
 
-`config.json` next to this file is optional. It can set, for example, `{ "maxAgents": 2, "shareUrl": "https://..." }`.
+`config.json` is optional. It belongs in the `Brick Foreman` folder in your user folder, or next to this file if you built the app yourself. It can set, for example, `{ "maxAgents": 2, "shareUrl": "https://..." }`.
 
 The app runs Claude through Claude Code or your own API key. If you want to offer it to others, read Anthropic's [rules](https://code.claude.com/docs/en/legal-and-compliance) first.
 

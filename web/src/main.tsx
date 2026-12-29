@@ -90,7 +90,7 @@ function App() {
       <div className="side-foot">{s && <><OpenGame key={id} id={id!} place={place} noMap={() => setOnline(true)}><StudioLine id={id!} s={studio.data} there={builtOnline(s.game)} online={() => setOnline(true)} /></OpenGame>{place.note}</>}<UsageRing accounts={auth.data} /></div>
     </header>
     <main>
-      <SignInBar accounts={auth.data} set={set.data} />{st.data?.paused.map((p) => <PausedBar key={p.provider + p.only} p={p} />)}
+      <UpdateBar /><SignInBar accounts={auth.data} set={set.data} />{st.data?.paused.map((p) => <PausedBar key={p.provider + p.only} p={p} />)}
       {lost && <p className="lost" role="status">The app is not responding. If this stays, close it and open it again.</p>}
       {(games.error || st.error) && <p className="error pad">{games.error || st.error}</p>}
       {!creating && route.page === 'trends' ? <TrendsPage onUse={(t) => { setDraft(t); go('chat'); }} />
@@ -130,7 +130,6 @@ function AccountAction({ p, a, main }: { p: 'codex'; a: Account; main?: boolean 
   return <div className="acct-act"><button className={main ? 'primary' : ''} disabled={act.busy} onClick={() => act.act(() => api('/auth/sign-in', { provider: p }))}>{a.state === 'unfinished' ? 'Try again' : a.state === 'missing' ? 'Download and sign in' : `Sign in to ${PLAN[p]}`}</button>
     {a.state === 'unfinished' && <span className="muted">The sign-in was not finished.</span>}{a.error && <span className="error">{a.error}</span>}{act.note}</div>;
 }
-/** Shown while something that is set to run on Claude or Codex is not signed in. */
 /** Claude runs through the owner's own Claude Code, or with their API key. Neither the key nor a sign-in passes through this page's requests. */
 function ClaudeAction({ a, main }: { a: ClaudeInfo; main?: boolean }) {
   const act = useAct();
@@ -141,6 +140,8 @@ function ClaudeAction({ a, main }: { a: ClaudeInfo; main?: boolean }) {
     case 'old': return <span>{a.version ? `Claude Code ${a.version} is too old for this app.` : 'This Claude Code does not start.'} Run <code>claude update</code> in a terminal.</span>;
     case 'out': return <div className="acct-act"><button className={main ? 'primary' : ''} disabled={act.busy} onClick={() => act.act(() => api('/auth/sign-in', { provider: 'claude' }))}>Open Claude Code</button><span className="muted">Sign in there. If it does not ask, type /login.</span>{act.note}</div>;
     case 'no-key': return <span>No API key saved.</span>;
+    case 'getting': return <span role="status">Downloading what runs Claude{a.percent !== null ? `, ${a.percent}%` : ''}…</span>;
+    case 'not-got': return <div className="acct-act"><span className="error" role="alert">{a.error}</span><button disabled={act.busy} onClick={() => act.act(() => api('/auth/claude', { mode: 'key' }))}>Try again</button></div>;
     case 'bad-key': return <span className="error">Anthropic no longer accepts this API key.</span>;
   }
 }
@@ -163,11 +164,30 @@ function ClaudeAccount({ a }: { a: ClaudeInfo }) {
       {(form || a.mode === 'key' && ['no-key', 'bad-key'].includes(a.state)) && <KeyForm replace={a.hasKey} done={() => setForm(false)} />}
       {a.mode === 'key' && a.hasKey && !form && <div className="row"><button onClick={() => setForm(true)}>Change key</button><button onClick={() => act.act(async () => { await window.desktop?.removeKey(); })}>Remove key</button></div>}{act.note}</div></div>;
 }
-const claudeTrouble: Partial<Record<ClaudeInfo['state'], string>> = { missing: 'Claude Code is not installed on this PC.', old: 'Your Claude Code needs an update.', out: 'Your Claude Code is not signed in.', 'no-key': 'There is no Claude API key.', 'bad-key': 'Your Claude API key does not work.' };
+const claudeTrouble: Partial<Record<ClaudeInfo['state'], string>> = { missing: 'Claude Code is not installed on this PC.', old: 'Your Claude Code needs an update.', out: 'Your Claude Code is not signed in.', 'no-key': 'There is no Claude API key.', 'bad-key': 'Your Claude API key does not work.', getting: 'What runs Claude is still being downloaded.', 'not-got': 'What runs Claude could not be downloaded.' };
+/** Shown while something that is set to run on Claude or Codex is not signed in. */
 function SignInBar({ accounts, set }: { accounts: Accounts; set: SettingsData }) {
   const out = (['claude', 'codex'] as Provider[]).filter((p) => (Object.keys(set.ai) as Who[]).some((w) => set.ai[w].provider === p && (w !== 'reviewer' || set.review)) && !['in', 'checking'].includes(accounts[p].state));
   return <>{out.map((p) => <section key={p} className="signin" role="status" aria-label={`${PLAN[p]} sign-in`}><p><strong>{p === 'claude' ? claudeTrouble[accounts.claude.state] : 'You are not signed in to ChatGPT.'}</strong> The orchestrator and agents need it to work.</p>
     {p === 'codex' ? <AccountAction p={p} a={accounts.codex} main /> : accounts.claude.mode === 'key' ? <a className="button primary" href="#settings/accounts">Open Settings</a> : <ClaudeAction a={accounts.claude} main />}</section>)}</>;
+}
+interface Update { state: 'off' | 'idle' | 'looking' | 'newest' | 'loading' | 'ready' | 'failed'; version: string; next: string; percent: number | null; error: string }
+/** What the desktop app says about its own version. Null in a browser. */
+function useUpdate() {
+  const [u, setU] = useState<Update | null>(null);
+  useEffect(() => { const d = window.desktop; if (!d?.update) return; void d.update().then(setU); return d.onUpdate(setU); }, []);
+  return u;
+}
+function UpdateBar() {
+  const u = useUpdate(), [later, setLater] = useState(''); if (u?.state !== 'ready' || later === u.next) return null;
+  return <section className="signin" role="status" aria-label="Update"><p><strong>Brick Foreman {u.next} is ready.</strong> It is installed when you close the app.</p><div className="row"><button className="primary" onClick={() => void window.desktop!.installUpdate()}>Restart now</button><button onClick={() => setLater(u.next)}>Later</button></div></section>;
+}
+const ISSUES = 'https://github.com/16austin16/Brick-Foreman/issues/new/choose';
+function AboutSection() {
+  const u = useUpdate(), says: Record<Update['state'], string> = { off: 'This copy was built from the source code, so it does not update itself.', idle: 'New versions are downloaded by themselves and installed when you close the app.', looking: 'Looking for a new version…', newest: 'This is the newest version.', loading: `Downloading ${u?.next}${u?.percent != null ? `, ${u.percent}%` : ''}…`, ready: `Version ${u?.next} is ready. It is installed when you close the app.`, failed: `Could not look for a new version: ${u?.error}.` };
+  return <><section><h2>Brick Foreman</h2>{u && <div className="set-row"><div><strong>Version {u.version}</strong><p className="muted" role="status">{says[u.state]}</p></div>
+    {u.state === 'ready' ? <button className="primary" onClick={() => void window.desktop!.installUpdate()}>Restart now</button> : u.state !== 'off' && <button disabled={['looking', 'loading'].includes(u.state)} onClick={() => void window.desktop!.checkUpdate()}>Check now</button>}</div>}</section>
+    <section><h2>Problems and ideas</h2><div className="set-row"><div><strong>Tell us on GitHub</strong><p className="muted">Report something that does not work, or suggest something new. It needs a free GitHub account, and everybody can read it.</p></div><a className="button" href={ISSUES} target="_blank" rel="noreferrer">Open the Issues page</a></div></section></>;
 }
 /** The plan is used up: says when everything goes on. */
 function PausedBar({ p }: { p: State['paused'][number] }) {
@@ -314,7 +334,7 @@ function ModelingSection({ set }: { set: SettingsData }) {
         {i?.error && <p className="error small" role="alert">{i.error} You can also get it from <a href={m.site} target="_blank" rel="noreferrer">its website</a> and choose its folder.</p>}
         {i && !busy && <div className="row">{i.state === 'missing' && <button className={on ? 'primary' : ''} disabled={a.busy} onClick={() => a.act(() => api('/programs/install', { which: m.id }))}>Download</button>}{i.opens && <button disabled={a.busy} onClick={() => a.act(() => api('/programs/open', { which: m.id }))}>Open</button>}{window.desktop && <button className="quiet" disabled={a.busy} onClick={() => choose(m.id)}>{i.state === 'ready' ? 'Use another folder…' : 'I have it, choose its folder…'}</button>}</div>}</div>; })}</div>{a.note}{p.error && <p className="error">{p.error}</p>}</section>;
 }
-const SETS = [['agents', 'Agents'], ['accounts', 'Accounts'], ['studio', 'Roblox Studio'], ['modeling', '3D modeling']] as const;
+const SETS = [['agents', 'Agents'], ['accounts', 'Accounts'], ['studio', 'Roblox Studio'], ['modeling', '3D modeling'], ['about', 'About']] as const;
 /** All categories stay on the page, only hidden, so that a half filled in form is still there after a look at another one. */
 function SettingsPage({ page, set, accounts, studio }: { page: string | null; set: SettingsData; accounts: Accounts; studio?: StudioState | null }) {
   const a = useAct(), save = (p: object) => a.act(() => api('/settings', p)), at = SETS.find(([x]) => x === page)?.[0] ?? 'agents', box = useRef<HTMLDivElement>(null); useEffect(() => { box.current?.scrollTo(0, 0); }, [at]);
@@ -331,6 +351,7 @@ function SettingsPage({ page, set, accounts, studio }: { page: string | null; se
       <section><h2>Roblox</h2><p className="muted">Your Roblox API key is on the <a href="#roblox">Roblox page</a>.</p></section></div>
     <div className="set-page" hidden={at !== 'studio'}><StudioSection s={studio} set={set} /></div>
     <div className="set-page" hidden={at !== 'modeling'}><ModelingSection set={set} /></div>
+    <div className="set-page" hidden={at !== 'about'}><AboutSection /></div>
   </div></div>;
 }
 
@@ -678,7 +699,7 @@ function StyleForm({ s, done }: { s?: Style; done: (id?: string) => void }) {
     {window.desktop && <div className="row"><button type="button" onClick={async () => { const p = await window.desktop!.pickPictures(); if (p.length) setPics([...pics, ...p]); }}>Add pictures…</button>{pics.length > 0 && <span className="muted">{pics.length} to add</span>}</div>}
     {a.note}<div className="row"><button className="primary" disabled={a.busy || !v.name.trim() || !v.guide.trim() || !v.roles.length}>Save</button><button type="button" onClick={() => done(s?.id)}>Cancel</button></div></form></div>;
 }
-declare global { interface Window { desktop?: { pickFolder(start: string, why?: 'learn' | 'program' | 'import'): Promise<string | null>; pickPictures(): Promise<string[]>; saveKey(key: string, which?: 'roblox'): Promise<string>; removeKey(which?: 'roblox'): Promise<void> } } }
+declare global { interface Window { desktop?: { pickFolder(start: string, why?: 'learn' | 'program' | 'import'): Promise<string | null>; pickPictures(): Promise<string[]>; saveKey(key: string, which?: 'roblox'): Promise<string>; update(): Promise<Update | null>; checkUpdate(): Promise<void>; installUpdate(): Promise<void>; onUpdate(f: (now: Update) => void): () => void; removeKey(which?: 'roblox'): Promise<void> } } }
 /** Starting a game: a new one, or one that already exists. */
 function StartGame(p: { first: boolean; start: string; onDone: (g?: Game) => void }) {
   const [how, setHow] = useState<'new' | 'import' | null>(null), run = useLoad<{ now: Progress | null }>(() => api('/import'), 'import'); useStream((k) => { if (k === 'import' || k === 'open') run.reload(); });
