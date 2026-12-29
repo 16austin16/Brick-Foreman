@@ -27,8 +27,10 @@ export function uploads(d: { ask: Ask; user: () => ShareUser | null; models: Mod
   let sending: Sending | null = null, known = new Map<string, Shared>();
   rmSync(d.dir, { recursive: true, force: true });
   async function call(path: string, o: RequestInit = {}, patience?: number) {
-    const r = await d.ask(path, o, undefined, patience).catch(() => { throw new Error('The sharing service cannot be reached. Check your internet and try again.'); });
-    if (r.ok) return r; throw new Error((await r.json().catch(() => null) as any)?.error ?? 'The sharing service had a problem. Try again later.');
+    // Looking something up can be asked again without harm, and the service's short hiccups are over in a moment.
+    let r: Response | null = null; for (const pause of o.method ? [0] : [0, 400, 1500]) { if (pause) await new Promise((ok) => setTimeout(ok, pause)); r = await d.ask(path, o, undefined, patience).catch(() => null); if (r && r.status < 500) break; }
+    if (!r) throw new Error('The sharing service cannot be reached. Check your internet and try again.');
+    if (r.ok) return r; if (r.status >= 500) throw new Error('The sharing service had a problem. Try again in a moment.'); throw new Error((await r.json().catch(() => null) as any)?.error ?? 'The sharing service had a problem. Try again later.');
   }
   const post = (path: string, b: object = {}) => call(path, { method: 'POST', body: JSON.stringify(b) });
   function pack(item: string) {

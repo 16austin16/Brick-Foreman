@@ -116,3 +116,9 @@ test('files that are not what they say, or too much of them, are refused', { ski
   for (const n of [1, 2, 3]) assert.ok(await start(G, V, `n${n}`)); const many = await post('/shares', { ...base, ref: 'n9', files: [f('model.glb', G), f('source.vforge', V)] }); assert.equal(many.status, 429); assert.match(((await many.json()) as any).error, /waiting for approval/);
   writeFileSync(join(x.m, 'files', 'Crate.glb'), glb('https://example.com/track.png')); assert.throws(() => x.up.parcel('model-crate'), /not next to it/);
 });
+
+test('a short hiccup of the sharing service is not noticed when looking, and an answer is never sent twice', async () => {
+  let bad = 2; const asked: string[] = [], ask = (async (path: string, o: RequestInit = {}) => { asked.push(`${o.method ?? 'GET'} ${path}`); if (bad > 0) { bad--; return new Response('{"error":"Something went wrong"}', { status: 500 }); } return new Response(JSON.stringify({ items: path === '/shares/waiting' ? [{ id: 'a', files: [] }] : [] })); }) as any;
+  const dir = mkdtempSync(join(tmpdir(), 'rgm-hiccup-')), up = uploads({ ask, user: () => ({ name: 'Ada', admin: true }) as any, models: {} as any, styles: {} as any, dir: join(dir, 'theirs'), changed: () => {} });
+  try { assert.equal((await up.list()).waiting.length, 1); asked.length = 0; bad = 1; await assert.rejects(up.decide('a', 'approve', ''), /had a problem/); assert.deepEqual(asked, ['POST /shares/a/verdict']); bad = 99; await assert.rejects(up.list(), /had a problem/); } finally { rmSync(dir, { recursive: true, force: true }); }
+});
