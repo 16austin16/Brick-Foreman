@@ -23,6 +23,7 @@ export function openDb(file: string) {
   const fresh = !db.prepare(`SELECT 1 FROM sqlite_master WHERE name='usage'`).get();
   db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
   CREATE TABLE IF NOT EXISTS games(id INTEGER PRIMARY KEY, name TEXT, path TEXT, session_id TEXT, created INT);
+  CREATE TABLE IF NOT EXISTS removed_games(id INTEGER PRIMARY KEY, name TEXT, path TEXT, row TEXT, removed INT);
   CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY, game_id INT, role TEXT, text TEXT, created INT);
   CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY AUTOINCREMENT, game_id INT, title TEXT, role TEXT, brief TEXT, depends_on TEXT DEFAULT '[]',
     status TEXT DEFAULT 'queued', line TEXT DEFAULT '', session_id TEXT, base TEXT, inbox TEXT DEFAULT '[]', cost REAL DEFAULT 0,
@@ -54,3 +55,7 @@ export function openDb(file: string) {
   return { all, get, run, update, close: () => db.close() };
 }
 export type Db = ReturnType<typeof openDb>;
+/** Never the number of a game that was removed: its chat and tasks still have it. */
+export const newGameId = (db: Db) => db.get<{ id: number }>('SELECT 1 + MAX(COALESCE((SELECT MAX(id) FROM games), 0), COALESCE((SELECT MAX(id) FROM removed_games), 0)) id')!.id;
+export interface Removed { id: number; name: string; path: string; removed: number }
+export const removedGames = (db: Db) => db.all<Removed>('SELECT id, name, path, removed FROM removed_games ORDER BY removed DESC');

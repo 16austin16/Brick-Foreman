@@ -33,7 +33,7 @@ function Rich({ text }: { text: string }) {
 
 function App() {
   const [route, setRoute] = useState(readHash), [gameId, setGameId] = useState<number | null>(() => Number(localStorage.getItem('game')) || null);
-  const [creating, setCreating] = useState(false), [lost, setLost] = useState(false), [draft, setDraft] = useState(''), [pics, setPics] = useState<Record<number, string[]>>({});
+  const [creating, setCreating] = useState(false), [leaving, setLeaving] = useState(false), [lost, setLost] = useState(false), [draft, setDraft] = useState(''), [pics, setPics] = useState<Record<number, string[]>>({});
   const games = useLoad<Game[]>(() => api('/games'), 'games');
   const id = games.data?.some((x) => x.id === gameId) ? gameId : games.data?.[0]?.id ?? null;
   const st = useLoad<State>(id ? () => api(`/games/${id}`) : null, id);
@@ -62,7 +62,8 @@ function App() {
     <header className="side">
       <div className="game-pick">
         <span className="lbl-soft" id="game-l">Game</span>
-        {games.data && games.data.length > 0 && <GamePick games={games.data} id={id} pick={pick} />}
+        {games.data && games.data.length > 0 && <GamePick games={games.data} id={id} pick={pick} remove={() => setLeaving(true)} />}
+        {leaving && s && <RemoveGame game={s.game} working={working + (s.leadBusy ? 1 : 0)} close={() => setLeaving(false)} done={() => { setLeaving(false); games.reload(); }} />}
         <button className="quiet" onClick={() => setCreating(true)}>New game</button>
       </div>
       <nav aria-label="Screens">{PAGES.map(([p, label]) => <a key={p} href={`#${p}`} aria-current={route.page === p ? 'page' : undefined} onClick={() => setCreating(false)}><span>{label}</span>{badge[p]}</a>)}</nav>
@@ -257,7 +258,19 @@ function SettingsPage({ set, accounts, studio }: { set: SettingsData; accounts: 
 // ------------------------------------------------------------------ the game on Roblox
 /** Stands in for the picture of a game that is not on Roblox yet. */
 const NoIcon = () => <svg className="game-icon" viewBox="0 0 48 48" aria-hidden="true"><rect width="48" height="48" fill="#6b727c" /><path fill="#fff" fillRule="evenodd" d="M15.3 9.5 38.5 15.7 32.7 38.5 9.5 32.3ZM21.9 19.6 19.6 26.1 26.1 28.4 28.4 21.9Z" /></svg>;
-function GamePick({ games, id, pick }: { games: Game[]; id: number | null; pick: (id: number) => void }) {
+/** Asks before a game leaves the app. */
+function RemoveGame({ game, working, close, done }: { game: Game; working: number; close: () => void; done: () => void }) {
+  const a = useAct(), box = useRef<HTMLDialogElement>(null); useEffect(() => { box.current?.showModal(); }, []);
+  return <dialog ref={box} className="ask-box" aria-labelledby="rm-h" onCancel={(e) => { e.preventDefault(); if (!a.busy) close(); }}><h2 id="rm-h">Remove {game.name} from the app?</h2>
+    <p>Nothing is deleted. Its files stay in <span className="path">{game.path}</span>, and you can put it back later with its chat and tasks, under New game.</p>
+    {working > 0 && <p>{working === 1 ? 'The agent working on it is' : `The ${working} agents working on it are`} stopped first.</p>}{a.note}
+    <div className="row"><button autoFocus disabled={a.busy} onClick={close}>Keep it</button><button className="danger" disabled={a.busy} onClick={() => a.act(async () => { await api(`/games/${game.id}/remove`, {}); done(); })}>{a.busy ? 'Removing…' : 'Remove from the app'}</button></div></dialog>;
+}
+function PutBack({ onDone }: { onDone: (g: Game) => void }) {
+  const l = useLoad<{ id: number; name: string; path: string; removed: number }[]>(() => api('/removed'), 'removed'), a = useAct(); useStream((k) => { if (k === 'change' || k === 'open') l.reload(); });
+  return l.data?.length ? <section className="put-back"><h2>Removed from the app</h2><ul>{l.data.map((g) => <li key={g.id}><div><strong>{g.name}</strong><p className="muted small path">{g.path}</p></div><button disabled={a.busy} aria-label={`Put ${g.name} back`} onClick={() => a.act(async () => onDone(await api<Game>(`/removed/${g.id}/back`, {})))}>Put back</button></li>)}</ul>{a.note}</section> : null;
+}
+function GamePick({ games, id, pick, remove }: { games: Game[]; id: number | null; pick: (id: number) => void; remove: () => void }) {
   const [open, setOpen] = useState(false), box = useRef<HTMLDivElement>(null), icons = useLoad<Record<number, string>>(() => api('/game-icons'), 'icons'), now = games.find((g) => g.id === id);
   useStream((k) => { if (k === 'roblox' || k === 'open') icons.reload(); });
   useEffect(() => { if (!open) return; const off = (e: PointerEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false); }; addEventListener('pointerdown', off); box.current?.querySelector<HTMLElement>('[aria-selected=true]')?.focus(); return () => removeEventListener('pointerdown', off); }, [open]);
@@ -265,7 +278,7 @@ function GamePick({ games, id, pick }: { games: Game[]; id: number | null; pick:
   const close = () => { setOpen(false); box.current?.querySelector('button')?.focus(); };
   const keys = (e: KeyboardEvent) => { if (!open) return; if (e.key === 'Escape') return close(); const d = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0; if (!d) return; e.preventDefault(); const l = [...box.current!.querySelectorAll<HTMLElement>('[role=option]')]; l[(l.indexOf(document.activeElement as HTMLElement) + d + l.length) % l.length]?.focus(); };
   return <div className="pick-game" ref={box} onKeyDown={keys} onBlur={(e) => { if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget as Node)) setOpen(false); }}><button id="game" className="pick-now" aria-haspopup="listbox" aria-expanded={open} aria-labelledby="game-l game" onClick={() => setOpen(!open)}>{icon(now)}<span>{now?.name}</span><svg className="chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 4l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.6" /></svg></button>
-    {open && <div className="pick-list" role="listbox" aria-labelledby="game-l">{games.map((g) => <button key={g.id} role="option" aria-selected={g.id === id} onClick={() => { pick(g.id); close(); }}>{icon(g)}<span>{g.name}</span></button>)}</div>}</div>;
+    {open && <div className="pick-list"><div role="listbox" aria-labelledby="game-l">{games.map((g) => <button key={g.id} role="option" aria-selected={g.id === id} onClick={() => { pick(g.id); close(); }}>{icon(g)}<span>{g.name}</span></button>)}</div>{now && <button className="pick-remove" onClick={() => { close(); remove(); }}><span>Remove {now.name}…</span></button>}</div>}</div>;
 }
 function RobloxKeyBox({ p }: { p: RobloxPage }) {
   const [key, setKey] = useState(''), [error, setError] = useState(''), [busy, setBusy] = useState(false), [change, setChange] = useState(false), k = p.key;
@@ -517,9 +530,10 @@ declare global { interface Window { desktop?: { pickFolder(start: string, why?: 
 /** Starting a game: a new one, or one that already exists. */
 function StartGame(p: { first: boolean; start: string; onDone: (g?: Game) => void }) {
   const [how, setHow] = useState<'new' | 'import' | null>(null), run = useLoad<{ now: Progress | null }>(() => api('/import'), 'import'); useStream((k) => { if (k === 'import' || k === 'open') run.reload(); });
+  const going = !!run.data?.now && run.data.now.step !== 'done'; useEffect(() => { if (going) setHow((h) => h ?? 'import'); }, [going]); // stays there when it is done
   if (!run.data) return null; const at = how ?? (run.data.now && run.data.now.step !== 'done' ? 'import' : 'new');
   return <div className="scroll"><nav className="tabs start-tabs" aria-label="How to start"><button aria-pressed={at === 'new'} onClick={() => setHow('new')}>New game</button><button aria-pressed={at === 'import'} onClick={() => setHow('import')}>Import a game</button></nav>
-    {at === 'new' ? <NewGame {...p} /> : run.data.now ? <ImportRun p={run.data.now} onDone={p.onDone} /> : <ImportGame first={p.first} onDone={p.onDone} />}</div>;
+    {at === 'new' ? <><NewGame {...p} /><PutBack onDone={p.onDone} /></> : run.data.now ? <ImportRun p={run.data.now} onDone={p.onDone} /> : <ImportGame first={p.first} onDone={p.onDone} />}</div>;
 }
 const dayOf = (t: number) => new Date(t).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
 const size = (n: number) => n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : mb(n);
@@ -548,8 +562,11 @@ function ImportGame({ first, onDone }: { first: boolean; onDone: (g?: Game) => v
 const STEPS: Record<Progress['step'], string> = { looking: 'Looking through the folder', backup: 'Copying the backup', checking: 'Comparing the backup with the original', adding: 'Adding it to the app', done: 'Imported', failed: 'It was not imported' };
 function ImportRun({ p, onDone }: { p: Progress; onDone: (g?: Game) => void }) {
   const a = useAct(), clear = () => api('/import/clear', {});
-  return <div className="new-game wide"><h1>Import {p.game}</h1><p role="status"><strong>{STEPS[p.step]}</strong>{p.total > 0 && ['backup', 'checking'].includes(p.step) && `, ${size(p.done)} of ${size(p.total)}`}</p>
-    {p.total > 0 && ['backup', 'checking'].includes(p.step) && <progress max={p.total} value={p.done} aria-label={STEPS[p.step]} />}
+  const on = !['done', 'failed'].includes(p.step), counted = on && p.total > 0, nth = ['looking', 'backup', 'checking', 'adding'].indexOf(p.step) + 1;
+  return <div className="new-game wide"><h1>Import {p.game}</h1><div className="import-now"><p role="status">{on && <span className="muted">Step {nth} of 4: </span>}<strong>{STEPS[p.step]}</strong></p>
+    {on && <p className="import-doing" title={p.doing}>{p.doing || 'Listing every file'}</p>}
+    {on && <progress {...(counted ? { max: p.total, value: Math.min(p.done, p.total) } : {})} aria-label={STEPS[p.step]} />}
+    {counted && <p className="muted small">{p.unit === 'files' ? `${p.done.toLocaleString()} of ${p.total.toLocaleString()} files` : `${size(p.done)} of ${size(p.total)}`}, {Math.floor(Math.min(1, p.done / p.total) * 100)}%</p>}</div>
     {p.step === 'failed' && <><p className="error" role="alert">{p.error}</p><p className="muted">Your folder is as it was.{p.backup && <> The backup is in <span className="path">{p.backup}</span></>}</p></>}
     {p.step === 'done' && <p className="muted">The backup is in <span className="path">{p.backup}</span></p>}{a.note}
     <div className="row">{p.step === 'done' && <button disabled={a.busy} onClick={() => a.act(clear)}>Import another</button>}{p.step === 'done' ? <button className="primary" disabled={a.busy} onClick={() => a.act(async () => { const g = await api<Game[]>('/games'); await clear(); onDone(g.find((x) => x.id === p.gameId)); })}>Open the game</button> : p.step === 'failed' ? <button disabled={a.busy} onClick={() => a.act(clear)}>Back</button> : p.step !== 'adding' && <button disabled={a.busy} onClick={() => a.act(() => api('/import/stop', {}))}>Stop</button>}</div></div>;

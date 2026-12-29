@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
 import { openDb, type Game } from '../server/db.ts';
-import { git } from '../server/git.ts';
+import { git, gitAddAll } from '../server/git.ts';
 import { importing, keepUp } from '../server/importing.ts';
 import { findRojo } from '../server/rojo.ts';
 import { studio } from '../server/studio.ts';
@@ -16,7 +16,8 @@ const rojo = findRojo(), skip = !rojo && 'Rojo is not installed', root = mkdtemp
 const db = openDb(join(dataDir, 't.db')); after(() => { db.close(); rmSync(root, { recursive: true, force: true, maxRetries: 5 }); });
 const put = (at: string, files: Record<string, string | Buffer>) => { for (const [f, t] of Object.entries(files)) { mkdirSync(dirname(join(at, f)), { recursive: true }); writeFileSync(join(at, f), t); } return at; };
 const all = (at: string) => Object.fromEntries((readdirSync(at, { recursive: true, withFileTypes: true })).filter((e) => e.isFile()).map((e) => { const p = join(e.parentPath, e.name); return [p.slice(at.length + 1).replaceAll('\\', '/'), readFileSync(p).toString('hex')]; }).sort());
-const imp = importing({ db, dataDir, rojo, root: join(root, 'app'), changed: () => {}, added: () => {}, sessions: async () => [{ sessionId: 'aaaa-1111', customTitle: 'Main', summary: 'x', cwd: join(root, 'cars'), lastModified: 5 }, { sessionId: 'bbbb', summary: 'No game', cwd: root, lastModified: 6 }, { sessionId: 'cccc', summary: 'Gone', cwd: join(root, 'gone'), lastModified: 7 }], said: (id) => lastSaid(id, join(root, 'claude')) });
+const steps: { step: string; doing: string; done: number; total: number; unit: string }[] = [];
+const imp = importing({ db, dataDir, rojo, root: join(root, 'app'), changed: () => { const p = imp.progress(); if (p) steps.push({ step: p.step, doing: p.doing, done: p.done, total: p.total, unit: p.unit }); }, added: () => {}, sessions: async () => [{ sessionId: 'aaaa-1111', customTitle: 'Main', summary: 'x', cwd: join(root, 'cars'), lastModified: 5 }, { sessionId: 'bbbb', summary: 'No game', cwd: root, lastModified: 6 }, { sessionId: 'cccc', summary: 'Gone', cwd: join(root, 'gone'), lastModified: 7 }], said: (id) => lastSaid(id, join(root, 'claude')) });
 const run = async (folder: string, o: { session?: string; talk?: boolean } = {}) => { await imp.start({ folder, name: 'My cars', talk: false, ...o }).done; const p = imp.progress()!; imp.clear(); return p; };
 const scripts = { 'ServerScriptService/Main.server.luau': 'print(1)', 'ReplicatedStorage/Shared/A.luau': 'return 1', 'StarterPlayerScripts/Drive.local.luau': 'print(2)', 'ReplicatedFirst/Load.local.luau': 'print(3)' };
 
@@ -26,6 +27,8 @@ test('a folder of Studio scripts and a session: backed up first, nothing in it c
   assert.deepEqual((await imp.sessions()).map((s) => [s.id, s.title]), [['aaaa-1111', 'Main']]);
   const l = await imp.look(at, 'aaaa-1111'); assert.deepEqual([l.kind, l.problem, l.scripts, l.models, l.left.files, l.places], ['folders', '', 4, 2, 1, ['Place1.rbxl']]); assert.deepEqual(l.said.map((s) => s.text), ['Make a car', 'Done. Key [removed: looked like a key]']); assert.deepEqual(all(at), before, 'looking changes nothing');
   const p = await run(at, { session: 'aaaa-1111', talk: true }); assert.equal(p.error, ''); assert.equal(p.step, 'done'); assert.deepEqual(all(p.backup), before, 'the backup is everything, exactly');
+  const added = steps.filter((s) => s.step === 'adding'), last = added.find((s) => s.doing === 'Saving the first version')!; assert.equal(last.unit, 'files'); assert.equal(last.total, 7); assert.equal(last.done, last.total); assert.ok(added.some((s) => /Rojo/.test(s.doing)) && added.some((s) => s.doing.startsWith('Counting')));
+  const heard: string[] = [], twin = put(join(root, 'twin'), { 'a.txt': '1', 'b c/ü.txt': '2' }); await git(twin, 'init', '-b', 'main'); await gitAddAll(twin, (f) => heard.push(f)); assert.deepEqual(heard.sort(), ['a.txt', 'b c/ü.txt']); await assert.rejects(gitAddAll(root, () => {}), /not a git repository/);
   const now = all(at); for (const [f, x] of Object.entries(before)) assert.equal(now[f], x, f); assert.deepEqual(readdirSync(at).filter((f) => !(f in before) && !['ServerScriptService', 'ReplicatedStorage', 'StarterPlayerScripts', 'ReplicatedFirst', 'tools', 'Assets'].includes(f)).sort(), ['.git', 'default.project.json']);
   const tracked = (await git(at, 'ls-files')).trim().split('\n'); assert.ok(tracked.includes('CLAUDE.md') && tracked.includes('Assets/Models/Odd [1]/Odd.glb')); for (const no of ['.env', 'Assets/Models/Car/Car.glb', 'Place1.rbxl', 'tools/node_modules/x/index.js']) assert.ok(!tracked.includes(no), no);
   execFileSync(rojo!, ['build', join(at, 'default.project.json'), '-o', join(root, 'cars.rbxlx')], { stdio: 'pipe' }); const xml = readFileSync(join(root, 'cars.rbxlx'), 'utf8'); assert.equal(xml.match(/class="LocalScript"/g)?.length, 2); assert.match(xml, /name="Name">Drive</); assert.doesNotMatch(xml, /Drive\.local/);

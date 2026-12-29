@@ -169,6 +169,7 @@ export function roblox({ db, dataDir, build, changed, untouched = () => false, a
       const start = (await look(`https://games.roblox.com/v1/games?universeIds=${universe}`).catch(() => null))?.data?.[0]?.rootPlaceId ?? Number(/\d+$/.exec((key && (await universeOf(universe))?.rootPlace) || '')?.[0]) ?? 0, root = start || Number(place);
       if (!root) throw new Error('Roblox did not say which place this game starts in. Use its roblox.com link.'); problem.delete(id); keep(id, { universe, place: root });
     },
+    sending: (id: number) => busy.has(id),
     unlink(id: number) { if (busy.has(id)) throw new Error('This game is being sent right now'); const { title, about } = saved(game(id)); problem.delete(id); keep(id, { title, about }); },
     addArt(id: number, path: string, square: boolean): Art {
       game(id); if (!/\.(png|jpe?g)$/i.test(path) || !statSync(path, { throwIfNoEntry: false })?.isFile()) throw new Error('Choose a .png or .jpg picture'); if (statSync(path).size > 20e6) throw new Error('That picture is over 20 MB');

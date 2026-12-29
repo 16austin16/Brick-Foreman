@@ -3,10 +3,10 @@ import { execFile } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { homedir } from 'node:os';
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, isAbsolute, join, relative } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { z } from 'zod';
 import type { Config } from './config.ts';
-import type { Db, Game, Question, Review, Role, Task } from './db.ts';
+import { newGameId, type Db, type Game, type Question, type Review, type Role, type Task } from './db.ts';
 import { hiddenVfTools, inside, makeGate, VF_LOOK } from './gate.ts';
 import type { Content } from './filetools.ts';
 import * as g from './git.ts';
@@ -128,6 +128,29 @@ export class Engine extends EventEmitter {
     const last = this.d.db.get<Game>('SELECT * FROM games ORDER BY id DESC LIMIT 1');
     return last && existsSync(dirname(last.path)) ? dirname(last.path) : this.d.cfg.gamesDir;
   }
+  /** Takes a game out of the app. Its folder, its files and its backups are not touched, and its chat and tasks are kept so it can be put back. */
+  async removeGame(gameId: number) {
+    this.game(gameId); const { db } = this.d;
+    const busy = () => this.lead.has(gameId) || [...this.live.keys(), ...this.starting].some((id) => this.task(id).game_id === gameId);
+    for (let i = 0; ; i++) {
+      this.leadInbox.delete(gameId); if (i % 20 === 0) this.stopLead(gameId);
+      for (const t of db.all<Task>(`SELECT * FROM tasks WHERE game_id=? AND status IN ('queued','waiting','running','checking')`, gameId)) if (i % 20 === 0 || t.status === 'queued') this.stop(t.id);
+      await new Promise((r) => setTimeout(r, i ? 100 : 0)); if (!busy() && !db.get(`SELECT 1 FROM tasks WHERE game_id=? AND status IN ('queued','running')`, gameId)) break;
+      if (i > 300) throw new UserError('An agent is still busy in this game and does not stop. Try again in a moment.');
+    }
+    await this.locked(gameId, async () => {
+      const row = this.game(gameId); if (busy()) throw new UserError('Something in this game was just started. Try again.');
+      db.run('BEGIN'); try { db.run('INSERT INTO removed_games(id, name, path, row, removed) VALUES(?,?,?,?,?)', gameId, row.name, row.path, JSON.stringify(row), Date.now()); db.run('DELETE FROM games WHERE id=?', gameId); db.run('COMMIT'); } catch (e) { db.run('ROLLBACK'); throw e; }
+    });
+    this.leadSignedOut.delete(gameId); this.changed(gameId);
+  }
+  putBack(gameId: number) {
+    const { db } = this.d, r = db.get<{ row: string }>('SELECT row FROM removed_games WHERE id=?', gameId); if (!r) throw new UserError('That game is not there any more'); const row = JSON.parse(r.row) as Game;
+    if (!existsSync(row.path)) throw new UserError(`Its folder ${row.path} is not there. Put the folder back first.`);
+    const twin = db.all<Game>('SELECT * FROM games').find((x) => resolve(x.path).toLowerCase() === resolve(row.path).toLowerCase()); if (twin) throw new UserError(`Its folder is in the app already, as "${twin.name}". Remove that one first.`);
+    const k = Object.keys(row); db.run('BEGIN'); try { db.run(`INSERT INTO games(${k.join(',')}) VALUES(${k.map(() => '?').join(',')})`, ...k.map((x) => (row as any)[x])); db.run('DELETE FROM removed_games WHERE id=?', gameId); db.run('COMMIT'); } catch (e) { db.run('ROLLBACK'); throw e; }
+    this.changed(gameId); return this.game(gameId);
+  }
   /** The game gets a new folder of its own inside "folder". Nothing that is already there is touched. */
   async createGame(name: string, folder = this.defaultFolder(), description = '') {
     name = name.trim(); folder = folder.trim();
@@ -145,7 +168,7 @@ export class Engine extends EventEmitter {
       rmSync(path, { recursive: true, force: true }); // the folder was made a moment ago by this function
       throw new UserError(`The game could not be saved there: ${e.message}`);
     }
-    const id = this.d.db.run('INSERT INTO games(name, path, created) VALUES(?,?,?)', name, path, Date.now());
+    const id = this.d.db.run('INSERT INTO games(id, name, path, created) VALUES(?,?,?,?)', newGameId(this.d.db), name, path, Date.now());
     this.changed(id);
     if (description.trim()) this.chat(id, description.trim());
     return this.game(id);

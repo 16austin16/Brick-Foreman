@@ -24,7 +24,7 @@ export function usage(db: Db, since: number, game: number | null): Usage {
   return {
     total: db.get(`SELECT ${sums}, COUNT(*)-COUNT(u.cost) unpriced FROM usage u WHERE ${where}`, ...p)!,
     agents: db.all(`SELECT u.name, u.model, u.provider, NULL id, ${sums} FROM usage u WHERE ${where} GROUP BY u.who, u.name, u.model, u.provider ${order}`, ...p),
-    games: db.all(`SELECT COALESCE(g.name, 'Learning styles') name, '' model, '' provider, u.game_id id, ${sums} FROM usage u LEFT JOIN games g ON g.id=u.game_id WHERE ${where} GROUP BY u.game_id ${order}`, ...p),
+    games: db.all(`SELECT COALESCE(g.name, (SELECT r.name || ' (removed)' FROM removed_games r WHERE r.id=u.game_id), 'Learning styles') name, '' model, '' provider, u.game_id id, ${sums} FROM usage u LEFT JOIN games g ON g.id=u.game_id WHERE ${where} GROUP BY u.game_id ${order}`, ...p),
     tasks: db.all(`SELECT t.title name, '' model, '' provider, t.id id, ${sums} FROM usage u JOIN tasks t ON t.id=u.task_id WHERE ${where} GROUP BY t.id ${order} LIMIT 10`, ...p),
   };
 }

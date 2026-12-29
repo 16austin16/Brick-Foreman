@@ -9,7 +9,7 @@ import { programSignIn } from './auth.ts';
 import { claudeAccount } from './claude.ts';
 import { codexEnv, codexModels, codexProgram, codexRunner, installCodex } from './codex.ts';
 import { loadConfig, ROOT } from './config.ts';
-import { openDb } from './db.ts';
+import { openDb, removedGames } from './db.ts';
 import { studioDesk } from './desk.ts';
 import { Engine, UserError } from './engine.ts';
 import { gameImages, type Drawing } from './images.ts';
@@ -155,6 +155,9 @@ const routes: [string, RegExp, Handler][] = [
     const b = await body(q); if (typeof b.name !== 'string') throw new UserError('Give the game a name');
     return engine.createGame(b.name, typeof b.folder === 'string' ? b.folder : undefined, typeof b.description === 'string' ? b.description : '');
   }],
+  ['POST', /^\/api\/games\/(\d+)\/remove$/, async (q, _r, id) => { await body(q); if (onRoblox.sending(id)) throw new UserError('This game is being sent to Roblox right now. Wait until that is done.'); await engine.removeGame(id); return {}; }],
+  ['GET', /^\/api\/removed$/, () => removedGames(db)],
+  ['POST', /^\/api\/removed\/(\d+)\/back$/, async (q, _r, id) => { await body(q); return engine.putBack(id); }],
   ['GET', /^\/api\/import$/, () => ({ now: imports.progress() })],
   ['GET', /^\/api\/import\/sessions$/, () => wrapAsync(() => imports.sessions())],
   ['POST', /^\/api\/import\/look$/, async (q) => { const b = await body(q); return wrapAsync(() => imports.look(text(b.folder), typeof b.session === 'string' ? b.session : undefined)); }],

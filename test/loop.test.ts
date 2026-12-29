@@ -7,7 +7,7 @@ import { after, describe, test } from 'node:test';
 import { programSignIn, type SignIn } from '../server/auth.ts';
 import { claudeAccount, older } from '../server/claude.ts';
 import { loadConfig } from '../server/config.ts';
-import { openDb } from '../server/db.ts';
+import { openDb, removedGames } from '../server/db.ts';
 import { Engine } from '../server/engine.ts';
 import { inside, makeGate } from '../server/gate.ts';
 import { git } from '../server/git.ts';
@@ -240,6 +240,18 @@ test('what is in a game can be kept in the library and used in another game', as
   await ask(); x.engine.answer((x.engine.state(three.id).questions[0] as any).id, 'No'); assert.equal(existsSync(join(three.path, 'Assets/Models/Red Car')), false); await ask(); x.engine.answer((x.engine.state(three.id).questions[1] as any).id, 'Add it');
   for (let i = 0; i < 300 && !x.runs.some((r) => /in the game now, as ReplicatedStorage\.Models\.Red Car/.test(r.prompt)); i++) await new Promise((r) => setTimeout(r, 20)); assert.ok(existsSync(join(three.path, 'Assets/Models/Red Car/Red Car.glb'))); assert.ok(x.runs.some((r) => /in the game now, as/.test(r.prompt)));
   assert.equal(x.engine.models.change('car', { name: 'Race Car', about: 'Fast' }).name, 'Race Car'); assert.throws(() => x.engine.models.get('../styles'), /no such model/); x.engine.models.remove('car'); assert.equal(x.engine.models.list().length, 0); assert.ok(readdirSync(join(x.cfg.libraryDir, 'removed')).some((f) => f.startsWith('model-car')));
+});
+
+test('a game can leave the app and come back, with its files, chat and tasks as they were', async () => {
+  const x = setup(async (_o, _use, stopped) => { await stopped; }, { maxAgents: 1 }), game = await x.engine.createGame('Leaves', undefined, 'Hello'), other = await x.engine.createGame('Stays'), { db } = x, file = join(game.path, 'own.txt'); writeFileSync(file, 'mine');
+  const running = x.add(game.id, 'Runs'), queued = x.add(game.id, 'Queued'); for (let i = 0; i < 200 && !x.engine.state(game.id).tasks[0].busy; i++) await new Promise((r) => setTimeout(r, 10));
+  record(db, { who: 'agent', name: 'Scripter', session: 'z', game: game.id, task: running, provider: 'claude', model: 'm', effort: '', ms: 1 }, { cost: 2, input: 1, cached: 0, output: 1 } as any);
+  await x.engine.removeGame(game.id); assert.throws(() => x.engine.game(game.id), /No such game/); assert.equal(readFileSync(file, 'utf8'), 'mine'); assert.ok(existsSync(join(game.path, '.git'))); assert.deepEqual([running, queued].map((t) => x.engine.task(t).status), ['stopped', 'stopped']);
+  assert.ok(usage(db, 0, null).games.some((g) => g.name === 'Leaves (removed)')); const chats = db.all('SELECT * FROM messages WHERE game_id=?', game.id).length; assert.ok(chats > 0);
+  const next = await x.engine.createGame('Next'); assert.ok(next.id > other.id && next.id !== game.id, 'its number is not used again'); assert.equal(x.engine.state(next.id).messages.length, 0);
+  await x.engine.removeGame(next.id); const again = await x.engine.createGame('Again'); assert.ok(again.id > next.id, 'also not when it was the newest'); assert.equal(removedGames(db).length, 2);
+  assert.deepEqual(x.engine.putBack(game.id).path, game.path); assert.equal(x.engine.state(game.id).messages.length, chats); assert.deepEqual(removedGames(db).map((g) => g.name), ['Next']); assert.throws(() => x.engine.putBack(game.id), /not there any more/);
+  rmSync(next.path, { recursive: true, force: true }); assert.throws(() => x.engine.putBack(next.id), /is not there/); x.engine.resume(running); await new Promise((r) => setTimeout(r, 50)); assert.notEqual(x.engine.task(running).status, 'stopped'); x.engine.stop(running);
 });
 
 test('more agents only after the owner agrees, and only when there is work for them', async () => {

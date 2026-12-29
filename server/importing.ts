@@ -8,8 +8,8 @@ import { homedir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import type { Db, Game } from './db.ts';
-import { git } from './git.ts';
+import { newGameId, removedGames, type Db, type Game } from './db.ts';
+import { git, gitAddAll } from './git.ts';
 import { lastSaid, type Said, type SessionInfo } from './sessions.ts';
 import { slug } from './slug.ts';
 
@@ -18,7 +18,7 @@ export type { Said, SessionInfo };
 export interface Imported { /** Where the backup is. */ backup: string; at: number; /** The folder already had its own git history. */ ownGit: boolean; session?: string }
 type Kind = 'rojo' | 'folders' | 'place';
 export interface Look { folder: string; name: string; files: number; bytes: number; scripts: number; models: number; places: string[]; kind: Kind | null; ownGit: boolean; /** Files agents do not get a copy of. */ left: { files: number; bytes: number }; backup: string; adds: string[]; notes: string[]; problem: string; said: Said[] }
-export interface Progress { game: string; step: 'looking' | 'backup' | 'checking' | 'adding' | 'done' | 'failed'; done: number; total: number; error: string; gameId: number | null; backup: string }
+export interface Progress { game: string; step: 'looking' | 'backup' | 'checking' | 'adding' | 'done' | 'failed'; /** What exactly it does now, such as the file it is at. */ doing: string; /** What done and total count. */ unit: 'bytes' | 'files'; done: number; total: number; error: string; gameId: number | null; backup: string }
 interface File { rel: string; size: number; mtime: number }
 
 const MB = 1024 * 1024, SERVICES = ['ServerScriptService', 'ServerStorage', 'ReplicatedStorage', 'ReplicatedFirst', 'StarterGui', 'StarterPack', 'Workspace'], PLAYER = ['StarterPlayerScripts', 'StarterCharacterScripts'];
@@ -92,6 +92,7 @@ export function importing(d: { db: Db; dataDir: string; rojo?: string; root: str
       else { const branch = (await git(folder, 'symbolic-ref', '--short', 'HEAD').catch(() => '')).trim(); if (branch !== 'main') problem = `Its git is on "${branch || 'no branch'}". The app works on "main", so switch to that first.`; else if ((await git(folder, '--no-optional-locks', 'status', '--porcelain')).trim()) problem = 'It has changes that are not committed to git yet. Commit or put them away first, so nothing gets mixed up.'; else notes.push('It has its own git history. Work you approve is added to its main branch, and changes made elsewhere count once they are committed.'); }
     } else if (!ownGit && !problem) { const up = (await git(folder, 'rev-parse', '--show-toplevel').catch(() => '')).trim(); if (up) problem = `It is part of a bigger git project (${up}). Choose that folder, or move the game out of it.`; else adds.push('.git, the history of what you approve'); }
     if (kind === 'folders') adds.push('default.project.json, which says where each folder belongs in Roblox'); if (kind === 'place') adds.push('src and default.project.json, with the scripts taken out of the place');
+    const before = removedGames(d.db).find((g) => same(resolve(g.path), folder)); if (before) notes.push(`You removed this game from the app before, as "${before.name}". To have its chat and tasks back, go to New game and press Put back there instead.`);
     const own = `${basename(folder)}.rbxl`; if (kind === 'place' && !same(places[0], own)) adds.push(`${own}, a copy of ${places[0]} for the app to use`);
     if (kind !== 'place' && !places.some((p) => same(p, own))) notes.push(`The map is not in these files. Before you open or publish the game from the app, save your place from Studio as ${own} in this folder.`);
     if (left.length) notes.push(`${left.length} large files (${gb(left.reduce((n, f) => n + f.size, 0))}) stay only in your folder. Agents work with copies that have the scripts and text, but not these.`);
@@ -105,13 +106,13 @@ export function importing(d: { db: Db; dataDir: string; rojo?: string; root: str
     const total = all.files.reduce((n, f) => n + f.size, 0), prints = new Map<string, string>(), print = async (from: string, hash: Hash, into?: string) => { const count = new Transform({ transform(c, _e, ok) { hash.update(c); now!.done += c.length; tell({}, false); if (stop) ok(new Error('Stopped')); else ok(null, c); } }); if (into) await pipeline(createReadStream(from), count, createWriteStream(into, { flags: 'wx' })); else await pipeline(createReadStream(from), count, async (s) => { for await (const _ of s); }); return hash.digest('hex'); };
     const each = async (fn: (f: File) => Promise<void>) => { const list = [...all.files]; let bad: unknown; await Promise.all(Array.from({ length: 4 }, async () => { for (let f; !bad && (f = list.shift());) try { await fn(f); } catch (e) { bad ??= e; } })); if (bad) throw bad; };
     tell({ step: 'backup', done: 0, total }); mkdirSync(to, { recursive: true }); for (const x of all.dirs) await mkdir(join(to, x), { recursive: true });
-    await each(async (f) => { const from = join(folder, f.rel), into = join(to, f.rel); try { prints.set(f.rel, await print(from, createHash('sha256'), into)); } catch (e: any) { if (stop) throw e; throw new Error(`${f.rel} could not be copied: ${e.message}`); }
+    await each(async (f) => { const from = join(folder, f.rel), into = join(to, f.rel); tell({ doing: `Copying ${f.rel}` }, false); try { prints.set(f.rel, await print(from, createHash('sha256'), into)); } catch (e: any) { if (stop) throw e; throw new Error(`${f.rel} could not be copied: ${e.message}`); }
       const s = await stat(from); if (s.size !== f.size || s.mtimeMs !== f.mtime) throw new Error(`${f.rel} changed while it was copied. Close the programs that work in this folder and try again.`); await utimes(into, s.atime, s.mtime); });
-    tell({ step: 'checking', done: 0, total }); await each(async (f) => { if (await print(join(to, f.rel), createHash('sha256')) !== prints.get(f.rel)) throw new Error(`The backup of ${f.rel} is not the same as the original`); });
-    writeFileSync(`${to}.json`, JSON.stringify({ from: folder, made: new Date().toISOString(), files: all.files.length, bytes: total, sha256: Object.fromEntries(prints) }, null, 1));
+    tell({ step: 'checking', done: 0, total }); await each(async (f) => { tell({ doing: `Comparing ${f.rel}` }, false); if (await print(join(to, f.rel), createHash('sha256')) !== prints.get(f.rel)) throw new Error(`The backup of ${f.rel} is not the same as the original`); });
+    tell({ doing: 'Writing the list of backed-up files' }); writeFileSync(`${to}.json`, JSON.stringify({ from: folder, made: new Date().toISOString(), files: all.files.length, bytes: total, sha256: Object.fromEntries(prints) }, null, 1));
   }
   async function add(l: Awaited<ReturnType<typeof look>>, name: string, backup: string, session: string | undefined, talk: boolean) {
-    const { folder } = l, made: string[] = [], put = (rel: string, text: string) => { writeFileSync(join(folder, rel), text, { flag: 'wx' }); made.push(rel); }; tell({ step: 'adding', done: 0, total: 0 });
+    const { folder } = l, made: string[] = [], put = (rel: string, text: string) => { writeFileSync(join(folder, rel), text, { flag: 'wx' }); made.push(rel); }; tell({ step: 'adding', doing: 'Making the project file', done: 0, total: 0, unit: 'files' });
     try {
       if (l.kind === 'folders') put('default.project.json', `${JSON.stringify(projectFor(name, folder), null, 2)}\n`);
       if (l.kind === 'place') {
@@ -119,7 +120,7 @@ export function importing(d: { db: Db; dataDir: string; rojo?: string; root: str
         if (!same(l.places[0], own)) { if (/x$/i.test(l.places[0])) throw new Error('Open the .rbxlx place in Studio and save it as .rbxl first'); if (existsSync(join(folder, own))) throw new Error(`There is already something called ${own}`); made.push(own); await copyFile(join(folder, l.places[0]), join(folder, own)); }
         const services = SERVICES.filter((s) => s !== 'Workspace'), tree: any = { $className: 'DataModel', StarterPlayer: {} }; made.push(src);
         for (const s of services) { mkdirSync(join(folder, src, s), { recursive: true }); tree[s] = { $path: `${src}/${s}` }; } for (const s of PLAYER) { mkdirSync(join(folder, src, s), { recursive: true }); tree.StarterPlayer[s] = { $path: `${src}/${s}` }; }
-        put('default.project.json', '{}');
+        put('default.project.json', '{}'); tell({ doing: `Taking the scripts out of ${own}` });
         for (;;) { // Rojo wants every folder of the project to be in the place, so the ones it does not find are left out
           writeFileSync(join(folder, 'default.project.json'), `${JSON.stringify({ name, tree }, null, 2)}\n`);
           try { await rojo(folder, 'syncback', 'default.project.json', '--input', own, '-y'); break; } catch (e: any) {
@@ -129,12 +130,16 @@ export function importing(d: { db: Db; dataDir: string; rojo?: string; root: str
         }
         for (const s of [...services, ...PLAYER]) if ((tree[s] || tree.StarterPlayer?.[s]) && (!isDir(join(folder, src, s)) || !readdirSync(join(folder, src, s)).length)) { mkdirSync(join(folder, src, s), { recursive: true }); writeFileSync(join(folder, src, s, '.gitkeep'), ''); }
       }
-      const test = join(d.dataDir, 'builds', `import-${Date.now()}.rbxl`); mkdirSync(dirname(test), { recursive: true }); try { await rojo(folder, 'build', 'default.project.json', '-o', test); } catch (e: any) { throw new Error(`Rojo cannot build this game, so agents could not work on it: ${e.message}`); } finally { rmSync(test, { force: true }); }
+      const test = join(d.dataDir, 'builds', `import-${Date.now()}.rbxl`); mkdirSync(dirname(test), { recursive: true }); tell({ doing: 'Building the game once with Rojo, to be sure that agents can work on it' }); try { await rojo(folder, 'build', 'default.project.json', '-o', test); } catch (e: any) { throw new Error(`Rojo cannot build this game, so agents could not work on it: ${e.message}`); } finally { rmSync(test, { force: true }); }
       if (stop) throw new Error('Stopped');
-      if (!l.ownGit) { made.push('.git'); await git(folder, 'init', '-b', 'main'); mkdirSync(join(folder, '.git', 'info'), { recursive: true }); writeFileSync(join(folder, '.git', 'info', 'exclude'), `${[...NEVER, ...heavy(l.all.files).map((f) => exact(f.rel))].join('\n')}\n`); await git(folder, 'add', '-A'); await git(folder, 'commit', '--allow-empty', '-m', 'Imported into Brick Foreman'); }
+      if (!l.ownGit) { made.push('.git'); await git(folder, 'init', '-b', 'main'); mkdirSync(join(folder, '.git', 'info'), { recursive: true }); writeFileSync(join(folder, '.git', 'info', 'exclude'), `${[...NEVER, ...heavy(l.all.files).map((f) => exact(f.rel))].join('\n')}\n`); 
+        tell({ doing: 'Counting the files for the version history' }); const total = (await git(folder, 'ls-files', '--others', '--exclude-standard', '-z')).split('\0').filter(Boolean).length; tell({ total });
+        await gitAddAll(folder, (path) => { now!.done++; tell({ doing: `Adding to the version history: ${path}` }, false); }); tell({ done: total, doing: 'Saving the first version' });
+        await git(folder, 'commit', '-q', '--allow-empty', '-m', 'Imported into Brick Foreman');
+      }
       else if (made.length) { await git(folder, 'add', '--', ...made.filter((m) => !PLACE.test(m))); await git(folder, 'commit', '-m', 'Imported into Brick Foreman'); }
     } catch (e) { if (l.ownGit) await git(folder, 'reset', '-q').catch(() => {}); for (const m of made) rmSync(join(folder, m), { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); throw e; } // only what was made here a moment ago
-    const at = Date.now(), imported: Imported = { backup, at, ownGit: l.ownGit, ...(session ? { session } : {}) }, id = d.db.run('INSERT INTO games(name, path, created, imported) VALUES(?,?,?,?)', name, folder, at, JSON.stringify(imported));
+    tell({ doing: 'Putting the game and its messages in the app' }); const at = Date.now(), imported: Imported = { backup, at, ownGit: l.ownGit, ...(session ? { session } : {}) }, id = d.db.run('INSERT INTO games(id, name, path, created, imported) VALUES(?,?,?,?,?)', newGameId(d.db), name, folder, at, JSON.stringify(imported));
     d.db.run('INSERT INTO decisions(game_id, text, created) VALUES(?,?,?)', id, 'This game existed before Brick Foreman. Read how its code is written and keep to that. The map and other things made in Studio, and large 3D files, are not in the project files: never take them for missing, and say when something could not be tried because of that.', at);
     if (talk) for (const s of l.said) d.db.run('INSERT INTO messages(game_id, role, text, created) VALUES(?,?,?,?)', id, s.role, s.text, s.at || at);
     d.db.run('INSERT INTO messages(game_id, role, text, created) VALUES(?,?,?,?)', id, 'app', `Imported from ${folder}. The backup from before is in ${backup}: ${l.files.toLocaleString('en-US')} files, each one checked.${talk && l.said.length ? ' The messages above come from the Claude Code session.' : ''} Say what you want to work on.`, at);
@@ -148,7 +153,7 @@ export function importing(d: { db: Db; dataDir: string; rojo?: string; root: str
     /** Starts it; how it goes is in progress(). */
     start(o: { folder: string; name: string; session?: string; talk: boolean }) {
       if (now && !['done', 'failed'].includes(now.step)) throw new Error('Another game is being imported. Wait until it is done.'); const name = o.name.trim().slice(0, 60); if (!slug(name)) throw new Error('Give the game a name with at least one letter or number'); const no = refuse(resolve(o.folder)); if (no) throw new Error(no);
-      stop = false; now = { game: name, step: 'looking', done: 0, total: 0, error: '', gameId: null, backup: '' }; d.changed();
+      stop = false; now = { game: name, step: 'looking', done: 0, total: 0, doing: '', unit: 'bytes', error: '', gameId: null, backup: '' }; d.changed();
       return { done: (async () => {
         let backup = '', complete = false;
         try {

@@ -4,11 +4,20 @@ import { rm } from 'node:fs/promises';
 
 // Identity and settings are passed per call, so the user's own git config is neither needed nor changed.
 const BASE = ['-c', 'user.name=Brick Foreman', '-c', 'user.email=game-maker@localhost', '-c', 'core.autocrlf=false',
-  '-c', 'core.longpaths=true', '-c', 'core.quotepath=false', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null'];
+  '-c', 'core.longpaths=true', '-c', 'core.quotepath=false', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null',
+  '-c', 'core.fsyncMethod=batch']; // thousands of new files are made safe on disk together, not one by one
 
 export function git(cwd: string, ...args: string[]): Promise<string> {
   return new Promise((ok, no) => execFile('git', [...BASE, ...args], { cwd, maxBuffer: 64e6, windowsHide: true }, (e, out, err) =>
     e ? no(new Error((err || out || e.message).trim())) : ok(out)));
+}
+/** Puts everything new into git, and says which file it is at. */
+export function gitAddAll(cwd: string, each: (path: string) => void): Promise<void> {
+  return new Promise((ok, no) => {
+    const p = spawn('git', [...BASE, 'add', '-A', '--verbose'], { cwd, windowsHide: true }); let left = '', err = '';
+    p.stdout.setEncoding('utf8').on('data', (s: string) => { const l = (left + s).split('\n'); left = l.pop()!; for (const x of l) { const m = /^add '(.*)'$/.exec(x); if (m) each(m[1]); } });
+    p.stderr.setEncoding('utf8').on('data', (s: string) => { err = (err + s).slice(-4000); }); p.on('error', no); p.on('close', (code) => code ? no(new Error(err.trim() || `git stopped with ${code}`)) : ok());
+  });
 }
 export const gitFile = (cwd: string, sha: string, path: string) => spawn('git', [...BASE, 'cat-file', 'blob', `${sha}:${path}`], { cwd, windowsHide: true });
 
