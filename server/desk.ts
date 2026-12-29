@@ -12,7 +12,7 @@ export interface Seat { task: number; title: string; who: string; game: number; 
 export interface DeskState { using: (Seat & { since: number })[]; waiting: (Seat & { since: number })[] }
 export interface Link { call(name: string, args: object, ms?: number): Promise<Content[]>; close(): void }
 export interface Window { alive(): boolean; close(force?: boolean): Promise<void> }
-export interface DeskDeps { changed: () => void; found?: () => boolean; connect?: () => Promise<Link>; start?: (file: string) => Window; /** Without a call for this long, Studio goes back. */ idleMs?: number; /** The longest one agent keeps it while others wait. */ turnMs?: number; openMs?: number; /** How many windows at the same time. */ limit?: () => number; /** Free memory of the PC in GB. */ free?: () => number }
+export interface DeskDeps { changed: () => void; found?: () => boolean; connect?: () => Promise<Link>; start?: (file: string, script?: string) => Window; /** Without a call for this long, Studio goes back. */ idleMs?: number; /** The longest one agent keeps it while others wait. */ turnMs?: number; openMs?: number; /** How many windows at the same time. */ limit?: () => number; /** Free memory of the PC in GB. */ free?: () => number }
 
 const ROBLOX = join(process.env.LOCALAPPDATA ?? '', 'Roblox'), wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const HELP = 'Studio opened but does not let agents in. The owner can allow it: in Studio open Assistant, click ..., Manage MCP Servers, and turn on "Enable Studio as MCP server".';
@@ -30,8 +30,8 @@ async function connectStudio(): Promise<Link> {
   } };
 }
 /** A Studio window of its own for one place file. Only this one is ever closed, by its process number. */
-function startStudio(file: string): Window {
-  const p = spawn(join(studioFolder()!, 'RobloxStudioBeta.exe'), [file], { detached: true, stdio: 'ignore', env: cleanEnv() as NodeJS.ProcessEnv }); let over = false; p.on('exit', () => { over = true; }); p.on('error', () => { over = true; }); p.unref();
+function startStudio(file: string, script?: string): Window {
+  const p = spawn(join(studioFolder()!, 'RobloxStudioBeta.exe'), script ? prepared(file, script) : [file], { detached: true, stdio: 'ignore', env: cleanEnv() as NodeJS.ProcessEnv }); let over = false; p.on('exit', () => { over = true; }); p.on('error', () => { over = true; }); p.unref();
   const kill = (...how: string[]) => new Promise<void>((r) => execFile('taskkill', ['/PID', String(p.pid), ...how], { windowsHide: true }, () => r()));
   return { alive: () => !over, close: async (force) => { if (over) return; if (!force) { await kill(); for (let i = 0; i < 32 && !over; i++) await wait(250); } if (!over) await kill('/T', '/F'); for (let i = 0; i < 20 && !over; i++) await wait(100); } };
 }
@@ -40,15 +40,15 @@ function startStudio(file: string): Window {
 const WINDOW_GB = 3, SPARE_GB = 4;
 /** Roblox Studio for agents. Each gets a window of its own with its own version in it, never one of the owner's. They play at the same time, and wait only when this PC is short of memory. */
 export function studioDesk(d: DeskDeps) {
-  type Turn = Seat & { since: number; last: number; over?: boolean; closing?: Promise<void>; link?: Link; window?: Window; id?: string; file?: string; calls: number };
+  type Turn = Seat & { since: number; last: number; over?: boolean; closing?: Promise<void>; link?: Link; window?: Window; id?: string; file?: string; script?: string; calls: number };
   type Waiter = Seat & { since: number; go: () => void; no: (e: Error) => void };
   const idleMs = d.idleMs ?? 5 * 60_000, turnMs = d.turnMs ?? 15 * 60_000; const free = d.free ?? (() => freemem() / 2 ** 30), using: Turn[] = []; let opening: Promise<unknown> = Promise.resolve(); const waiting: Waiter[] = [], why = new Map<number, string>(), barred = new Set<number>();
   const brief = ({ task, title, who, game, gameName, since }: Seat & { since: number }) => ({ task, title, who, game, gameName, since });
   /** Puts the agent's window away. It is saved over its own throwaway file first, so that Studio has nothing to ask. */
   async function away(t: Turn, force = false) {
-    const { window, link, file, id } = t; t.window = t.link = t.file = t.id = undefined;
+    const { window, link, file, script, id } = t; t.window = t.link = t.file = t.script = t.id = undefined;
     if (window?.alive() && link && id && !force) { await link.call('start_stop_play', { is_start: false, studio_id: id }, 15_000).catch(() => {}); await link.call('save_place', { studio_id: id }, 15_000).catch(() => {}); }
-    await window?.close(force); link?.close(); if (file) for (const f of [file, `${file}.lock`]) try { rmSync(f, { force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* still held for a moment; the next build of this name replaces it */ }
+    await window?.close(force); link?.close(); if (file) for (const f of [file, `${file}.lock`, ...(script ? [script] : [])]) try { rmSync(f, { force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* still held for a moment; the next build of this name replaces it */ }
   }
   /** Why the next one has to wait, if it has to. The first window always may open. Windows that are not up yet have not taken their memory. */
   const full = () => !using.length ? '' : using.length >= Math.max(1, d.limit?.() ?? 8) ? 'the others are still using it' : free() - using.filter((t) => !t.id).length * WINDOW_GB < WINDOW_GB + SPARE_GB ? 'this PC is short of free memory for another window' : '';
@@ -71,15 +71,15 @@ export function studioDesk(d: DeskDeps) {
     available: d.found ?? (() => !!studioFolder()),
     state: (): DeskState => ({ using: using.filter((t) => !t.over).map(brief), waiting: waiting.map(brief) }),
     /** Opens this agent's version, once there is room for its window. Called again, it opens the newest version instead. */
-    async open(seat: Seat, build: () => Promise<string>, onWait?: (why: string) => void) {
+    async open(seat: Seat, build: () => Promise<string | { path: string; script?: string }>, onWait?: (why: string) => void) {
       if (barred.has(seat.task)) throw new Error('The owner took Studio back. Finish without it, and say in your summary what you could not test.');
       why.delete(seat.task);
       if (!mine(seat.task)) { await new Promise<void>((go, no) => { waiting.push({ ...seat, since: Date.now(), go, no }); next(); if (waiting.some((w) => w.go === go)) onWait?.(full() || 'others are first in line'); d.changed(); }); d.changed(); }
       const t = mine(seat.task)!; t.calls++; const still = () => { if (mine(seat.task) !== t) throw new Error(why.get(seat.task) ?? 'Studio was closed.'); };
       try {
         if (t.window) await away(t); still();
-        const file = await build(); still(); t.file = file;
-        await alone(async () => { still(); t.link = await (d.connect ?? connectStudio)(); still(); t.window = (d.start ?? startStudio)(file); const name = basename(file).toLowerCase(), until = Date.now() + (d.openMs ?? 90_000);
+        const built = await build(), { path: file, script } = typeof built === 'string' ? { path: built, script: undefined } : built; t.file = file; t.script = script; still();
+        await alone(async () => { still(); t.link = await (d.connect ?? connectStudio)(); still(); t.window = (d.start ?? startStudio)(file, script); const name = basename(file).toLowerCase(), until = Date.now() + (d.openMs ?? 90_000);
         while (!t.id) {
           still(); if (!t.window.alive()) throw new Error('Studio closed again while it was starting.'); if (Date.now() > until) throw new Error(using.some((o) => o !== t && o.id) ? 'This Studio window opened but did not connect. Call open_studio once more; if it happens again, finish without it and say what you could not test.' : HELP);
           const said = await t.link.call('list_roblox_studios', {}, 15_000).catch(() => []), text = said.map((x) => x.type === 'text' ? x.text : '').join('') || '{}';
@@ -101,6 +101,7 @@ export function studioDesk(d: DeskDeps) {
       for (let i = waiting.length; i--;) if (waiting[i].task === task) { waiting.splice(i, 1)[0].no(new Error('Stopped')); d.changed(); }
       const t = using.find((x) => x.task === task); if (t) await release(t);
     },
+    /** Whether the owner keeps this agent out of Studio. */ barred: (task: number) => barred.has(task),
     /** A new run of an agent may use Studio again, whatever happened in the one before. */
     fresh(task: number) { barred.delete(task); why.delete(task); },
     /** The owner closes one agent's window, or all of them. Those agents finish without it. */
@@ -113,7 +114,8 @@ export type Desk = ReturnType<typeof studioDesk>;
 export const editOnline = (p: { universe: number; place: number }) => ['--task', 'EditPlace', '--placeId', String(p.place), '--universeId', String(p.universe)];
 export const openOnline = (p: { universe: number; place: number }) => openWith(editOnline(p), 'Open the place from Roblox instead.');
 /** Opens a place on this PC and runs a script in it first, in the same documented way. */
-export const openPrepared = (place: string, script: string) => openWith(['--task', 'RunScript', '--localPlaceFile', place, '--runScriptFile', script]);
+const prepared = (place: string, script: string) => ['--task', 'RunScript', '--localPlaceFile', place, '--runScriptFile', script];
+export const openPrepared = (place: string, script: string) => openWith(prepared(place, script));
 const openWith = (args: string[], instead = '') => new Promise<void>((ok, no) => {
   const folder = studioFolder(); if (!folder) return no(new Error(`Roblox Studio was not found on this PC. ${instead}`.trim()));
   const s = spawn(join(folder, 'RobloxStudioBeta.exe'), args, { detached: true, stdio: 'ignore', env: cleanEnv() as NodeJS.ProcessEnv }); s.once('error', () => no(new Error('Studio could not be started'))); s.once('spawn', () => { s.unref(); ok(); });

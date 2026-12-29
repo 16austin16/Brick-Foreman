@@ -58,4 +58,130 @@ if work.saves then
 		end)
 	end
 end
+-- models standing in the world: the real ones, made from the game's files only for this copy
+local stands = work.stands
+if stands then
+	local AssetService = game:GetService("AssetService")
+	local http: any = HttpService
+	local before = http.HttpEnabled
+	http.HttpEnabled = true
+	local function get(model: string, part: string): any
+		local r = HttpService:RequestAsync({ Url = stands.url .. "?model=" .. HttpService:UrlEncode(model) .. "&part=" .. HttpService:UrlEncode(part), Method = "GET", Headers = { ["X-Test-Data"] = stands.key } })
+		if not r.Success then error(r.Body, 0) end
+		return HttpService:JSONDecode(r.Body)
+	end
+	local function meshOf(d: any): any
+		local m, V, U, N, T = AssetService:CreateEditableMesh(), d.verts, d.uvs, d.normals, d.tris
+		local vid, uid, nid = {}, {}, {}
+		for i = 0, #V // 3 - 1 do
+			vid[i] = m:AddVertex(Vector3.new(V[3 * i + 1], V[3 * i + 2], V[3 * i + 3]))
+			uid[i] = m:AddUV(Vector2.new(U[2 * i + 1], U[2 * i + 2]))
+			nid[i] = m:AddNormal(Vector3.new(N[3 * i + 1], N[3 * i + 2], N[3 * i + 3]))
+		end
+		for t = 1, #T, 3 do
+			local a, b, c = T[t], T[t + 1], T[t + 2]
+			local f = m:AddTriangle(vid[a], vid[b], vid[c])
+			m:SetFaceUVs(f, { uid[a], uid[b], uid[c] })
+			m:SetFaceNormals(f, { nid[a], nid[b], nid[c] })
+		end
+		return m
+	end
+	local made: { [string]: any } = {}
+	local function modelOf(key: string): any
+		if made[key] ~= nil then return made[key] end
+		-- what the owner added already is on Roblox, so it also keeps its shape while playing
+		local shelf = game:GetService("ReplicatedStorage"):FindFirstChild("Models")
+		for _, c in if shelf then shelf:GetChildren() else {} do
+			if c:IsA("Model") and c:GetAttribute("GameMakerModel") == key then
+				made[key] = c
+				return c
+			end
+		end
+		local ok, result = pcall(function()
+			local model, images = Instance.new("Model"), {}
+			for _, pc in get(key, "").pieces do
+				local part: any = AssetService:CreateMeshPartAsync((Content :: any).fromObject(meshOf(get(key, pc.key))))
+				part.Name = pc.name
+				part.Anchored = true
+				part.CFrame = CFrame.new(pc.at[1], pc.at[2], pc.at[3])
+				part.Color = Color3.new(pc.color[1], pc.color[2], pc.color[3])
+				part.Material = if pc.metal then Enum.Material.Metal else Enum.Material.SmoothPlastic
+				part.Transparency = pc.transparency
+				pcall(function() part.DoubleSided = pc.doubleSided end)
+				local color = pc.maps.color
+				if color then
+					if not images[color] then
+						local d = get(key, color)
+						local size = Vector2.new(d.w, d.h)
+						local im: any = AssetService:CreateEditableImage({ Size = size })
+						im:WritePixelsBuffer(Vector2.zero, size, (game:GetService("EncodingService") :: any):Base64Decode(buffer.fromstring(d.rgba)))
+						images[color] = im
+					end
+					part.TextureContent = (Content :: any).fromObject(images[color])
+				end
+				part.Parent = model
+			end
+			model.WorldPivot = CFrame.new()
+			model:SetAttribute("BrickForemanEditOnly", true)
+			return model
+		end)
+		if not ok then
+			warn("[Brick Foreman] A model is shown as a plain block: " .. tostring(result))
+			problems += 1
+		end
+		made[key] = if ok then result else false
+		return made[key]
+	end
+	local function put(m: any, p: any)
+		m:ScaleTo(p.scale)
+		m:PivotTo(CFrame.new(table.unpack(p.cf)))
+	end
+	local folder = workspace:FindFirstChild("PlacedModels")
+	local wanted, blocks = {}, false
+	for _, p in stands.placed do
+		wanted[p.name] = true
+		if not folder then
+			folder = Instance.new("Folder")
+			folder.Name = "PlacedModels"
+			folder.Parent = workspace
+		end
+		local have: any, block: any = nil, nil
+		for _, c in folder:GetChildren() do
+			if c:GetAttribute("GameMakerPlaced") == p.name then have = c elseif c.Name == p.name and c:FindFirstChild("StandIn") then block = c end
+		end
+		if have and have:GetAttribute("GameMakerModel") == p.key then
+			if have:GetAttribute("GameMakerPlacedAs") ~= p.as then put(have, p) end
+			if block then block:Destroy() end
+		else
+			local source = modelOf(p.key)
+			if source then
+				local new = source:Clone()
+				blocks = blocks or new:GetAttribute("BrickForemanEditOnly") == true
+				new.Name = p.name
+				put(new, p)
+				new.Parent = folder
+				if have then have:Destroy() end
+				if block then block:Destroy() end
+			elseif have then
+				put(have, p)
+			end
+		end
+	end
+	if folder then
+		for _, c in folder:GetChildren() do
+			local name = c:GetAttribute("GameMakerPlaced")
+			if name and not wanted[name] then c:Destroy() end
+		end
+	end
+	-- Studio forgets shapes that are not on Roblox when Play starts: then they are plain blocks
+	if blocks then
+		local s: any = Instance.new("Script")
+		s.Name = "BrickForemanBlocks"
+		s.Source = 'for _, m in workspace:WaitForChild("PlacedModels"):GetChildren() do if m:GetAttribute("BrickForemanEditOnly") then for _, p in m:GetDescendants() do if p:IsA("MeshPart") then p.TextureContent = Content.none p.Color = Color3.fromRGB(140, 153, 173) p.Material = Enum.Material.SmoothPlastic end end end end'
+		s.Parent = game:GetService("ServerScriptService")
+		ServerStorage:SetAttribute("BrickForemanBlocks", true)
+	end
+	if not work.saves then http.HttpEnabled = before end
+end
+ServerStorage:SetAttribute("BrickForemanReady", if problems > 0 then problems .. " things could not be made" else "ok")
 print("[Brick Foreman] Ready: " .. work.name .. ". Press Play to try it. This is a copy, so nothing you do here changes your game." .. (if problems > 0 then " " .. problems .. " things could not be made." else ""))

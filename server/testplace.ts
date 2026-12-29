@@ -4,6 +4,8 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, w
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import type { Item } from './place.ts';
+import { keyOf } from './models.ts';
+import { readGlb, type Model } from './glb.ts';
 import { capture, playerStores, type Entry, type Stores, type TestPlayer } from './testplayers.ts';
 
 const NAME = 'BrickForemanTestData', MAX = 40e6;
@@ -26,9 +28,11 @@ export function withTestSaves(xml: string, access: { url: string; key: string })
 }
 /** Scripts that are in one tree and not in the other, as paths. */
 function scripts(items: Item[]) { const out = new Map<string, string[]>(), walk = (l: Item[], at: string[]) => { for (const x of l) { const p = [...at, x.n]; if (x.s !== undefined) out.set(p.join('\0'), p); walk(x.k, p); } }; for (const s of items) walk(s.k, [s.c]); return out; }
+/** Models standing in the world, and where Studio gets their real shapes. */
+export interface Stands { url: string; key: string; placed: { name: string; model: string; key: string; cf: number[]; scale: number; as: string }[] }
 /** What Studio runs in a copy of the owner's place to turn it into this version. */
-export function placeScript(name: string, items: Item[], approved: Item[], saves: boolean) {
-  const now = scripts(items), json = JSON.stringify({ name, items, gone: [...scripts(approved)].filter(([k]) => !now.has(k)).map(([, p]) => p), saves: saves && SAVES });
+export function placeScript(name: string, items: Item[], approved: Item[], saves: boolean, stands?: Stands) {
+  const now = scripts(items), json = JSON.stringify({ name, items, gone: [...scripts(approved)].filter(([k]) => !now.has(k)).map(([, p]) => p), saves: saves && SAVES, stands });
   let eq = '='; while (json.includes(`]${eq}]`) || json.endsWith(`]${eq}`)) eq += '=';
   return file('./test-place.luau').replace('__WORK__', () => `[${eq}[${json}]${eq}]`);
 }
@@ -38,7 +42,7 @@ export const slotOf = (game: number, of?: 'player' | { task: number }) => !of ? 
 /** What games saved while they were tried, one file for each set of saves. Only a place made for a test knows the key to it. */
 export function testSaves(dataDir: string, secret: string, changed: () => void = () => {}) {
   const dir = join(dataDir, 'test-data'), path = (id: string) => join(dir, `${id}.json`), key = (id: string) => `${id}.${createHmac('sha256', secret).update(`test-data ${id}`).digest('hex')}`;
-  const who = new Map<string, { id: number; name: string }>();
+  const who = new Map<string, { id: number; name: string }>(), offered = new Map<string, Map<string, string>>(); let opened: { key: string; model: Model } | undefined;
   const write = (id: string, all: Stores) => { mkdirSync(dir, { recursive: true }); writeFileSync(`${path(id)}.new`, JSON.stringify(all)); renameSync(`${path(id)}.new`, path(id)); };
   const read = (id: string): Stores => { try { return JSON.parse(readFileSync(path(id), 'utf8')); } catch { return {}; } };
   return {
@@ -47,10 +51,18 @@ export function testSaves(dataDir: string, secret: string, changed: () => void =
     /** What was saved, as a test player anyone can be. */
     capture(id: string, about: string) { const w = who.get(id), all = read(id); if (!w || !Object.values(all).some((x) => Object.keys(x).length)) throw new Error('The game has not saved anything for the player yet. Play until it does, or stop playing: many games save when the player leaves.'); return capture(all, w, about); },
     clear(id: string) { rmSync(path(id), { force: true }); changed(); },
+    /** The model files one test may read. Returns how a placed model finds its own. */
+    offer(id: string, paths: string[]) { const m = new Map(paths.map((p) => [keyOf(p), p])); offered.set(id, m); return new Map([...m].map(([k, p]) => [p, k])); },
     async answer(req: IncomingMessage, res: ServerResponse) {
       const say = (code: number, v: unknown) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(v)); };
       const given = String(req.headers['x-test-data'] ?? ''), id = given.split('.')[0], right = key(id); if (!/^\d+(-player|-task\d+)?$/.test(id) || given.length !== right.length || !timingSafeEqual(Buffer.from(given), Buffer.from(right))) return say(403, { error: 'Unknown test' });
       // Luau writes an empty table as a list, and so does the game when it has nothing saved yet.
+      const q = new URL(req.url!, 'http://localhost').searchParams, want = q.get('model');
+      if (want) {
+        const path = offered.get(id)?.get(want), part = q.get('part') ?? ''; if (!path) return say(404, { error: 'No such model' });
+        try { if (opened?.key !== want) opened = { key: want, model: readGlb(readFileSync(path)) }; } catch (e: any) { return say(422, { error: e.message }); }
+        const { pieces, meshes, images } = opened.model, im = images.get(part); return part === '' ? say(200, { pieces }) : meshes.has(part) ? say(200, meshes.get(part)) : im ? say(200, { w: im.w, h: im.h, rgba: im.rgba.toString('base64') }) : say(404, { error: 'No such part' });
+      }
       if (req.method === 'GET') return say(200, { stores: read(id) }); if (req.method !== 'POST') return say(405, { error: 'Unknown request' });
       const parts: Buffer[] = []; let size = 0; for await (const c of req) { size += c.length; if (size > MAX) return say(413, { error: 'Too much at once' }); parts.push(c); }
       let changes: any, by: any; try { ({ changes, player: by } = JSON.parse(Buffer.concat(parts).toString())); } catch { /* said below */ } if (!Array.isArray(changes) || !changes.every((c) => typeof c?.store === 'string' && typeof c.key === 'string')) return say(400, { error: 'Unknown changes' });

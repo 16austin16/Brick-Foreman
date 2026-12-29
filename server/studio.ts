@@ -135,7 +135,7 @@ export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; p
   const same = (a: unknown) => typeof a === 'string' && a.length === own.key.length && timingSafeEqual(Buffer.from(a), Buffer.from(own.key));
   const server = createServer(async (req, res) => {
     try {
-      if (!req.headers.origin && /^(localhost|127\.0\.0\.1):\d+$/.test(req.headers.host ?? '') && req.url === '/test-data') return await saves.answer(req, res);
+      if (!req.headers.origin && /^(localhost|127\.0\.0\.1):\d+$/.test(req.headers.host ?? '') && /^\/test-data(\?|$)/.test(req.url ?? '')) return await saves.answer(req, res);
       // Websites send an Origin and other programs do not know the key.
       if (req.headers.origin || !/^(localhost|127\.0\.0\.1):\d+$/.test(req.headers.host ?? '') || !same(req.headers['x-game-maker-key'])) return json(res, 403, { error: 'This plugin belongs to another copy of Brick Foreman. Set up syncing again in its Settings.' });
       const url = new URL(req.url!, 'http://localhost'), q = url.searchParams;
