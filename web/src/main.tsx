@@ -419,13 +419,18 @@ function LibraryPage({ page, item, s }: { page: string | null; item: string | nu
   return <div className="scroll library">{!item && <header><h1>Library</h1><nav className="tabs" aria-label="Library pages">{LIBS.map(([x, l]) => <a key={x} href={`#library/${x}`} aria-current={x === at ? 'page' : undefined}>{l}</a>)}</nav></header>}
     {at === 'game' ? s ? <GameLibrary key={s.game.id} s={s} open={item} /> : <div className="empty"><p>Start a game first. Its models and design choices show up here.</p></div> : at === 'saved' ? <SavedLibrary s={s} open={item} /> : <PublicLibrary open={item} />}</div>;
 }
+/** A part of a library page under a heading that folds it away. It stays the way you left it. */
+function Fold({ id, title, count, show, children }: { id: string; title: string; count?: number; /** Open whatever was chosen, while searching. */ show?: boolean; children: ReactNode }) {
+  const key = `fold-${id}`, [shut, setShut] = useState(() => localStorage.getItem(key) === '1'), open = show || !shut;
+  return <section className="fold"><h2><button aria-expanded={open} disabled={show} onClick={() => { localStorage.setItem(key, shut ? '0' : '1'); setShut(!shut); }}><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>{title}{count !== undefined && <span className="muted">{count}</span>}</button></h2>{open && children}</section>;
+}
 function Grid({ items, base, empty, act }: { items: LibItem[]; base: string; empty: ReactNode; act?: (x: LibItem) => ReactNode }) {
   const [find, setFind] = useState(''), hit = items.filter((x) => `${x.name} ${x.about}`.toLowerCase().includes(find.trim().toLowerCase()));
   if (!items.length) return <div className="empty">{empty}</div>;
   return <>{items.length > 6 && <input className="find" type="search" aria-label="Find in the library" placeholder="Find" value={find} onChange={(e) => setFind(e.target.value)} />}
-    {([['model', 'Models'], ['style', 'Design choices']] as const).map(([kind, title]) => { const l = hit.filter((x) => x.kind === kind); return l.length > 0 && <section key={kind}><h2>{title}</h2><div className="cards">{l.map((x) => <div key={x.id} className="card"><a href={`#library/${base}/${encodeURIComponent(x.id)}`}>
+    {([['model', 'Models'], ['style', 'Design choices']] as const).map(([kind, title]) => { const l = hit.filter((x) => x.kind === kind); return l.length > 0 && <Fold key={kind} id={`${base}-${kind}`} title={title} count={l.length} show={!!find.trim()}><div className="cards">{l.map((x) => <div key={x.id} className="card"><a href={`#library/${base}/${encodeURIComponent(x.id)}`}>
       {x.pictures[0] ? <img src={x.pictures[0]} alt="" loading="lazy" /> : kind === 'model' ? <div className="noshot">No picture yet</div> : <div className="excerpt" aria-hidden="true">{plain(x.guide.replace(/^#+ .*$/gm, '')).trim().slice(0, 260)}</div>}
-      <div className="card-body"><h3>{x.name}</h3>{x.about && <p className="line">{plain(x.about)}</p>}</div></a>{act && <div className="card-act">{act(x)}</div>}</div>)}</div></section>; })}
+      <div className="card-body"><h3>{x.name}</h3>{x.about && <p className="line">{plain(x.about)}</p>}</div></a>{act && <div className="card-act">{act(x)}</div>}</div>)}</div></Fold>; })}
     {!hit.length && <p className="muted">Nothing matches "{find}".</p>}</>;
 }
 /** One thing, opened from its card. */
@@ -520,10 +525,10 @@ function PublicLibrary({ open }: { open: string | null }) {
     return <LibraryItem key={x.id} x={gone ? { ...it, pictures: [], glb: undefined } : it} base="public" how="How it is made"><div className="stack-end">{w ? <>{w.status === 'approved' && <ShareStatus x={w} />}<p className="muted">Shared by {w.by} ({w.way === 'github' ? 'GitHub' : 'Discord'}), {mb(w.bytes)}</p><Verdict x={w} /></> : <><ShareStatus x={x} /><Reason x={x} />{!gone && <TakeBack x={x} done={() => goTo('library/public')} />}</>}</div></LibraryItem>;
   }
   const cards = (list: Shared[], line: (x: Shared) => ReactNode) => <div className="cards">{list.map((x) => { const it = libItem(x), pic = x.status === 'denied' || x.status === 'removed' ? undefined : it.pictures[0]; return <div key={x.id} className="card"><a href={`#library/public/${x.id}`}>{pic ? <img src={pic} alt="" loading="lazy" /> : <div className="noshot">{x.kind === 'model' ? '3D model' : 'Design choice'}</div>}<div className="card-body"><h3>{x.name}</h3>{line(x)}</div></a></div>; })}</div>;
-  return <>{admin && <section><h2>Waiting for you</h2>{waiting.length ? cards(waiting, (x) => <p className="line">Shared by {x.by}</p>) : <p className="muted">Nothing to approve.</p>}</section>}
-    {admin && approved.length > 0 && <section><h2>Approved</h2>{cards(approved, (x) => <p className="line">Shared by {x.by}</p>)}</section>}
-    {signedIn && <section><h2>Shared by you</h2>{mine.length ? cards(mine, (x) => <><ShareStatus x={x} />{x.note && <p className="line">{x.note}</p>}</>) : <p className="muted">Open something under Saved and choose Share.</p>}</section>}
-    <section><h2>From everyone</h2><p className="muted">Approved things from other people will show up here. Browsing them is not built yet.</p>{!signedIn && <p className="muted">To share something of yours, <a href="#settings">sign in under Settings</a>.</p>}</section></>;
+  return <>{admin && <Fold id="public-waiting" title="Waiting for you" count={waiting.length}>{waiting.length ? cards(waiting, (x) => <p className="line">Shared by {x.by}</p>) : <p className="muted">Nothing to approve.</p>}</Fold>}
+    {admin && approved.length > 0 && <Fold id="public-approved" title="Approved" count={approved.length}>{cards(approved, (x) => <p className="line">Shared by {x.by}</p>)}</Fold>}
+    {signedIn && <Fold id="public-mine" title="Shared by you" count={mine.length}>{mine.length ? cards(mine, (x) => <><ShareStatus x={x} />{x.note && <p className="line">{x.note}</p>}</>) : <p className="muted">Open something under Saved and choose Share.</p>}</Fold>}
+    <Fold id="public-everyone" title="From everyone"><p className="muted">Approved things from other people will show up here. Browsing them is not built yet.</p>{!signedIn && <p className="muted">To share something of yours, <a href="#settings">sign in under Settings</a>.</p>}</Fold></>;
 }
 function LearnForm({ done }: { done: () => void }) {
   const [folder, setFolder] = useState(''), [about, setAbout] = useState(''), a = useAct();
