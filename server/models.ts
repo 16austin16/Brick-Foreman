@@ -1,6 +1,7 @@
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
+import type { Db } from './db.ts';
 import { slug } from './slug.ts';
 import { addPictures, picturesIn } from './styles.ts';
 
@@ -13,7 +14,7 @@ export interface GameModel { name: string; path: string; key: string }
 export const SOURCES = ['vforge', 'blend'];
 const keys = new Map<string, { stamp: string; key: string }>();
 /** Tells whether two models are the same, whatever they are called. Read again only when the file changed. */
-function keyOf(path: string) {
+export function keyOf(path: string) {
   const s = statSync(path), stamp = `${s.mtimeMs}:${s.size}`, old = keys.get(path); if (old?.stamp === stamp) return old.key;
   const key = createHash('sha1').update(readFileSync(path)).digest('hex').slice(0, 20); keys.set(path, { stamp, key }); return key;
 }
@@ -24,6 +25,13 @@ export function gameModels(game: string): GameModel[] {
     if (/\.glb$/i.test(f) && !found.some((m) => m.name === name)) found.push({ name, path, key: keyOf(path) });
   }
   return found;
+}
+
+/** Models an imported game had already. Its place has them too, wherever its own code looks for them, so Studio is not asked to add them. Worked out once: later changes make a model new. */
+export function modelsBefore(db: Db, game: { id: number; path: string }): Set<string> {
+  const row = db.get<{ imported: string | null }>('SELECT imported FROM games WHERE id=?', game.id), i = row?.imported ? JSON.parse(row.imported) as { at: number; models?: string[] } : null; if (!i) return new Set();
+  if (!i.models) { i.models = gameModels(game.path).filter((m) => statSync(m.path).mtimeMs < i.at).map((m) => m.key); db.update('games', game.id, { imported: JSON.stringify(i) }); }
+  return new Set(i.models);
 }
 
 export function openModels(root: string) {

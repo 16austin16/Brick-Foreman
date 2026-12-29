@@ -5,6 +5,7 @@
 --   * A script you changed here is left alone until you say otherwise.
 --   * Approved models are put where the game says. One you moved, or took out, stays as you left it until the game has a new place for it.
 --   * Models are added when you click "Add models", because Roblox stores their meshes in your account.
+--   * Models a game had before you imported it count as already in your place.
 -- It only talks to the app on this computer and never sends your place anywhere.
 
 local HttpService = game:GetService("HttpService")
@@ -28,10 +29,13 @@ local MODEL, PIECE = "GameMakerModel", "GameMakerPiece"
 local PLACED, PLACED_AS = "GameMakerPlaced", "GameMakerPlacedAs" -- on a model standing in the world: its name in the game, and where the game put it
 local KNOWN = "GameMakerPlacedHere" -- on ServerStorage: what was placed before, to notice what the owner took out
 
+local NOT_HERE = "GameMakerModelsNotHere" -- on ServerStorage: the owner said the models from before the import are not in this place
+
 local rev = ""
 local latest: any = nil -- the newest version of the game the app sent
 local edited: { string } = {} -- scripts changed here, not overwritten
 local waiting: { any } = {} -- models that are not in the place yet
+local assumed = 0 -- models from before the import, taken as already in this place
 local missing: { string } = {} -- placed in the game, but not in this place
 local due = false -- models still have to be put in the world
 local keepWorld = false -- the owner just connected a place of their own: its map is theirs
@@ -346,11 +350,17 @@ local function shelf(): Instance
 	return f :: Instance
 end
 local function findModels()
-	waiting = {}
+	waiting, assumed = {}, 0
 	local f = ReplicatedStorage:FindFirstChild("Models")
+	local stands = {} -- put in the world by the app, which needs the model on the shelf
+	for _, p in if latest and latest.placed then latest.placed else {} do stands[p.model] = true end
 	for _, m in if latest then latest.models else {} do
 		local have = f and f:FindFirstChild(m.name)
-		if not have or have:GetAttribute(MODEL) ~= m.key then table.insert(waiting, m) end
+		if m.old and (have or not stands[m.name]) and not (have and have:GetAttribute(MODEL)) and not ServerStorage:GetAttribute(NOT_HERE) then
+			assumed += 1
+		elseif not have or have:GetAttribute(MODEL) ~= m.key then
+			table.insert(waiting, m)
+		end
 	end
 end
 
@@ -580,6 +590,12 @@ render = function()
 		row("TextLabel", "They go into ReplicatedStorage, Models. Their meshes and pictures are uploaded to your Roblox account.")
 		if not busy then row("TextButton", if #waiting == 1 then "Add 1 model" else "Add " .. #waiting .. " models").Activated:Connect(addModels) end
 	end
+	if assumed > 0 then
+		row("TextLabel", (if assumed == 1 then "1 model was" else assumed .. " models were") .. " in the game when you imported it, so " .. (if assumed == 1 then "it counts" else "they count") .. " as already in this place.")
+		row("TextButton", if assumed == 1 then "It is not in this place" else "They are not in this place").Activated:Connect(function() ServerStorage:SetAttribute(NOT_HERE, true) findModels() render() end)
+	elseif ServerStorage:GetAttribute(NOT_HERE) and not busy then
+		row("TextButton", "The models from before the import are here").Activated:Connect(function() ServerStorage:SetAttribute(NOT_HERE, nil) findModels() render() end)
+	end
 	if #edited > 0 then
 		row("TextLabel", "Changed here, so not updated", true)
 		row("TextLabel", table.concat(edited, "\n"))
@@ -618,7 +634,7 @@ tick = function()
 	local mark = ServerStorage:GetAttribute(MARK)
 	if type(mark) ~= "string" or busy or asking then return end
 	asking = true
-	local before = rev .. note .. #waiting .. #edited .. "/" .. #missing
+	local before = rev .. note .. assumed .. "/" .. #waiting .. #edited .. "/" .. #missing
 	local v, err = get("/sync", { game = mark, rev = rev, edited = table.concat(edited, "\n"), models = tostring(#waiting), note = note })
 	asking = false
 	if ServerStorage:GetAttribute(MARK) ~= mark or busy then return end
@@ -646,7 +662,7 @@ tick = function()
 		end
 	end
 	findModels()
-	if before ~= rev .. note .. #waiting .. #edited .. "/" .. #missing then render() end
+	if before ~= rev .. note .. assumed .. "/" .. #waiting .. #edited .. "/" .. #missing then render() end
 end
 
 local alive = true

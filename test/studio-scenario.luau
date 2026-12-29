@@ -68,6 +68,12 @@ app.write("Assets/Placements.json", "{ broken") p.tick() eq(#world():GetChildren
 calls.busy = true app.place('{}') p.tick() eq(#world():GetChildren(), 3, "waits for Studio") calls.busy = false p.tick() eq(world():FindFirstChild("C"), nil, "gone from the game, gone here") eq(#world():GetChildren(), 2, "moved and extended ones are the owner's") eq(world():FindFirstChild("A"):GetAttribute("GameMakerPlaced"), nil, "and no longer the app's")
 app.place('{"D":{"model":"Cone","at":[5,0,0]}}') p.tick() click("Disconnect this place") world():FindFirstChild("D"):Destroy() ss:SetAttribute("GameMakerPlacedHere", nil) click("Choose a game") click("Connect to Sync Test") eq(world():FindFirstChild("D"), nil, "connecting an own place adds nothing to its map") click("Place them here") eq(x("D"), 5, "until asked")
 
+-- models an imported game already had count as here; new ones, changed ones and ones the app places do not
+app.model("Old", "older") app.imported() app.write("src/server/A.server.luau", "c3") p.tick() eq(string.find(panel(), "Add 1 model"), nil, "not asked for") assert(string.find(panel(), "1 model was in the game when you imported it"), panel()) p.tick() eq(app.state(), "/1", "the app hears of none")
+click("not in this place") button("Add 1 model") click("models from before the import are here") eq(string.find(panel(), "Add 1 model"), nil, "taken back")
+app.place('{"D":{"model":"Cone","at":[5,0,0]},"O":{"model":"Old","at":[7,0,0]}}') p.tick() button("Add 1 model") app.place('{"D":{"model":"Cone","at":[5,0,0]}}') p.tick() eq(string.find(panel(), "Add 1 model"), nil, "only while it is placed")
+app.model("Old", "textured") p.tick() click("Add 1 model") assert(rs:FindFirstChild("Models"):FindFirstChild("Old"), "a changed one is new") eq(string.find(panel(), "when you imported it"), nil, "nothing assumed")
+
 -- the app closes and comes back
 app.close() p.tick() assert(string.find(panel(), "Open the app"), panel()) app.open() app.write("src/server/A.server.luau", "d") p.tick() eq(server:FindFirstChild("A").Source, "d", "catches up")
 click("Disconnect this place") app.write("src/server/A.server.luau", "e") p.tick() eq(server:FindFirstChild("A").Source, "d", "disconnected") eq(ss:GetAttribute("GameMakerGame"), nil, "mark removed") eq(#calls.warnings, 1, "warnings: " .. table.concat(calls.warnings, "; "))

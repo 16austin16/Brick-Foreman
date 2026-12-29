@@ -33,7 +33,7 @@ function Rich({ text }: { text: string }) {
 
 function App() {
   const [route, setRoute] = useState(readHash), [gameId, setGameId] = useState<number | null>(() => Number(localStorage.getItem('game')) || null);
-  const [creating, setCreating] = useState(false), [leaving, setLeaving] = useState(false), [lost, setLost] = useState(false), [draft, setDraft] = useState(''), [pics, setPics] = useState<Record<number, string[]>>({});
+  const [creating, setCreating] = useState(false), [leaving, setLeaving] = useState(false), [online, setOnline] = useState(false), [lost, setLost] = useState(false), [draft, setDraft] = useState(''), [pics, setPics] = useState<Record<number, string[]>>({});
   const games = useLoad<Game[]>(() => api('/games'), 'games');
   const id = games.data?.some((x) => x.id === gameId) ? gameId : games.data?.[0]?.id ?? null;
   const st = useLoad<State>(id ? () => api(`/games/${id}`) : null, id);
@@ -63,11 +63,12 @@ function App() {
       <div className="game-pick">
         <span className="lbl-soft" id="game-l">Game</span>
         {games.data && games.data.length > 0 && <GamePick games={games.data} id={id} pick={pick} remove={() => setLeaving(true)} />}
+        {online && s && <OnlinePlace game={s.game} s={studio.data} close={() => setOnline(false)} />}
         {leaving && s && <RemoveGame game={s.game} working={working + (s.leadBusy ? 1 : 0)} close={() => setLeaving(false)} done={() => { setLeaving(false); games.reload(); }} />}
         <button className="quiet" onClick={() => setCreating(true)}>New game</button>
       </div>
       <nav aria-label="Screens">{PAGES.map(([p, label]) => <a key={p} href={`#${p}`} aria-current={route.page === p ? 'page' : undefined} onClick={() => setCreating(false)}><span>{label}</span>{badge[p]}</a>)}</nav>
-      <div className="side-foot">{s && <><button disabled={place.busy} onClick={() => place.act(() => api(`/games/${id}/place`, {}))}>{place.busy ? 'Building…' : 'Open game in Studio'}</button><StudioLine id={id!} s={studio.data} />{place.note}</>}<UsageRing accounts={auth.data} /></div>
+      <div className="side-foot">{s && <><button disabled={place.busy} onClick={() => place.act(() => api(`/games/${id}/place`, {}).catch((e) => { if (/map of this game is not/.test(e.message)) setOnline(true); else throw e; }))}>{place.busy ? 'Building…' : 'Open game in Studio'}</button><StudioLine id={id!} s={studio.data} online={() => setOnline(true)} />{place.note}</>}<UsageRing accounts={auth.data} /></div>
     </header>
     <main>
       <SignInBar accounts={auth.data} set={set.data} />
@@ -205,19 +206,34 @@ function Job({ who, name, about, set, accounts, busy, save }: { who: Who; name: 
 }
 interface StudioState { installed: boolean; problem: string; connected: { game: number; edited: string[]; models: number; note: string }[] }
 /** Under "Open game in Studio": is this game open there, and does it need anything from you? */
-function StudioLine({ id, s }: { id: number; s?: StudioState | null }) {
+function StudioLine({ id, s, online }: { id: number; s?: StudioState | null; online: () => void }) {
   const c = s?.connected.find((x) => x.game === id);
-  if (!s?.installed) return <><p>Everything you have approved so far, as a place file.</p><p><a href="#settings">Keep Studio up to date by itself</a></p></>;
-  if (!c) return <p>Opens this game's place. Work you approve goes into it by itself.</p>;
+  if (!s?.installed) return <><p>Everything you have approved so far, as a place file.</p><p><a href="#settings">Keep Studio up to date by itself</a></p><p><button className="link" onClick={online}>Connect an online place instead</button></p></>;
+  if (!c) return <><p>Opens this game's place. Work you approve goes into it by itself.</p><p><button className="link" onClick={online}>Connect an online place instead</button></p></>;
   return <><p className="status"><span className="dot approved" />Studio is connected</p>
     {c.note && <p>{c.note}</p>}
     {c.models > 0 && <p>{c.models === 1 ? '1 model is' : `${c.models} models are`} ready. Click Add in the Brick Foreman panel in Studio.</p>}
     {c.edited.length > 0 && <p>{c.edited.length === 1 ? '1 script was' : `${c.edited.length} scripts were`} changed in Studio and not updated: {c.edited.map((e) => e.split('.').pop()).join(', ')}</p>}</>;
 }
+/** How to use the place the owner already builds in, instead of a file in the game's folder. */
+function OnlinePlace({ game, s, close }: { game: Game; s?: StudioState | null; close: () => void }) {
+  const box = useRef<HTMLDialogElement>(null), a = useAct(); useEffect(() => { box.current?.showModal(); }, []);
+  const on = s?.connected.some((c) => c.game === game.id), file = game.path.split(/[\\/]/).pop();
+  return <dialog ref={box} className="ask-box online-box" aria-labelledby="op-h" onCancel={(e) => { e.preventDefault(); close(); }}><h2 id="op-h">Connect your online place</h2>
+    {on ? <p role="status"><span className="dot approved" /> A place is connected to {game.name}. Work you approve goes into it by itself. Open it in Studio as usual, and publish it from there.</p> : <>
+      <p>{game.imported ? 'The map is not in this game\'s files. ' : ''}Use the place you already build in: work you approve goes straight into it, and what is in it stays.</p>
+      <ol>{!s?.installed && <li>Turn on syncing. <button disabled={a.busy} onClick={() => a.act(() => api('/studio/install', {}))}>Turn on</button></li>}
+        <li>In Studio, open the place from Roblox like you always do. If Studio was open before syncing was turned on, restart it.</li>
+        <li>If you use Roblox's Script Sync in that place, stop it and choose to keep the files. The two would write the same scripts.</li>
+        <li>In the Plugins tab, click <strong>Brick Foreman</strong>, then <strong>Choose a game</strong>, then <strong>Connect to {game.name}</strong>.</li></ol>{a.note}
+      <p className="muted small" role="status">This changes by itself once the place is connected.</p>
+      <details><summary>Use a separate copy of the place instead</summary><p>In Studio, choose <strong>File</strong>, <strong>Download a Copy</strong>, and save it as <strong>{file}.rbxl</strong> in <span className="path">{game.path}</span>. "Open game in Studio" and publishing from this app then use that copy, so changes you make in the online place after that are not in it.</p></details></>}
+    <div className="row"><button autoFocus className={on ? 'primary' : ''} onClick={close}>{on ? 'Done' : 'Close'}</button></div></dialog>;
+}
 function StudioSection({ s, set }: { s?: StudioState | null; set: SettingsData }) {
   const a = useAct(); if (!s) return null;
   return <section id="studio"><h2>Roblox Studio</h2><p className="muted">A small Studio plugin puts the work you approve into your open place by itself. It leaves scripts you changed in Studio alone, and does nothing in places that are not connected to a game here.</p>
-    <div className="set-row"><div><strong>Syncing</strong><p className="muted">{s.problem || (s.installed ? s.connected.length ? 'On, and a place is connected' : 'On. Open a game with "Open game in Studio".' : 'Off. Turning it on adds the plugin to Studio.')}</p></div>
+    <div className="set-row"><div><strong>Syncing</strong><p className="muted">{s.problem || (s.installed ? s.connected.length ? 'On, and a place is connected' : 'On. Open a game with "Open game in Studio", or connect an online place with the link below that button.' : 'Off. Turning it on adds the plugin to Studio.')}</p></div>
       <div>{s.installed ? <button disabled={a.busy} onClick={() => a.act(() => api('/studio/remove', {}))}>Turn off</button> : <button className="primary" disabled={a.busy} onClick={() => a.act(() => api('/studio/install', {}))}>Turn on</button>}</div></div>
     {s.installed && !s.connected.length && <p className="muted small">The first time, restart Studio if it was already open. Studio then asks to let the plugin connect to localhost and change scripts. Allow both.</p>}
     <div className="set-row"><div><strong>Agents test in Studio</strong><p className="muted">{set.studio ? 'On. Agents that write code play their version in a Studio window of their own, several at the same time. Each window takes about 3 GB of memory; when that runs short, agents wait for each other. The Reviewer only reads the code.' : 'Off. Agents hand in code without having played it.'}</p></div>

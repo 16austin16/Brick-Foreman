@@ -1,6 +1,7 @@
 // Keeps open places in Roblox Studio up to date. A small Studio plugin asks this server, on this PC only, what the approved game looks like.
 import { execFile } from 'node:child_process';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { keyOf, modelsBefore } from './models.ts';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, type ServerResponse } from 'node:http';
 import { basename, join, resolve } from 'node:path';
@@ -13,7 +14,7 @@ import { placementsIn, type Placement } from './placing.ts';
 
 export const STUDIO_PORT = 4879;
 const FILE = 'BrickForeman.lua', OLD_FILE = 'RobloxGameMaker.lua'; // the app's name until 28 December 2026
-interface Version { rev: string; items: Item[]; skipped: string[]; models: { name: string; key: string; path: string }[]; /** Left out when the file cannot be read: then nothing is moved. */ placed?: Placement[]; problems: string[] }
+interface Version { rev: string; items: Item[]; skipped: string[]; models: { name: string; key: string; path: string; /** It was in the game before it was imported. */ old?: boolean }[]; /** Left out when the file cannot be read: then nothing is moved. */ placed?: Placement[]; problems: string[] }
 interface Seen { at: number; edited: string[]; models: number; note: string }
 export interface StudioState { installed: boolean; problem: string; connected: { game: number; edited: string[]; models: number; note: string }[] }
 
@@ -95,7 +96,7 @@ export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; p
       if (!/\.glb$/i.test(f)) continue;
       const path = join(base, f), name = basename(f).replace(/\.glb$/i, '');
       if (found.some((m) => m.name === name)) problems.push(`Two models are called ${name}; only the first is used`);
-      else found.push({ name, path, key: createHash('sha1').update(readFileSync(path)).digest('hex').slice(0, 20) });
+      else found.push({ name, path, key: keyOf(path) });
     }
     return { found, problems };
   }
@@ -112,7 +113,8 @@ export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; p
         const read = readPlace(readFileSync(out, 'utf8')), m = modelsIn(x.path);
         if (await head(x) !== before && i < 5) continue; // something was approved while this was being read
         let placed: Placement[] | undefined; try { placed = placementsIn(x.path); } catch (e: any) { m.problems.push(e.message); }
-        const v = { rev: before, ...read, models: m.found, placed, problems: m.problems }; versions.set(x.id, v); return v;
+        const own = modelsBefore(db, x);
+        const v = { rev: before, ...read, models: m.found.map((y) => ({ ...y, old: own.has(y.key) })), placed, problems: m.problems }; versions.set(x.id, v); return v;
       }
     })().finally(() => making.delete(x.id)));
     return making.get(x.id)!;
@@ -139,7 +141,7 @@ export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; p
         const v = await version(x), old = seen.get(x.id);
         const now: Seen = { at: Date.now(), edited: (q.get('edited') ?? '').split('\n').filter(Boolean).slice(0, 50), models: Math.max(0, Number(q.get('models')) || 0), note: (q.get('note') ?? '').slice(0, 300) };
         seen.set(x.id, now); if (!old || JSON.stringify({ ...old, at: 0 }) !== JSON.stringify({ ...now, at: 0 })) d.onChange();
-        return json(res, 200, q.get('rev') === v.rev ? { rev: v.rev } : { rev: v.rev, name: x.name, items: v.items, skipped: v.skipped, problems: v.problems, models: v.models.map(({ name, key }) => ({ name, key })), placed: v.placed });
+        return json(res, 200, q.get('rev') === v.rev ? { rev: v.rev } : { rev: v.rev, name: x.name, items: v.items, skipped: v.skipped, problems: v.problems, models: v.models.map(({ name, key, old }) => ({ name, key, ...(old ? { old } : {}) })), placed: v.placed });
       }
       const key = q.get('key') ?? '', part = q.get('part') ?? '';
       if (url.pathname === '/model') return json(res, 200, { pieces: (await model(x, key)).pieces });
@@ -173,7 +175,7 @@ export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; p
       const file = join(x.path, `${basename(x.path)}.rbxl`); await known(x);
       // Yours from the first time you save it. Until then it is only a copy of the game's files, so it is made again from the newest ones, unless it is open now.
       if (existsSync(file) && (!untouched(x) || existsSync(`${file}.lock`))) return file;
-      if (x.imported) throw new Error(`The map of this game is not in its files, so opening it from here would show an empty place. In Studio, open your place, choose File > Download a Copy (Save to File As in older versions), and save it as ${file}. Or keep working in your online place: open it in Studio, click Brick Foreman under Plugins, and connect it to this game.`);
+      if (x.imported) throw new Error(`The map of this game is not in its files, so opening it from here would show an empty place. Connect your online place instead, or save a copy of it as ${file}.`);
       const project = join(cfg.dataDir, 'builds', `place-${x.id}.project.json`); writeFileSync(project, JSON.stringify(withLighting(markedProject(x.path, mark(x.id)))));
       try { await build(project, file); } catch (e) { if (existsSync(file) && /being used|denied|os error (5|32)/i.test(String(e))) return file; throw e; }
       writeFileSync(note(x.id), print(file)); return file;

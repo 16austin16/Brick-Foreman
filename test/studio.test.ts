@@ -24,7 +24,7 @@ async function setup(port: number) {
   assert.ok(rojo, 'Rojo is needed for this test');
   const open = async () => { const s = studio({ cfg, db, rojo, port, pluginsDir: join(root, 'plugins'), onChange: () => {} }); await s.start(); return s; };
   cleanup.push(() => { db.close(); rmSync(root, { recursive: true, force: true, maxRetries: 5 }); });
-  return { root, game, open, engine, rojo: rojo! };
+  return { db, root, game, open, engine, rojo: rojo! };
 }
 const pad = (b: Buffer, v = 0) => Buffer.concat([b, Buffer.alloc((4 - b.length % 4) % 4, v)]);
 function glb(json: any, bin: Buffer) { const j = pad(Buffer.from(JSON.stringify(json)), 32), b = pad(bin), h = Buffer.alloc(12), c = (n: number, t: string) => { const x = Buffer.alloc(8); x.writeUInt32LE(n); x.write(t, 4, 'latin1'); return x; }; h.write('glTF'); h.writeUInt32LE(2, 4); h.writeUInt32LE(28 + j.length + b.length, 8); return Buffer.concat([h, c(j.length, 'JSON'), j, c(b.length, 'BIN\0'), b]); }
@@ -48,14 +48,15 @@ test('the plugin keeps a place in step with the approved game and never takes aw
   project.tree.ReplicatedStorage.Remotes = { $className: 'Folder', Buy: { $className: 'RemoteEvent' } };
   put('default.project.json', JSON.stringify(project)); put('src/server/Main.server.luau', "print('one <&> ]]> two')\r\n"); put('src/client/Gui.client.luau', 'gui'); put('src/shared/Data.json', '{"a":1}'); await commitAll(dir, 'start');
   s.install(); const plugin = readFileSync(join(x.root, 'plugins', 'BrickForeman.lua'), 'utf8'); assert.ok(s.installed() && !plugin.includes('__KEY__'));
-  const cone = model({ node: { translation: [0, 0, 0] } }), textured = model({ texture: true });
+  const cone = model({ node: { translation: [0, 0, 0] } }), textured = model({ texture: true }), older = model({ node: { translation: [0, 2, 0] } });
   const app: Record<string, any> = {
     fetch: async (url: string, key: string) => { requests++; try { const r = await fetch(url, { headers: { 'X-Game-Maker-Key': key } }); return `${r.status}\n${await r.text()}`; } catch { return ''; } },
     encode: encodeURIComponent, requests: () => String(requests),
     write: async (f: string, t: string) => { put(f, t); await commitAll(dir, 'w'); return ''; }, remove: async (f: string) => { rmSync(join(dir, f)); await commitAll(dir, 'r'); return ''; },
     place: async (t: string) => { put('Assets/Placements.json', t); await commitAll(dir, 'pl'); return ''; },
     project: async (name: string, y: number) => { project.tree.Workspace[name] = { $className: 'Part', $properties: { Size: [1, y, 1], Anchored: true } }; put('default.project.json', JSON.stringify(project)); await commitAll(dir, 'p'); return ''; },
-    model: async (name: string, which: string) => { put(`Assets/Models/${name}/${name}.glb`, which === 'cone' ? cone : textured); await commitAll(dir, 'm'); return ''; }, pieces: (w: string) => readGlb(w === 'cone' ? cone : textured).pieces.length,
+    model: async (name: string, which: string) => { put(`Assets/Models/${name}/${name}.glb`, which === 'cone' ? cone : which === 'older' ? older : textured); await commitAll(dir, 'm'); return ''; }, pieces: (w: string) => readGlb(w === 'cone' ? cone : textured).pieces.length,
+    imported: () => { x.db.update('games', x.game.id, { imported: JSON.stringify({ at: Date.now() + 1 }) }); return ''; },
     state: () => s.state().connected.map((c) => [c.edited.join(), ...(c.models ? [c.models] : []), c.game].join('/')).join(), close: () => { s.stop(); return ''; }, open: async () => { s = await x.open(); return ''; },
   };
   const names = Object.keys(app), lua = await LuauState.createAsync(Object.fromEntries(names.map((n) => [`app_${n}`, app[n]])));

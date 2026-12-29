@@ -16,6 +16,8 @@ import { slug } from './slug.ts';
 export type { Said, SessionInfo };
 /** Written down with an imported game. */
 export interface Imported { /** Where the backup is. */ backup: string; at: number; /** The folder already had its own git history. */ ownGit: boolean; session?: string }
+const SETTLED_1 = 'This game existed before Brick Foreman. Read how its code is written and keep to that. The map and other things made in Studio, and large 3D files, are not in the project files: never take them for missing, and say when something could not be tried because of that.';
+const SETTLED = `${SETTLED_1} The models it already had are in the owner's place where its own code looks for them, not in ReplicatedStorage.Models; only models made or changed here arrive there.`;
 type Kind = 'rojo' | 'folders' | 'place';
 export interface Look { folder: string; name: string; files: number; bytes: number; scripts: number; models: number; places: string[]; kind: Kind | null; ownGit: boolean; /** Files agents do not get a copy of. */ left: { files: number; bytes: number }; backup: string; adds: string[]; notes: string[]; problem: string; said: Said[] }
 export interface Progress { game: string; step: 'looking' | 'backup' | 'checking' | 'adding' | 'done' | 'failed'; /** What exactly it does now, such as the file it is at. */ doing: string; /** What done and total count. */ unit: 'bytes' | 'files'; done: number; total: number; error: string; gameId: number | null; backup: string }
@@ -69,6 +71,7 @@ export async function keepUp(game: Game) {
 }
 
 export function importing(d: { db: Db; dataDir: string; rojo?: string; root: string; changed: () => void; added: (gameId: number) => void; sessions: () => Promise<{ sessionId: string; customTitle?: string; summary: string; cwd?: string; lastModified: number; archived?: boolean }[]>; said?: (id: string) => Said[]; /** Sessions that worked somewhere in here are not worth listing. */ hide?: string }) {
+  d.db.run('UPDATE decisions SET text=? WHERE text=?', SETTLED, SETTLED_1); // games imported before the second sentence was written
   const said = d.said ?? lastSaid; let now: Progress | null = null, stop = false, told = 0;
   const tell = (p: Partial<Progress>, always = true) => { Object.assign(now!, p); if (always || Date.now() - told > 400) { told = Date.now(); d.changed(); } };
   const rojo = (cwd: string, ...args: string[]) => new Promise<void>((ok, no) => { if (!d.rojo) return no(new Error('Rojo is not installed on this PC. The app needs it to build games.')); execFile(d.rojo, args, { cwd, windowsHide: true, timeout: 180_000, maxBuffer: 64 * MB }, (e, so, se) => e ? no(new Error((se || so || e.message).trim().slice(0, 1500))) : ok()); });
@@ -94,7 +97,7 @@ export function importing(d: { db: Db; dataDir: string; rojo?: string; root: str
     if (kind === 'folders') adds.push('default.project.json, which says where each folder belongs in Roblox'); if (kind === 'place') adds.push('src and default.project.json, with the scripts taken out of the place');
     const before = removedGames(d.db).find((g) => same(resolve(g.path), folder)); if (before) notes.push(`You removed this game from the app before, as "${before.name}". To have its chat and tasks back, go to New game and press Put back there instead.`);
     const own = `${basename(folder)}.rbxl`; if (kind === 'place' && !same(places[0], own)) adds.push(`${own}, a copy of ${places[0]} for the app to use`);
-    if (kind !== 'place' && !places.some((p) => same(p, own))) notes.push(`The map is not in these files. Before you open or publish the game from the app, open your place in Studio, choose File > Download a Copy, and save it as ${own} in this folder.`);
+    if (kind !== 'place' && !places.some((p) => same(p, own))) notes.push(`The map is not in these files. After the import, connect the place you already build in: the app shows how, under Open game in Studio.`);
     if (left.length) notes.push(`${left.length} large files (${gb(left.reduce((n, f) => n + f.size, 0))}) stay only in your folder. Agents work with copies that have the scripts and text, but not these.`);
     if (links.length) notes.push(`${links.length} links to other places are not followed or backed up.`);
     if (files.some((f) => !never(f.rel) && Date.now() - f.mtime < 10 * 60_000)) notes.push('Something in it changed in the last 10 minutes. If Claude Code or another program is working in it, stop that first.');
@@ -140,7 +143,7 @@ export function importing(d: { db: Db; dataDir: string; rojo?: string; root: str
       else if (made.length) { await git(folder, 'add', '--', ...made.filter((m) => !PLACE.test(m))); await git(folder, 'commit', '-m', 'Imported into Brick Foreman'); }
     } catch (e) { if (l.ownGit) await git(folder, 'reset', '-q').catch(() => {}); for (const m of made) rmSync(join(folder, m), { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); throw e; } // only what was made here a moment ago
     tell({ doing: 'Putting the game and its messages in the app' }); const at = Date.now(), imported: Imported = { backup, at, ownGit: l.ownGit, ...(session ? { session } : {}) }, id = d.db.run('INSERT INTO games(id, name, path, created, imported) VALUES(?,?,?,?,?)', newGameId(d.db), name, folder, at, JSON.stringify(imported));
-    d.db.run('INSERT INTO decisions(game_id, text, created) VALUES(?,?,?)', id, 'This game existed before Brick Foreman. Read how its code is written and keep to that. The map and other things made in Studio, and large 3D files, are not in the project files: never take them for missing, and say when something could not be tried because of that.', at);
+    d.db.run('INSERT INTO decisions(game_id, text, created) VALUES(?,?,?)', id, SETTLED, at);
     if (talk) for (const s of l.said) d.db.run('INSERT INTO messages(game_id, role, text, created) VALUES(?,?,?,?)', id, s.role, s.text, s.at || at);
     d.db.run('INSERT INTO messages(game_id, role, text, created) VALUES(?,?,?,?)', id, 'app', `Imported from ${folder}. The backup from before is in ${backup}: ${l.files.toLocaleString('en-US')} files, each one checked.${talk && l.said.length ? ' The messages above come from the Claude Code session.' : ''} Say what you want to work on.`, at);
     return id;
