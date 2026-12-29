@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { claudeRunner, USED_UP } from '../server/runner.ts';
+import { claudeRunner, singleModels, USED_UP } from '../server/runner.ts';
 
 const root = mkdtempSync(join(tmpdir(), 'rgm-')); after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
 const run = async (lines: object[]) => {
@@ -19,6 +19,11 @@ const said = (error?: string) => ({ type: 'assistant', ...(error ? { error } : {
 test('a used-up plan is told apart from other errors, with the time it is back', { timeout: 40_000 }, async () => {
   const [plain, opus, text, busy, extra] = await Promise.all([run([refused(), said('rate_limit'), end(true, "You've hit your session limit")]), run([refused({ rateLimitType: 'seven_day_opus' }), said('rate_limit'), end(false, 'x')]), run([said('rate_limit'), end(true, "You've hit your weekly limit · resets Jan 3")]), run([said('rate_limit'), end(true, 'API Error: 429 too many requests')]), run([refused(), said(), end(false, 'Done')])]);
   assert.deepEqual([plain.ok, plain.limit], [false, { resets: 1_900_000_000_000 }]); assert.deepEqual([opus.ok, opus.limit], [false, { resets: 1_900_000_000_000, only: 'opus' }]); assert.deepEqual(text.limit, { resets: null });
+  assert.deepEqual((await run([refused({ rateLimitType: undefined }), said('rate_limit'), end(true, "You've hit your Fable 5 limit")])).limit, { resets: 1_900_000_000_000, only: 'fable' });
   assert.deepEqual([busy.ok, busy.limit], [false, undefined], 'only busy for a moment'); assert.deepEqual([extra.ok, extra.limit], [true, undefined], 'extra usage let it go on');
   for (const no of ['Reached the step limit for one run.', 'usage limit']) assert.ok(!USED_UP.test(no)); assert.ok(USED_UP.test("You've hit your usage limit. Upgrade to Pro or try again at 3:10 PM."));
+});
+test('the bar of a single model stays when an answer leaves it out', () => {
+  const fable = { display_name: 'Fable', utilization: 4, resets_at: '2027-01-04T19:00:00Z' }, before = Date.parse('2027-01-01'), after = Date.parse('2027-01-05');
+  assert.deepEqual(singleModels([fable], before), [fable]); assert.deepEqual(singleModels(undefined, before), [fable]); assert.deepEqual(singleModels(undefined, after), []); singleModels([fable], before); assert.deepEqual(singleModels([], before), []); assert.deepEqual(singleModels(undefined, before), []);
 });

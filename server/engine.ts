@@ -18,6 +18,7 @@ import { deskFile, type Desk } from './desk.ts';
 import { CAN_DO, LUAU, BRIEFLY, IMAGE_MAKER, MODELING, NO_STUDIO, ORCHESTRATOR, REVIEWER, ROLE_NAMES, STUDY, WITH_STUDIO, WORKER } from './prompts.ts';
 import { SIGNED_OUT, SIGNED_OUT_CODEX, type AgentEvent, type AppTool, type Limit, type RunHandle, type Runner } from './runner.ts';
 import { luauTool } from './luau.ts';
+import { openRules, type Rule, type RulePlan } from './rules.ts';
 import { atLeastXhigh, EFFORTS, MAX_AGENTS, openSettings, PROVIDER_NAMES, type Ai, type Kind, type Model, type Provider, type Settings } from './settings.ts';
 import { record, usage, type Used, type PlanLimit } from './usage.ts';
 import { slug } from './slug.ts';
@@ -44,6 +45,8 @@ export interface GameItem { id: string; kind: 'model' | 'style'; name: string; a
 export interface Study { id: number; folder: string; about: string; line: string; error: string | null; style: string | null }
 /** No new runs for this account until then. `only`: just for models of this kind. */
 export interface Pause { provider: Provider; until: number; /** False: nobody said when, so this is only the next try. */ sure: boolean; only?: string }
+/** Starts every note about changed rules. */
+const RULES = '[App] What is settled about the game changed.';
 const WAITS = 'Waits for your usage to reset, then goes on by itself', SOON = 15 * 60_000;
 const signedOutOf = (e?: string): Provider | null => e === SIGNED_OUT ? 'claude' : e === SIGNED_OUT_CODEX ? 'codex' : null;
 type Live = { handle: RunHandle; since: number; checking?: boolean };
@@ -247,7 +250,7 @@ export class Engine extends EventEmitter {
       tasks: db.all<Task>('SELECT * FROM tasks WHERE game_id=? ORDER BY id', gameId).map((t) => ({ ...t, agent: this.maker(t).name, busy: this.live.has(t.id), since: this.live.get(t.id)?.since ?? null })),
       reviews: db.all('SELECT r.* FROM reviews r JOIN tasks t ON t.id=r.task_id WHERE t.game_id=? ORDER BY r.id', gameId),
       questions: db.all('SELECT * FROM questions WHERE game_id=? ORDER BY id', gameId),
-      decisions: db.all('SELECT * FROM decisions WHERE game_id=? ORDER BY id', gameId),
+      decisions: this.rules.list(gameId), cleaned: this.rules.cleaned(gameId),
     };
   }
 
@@ -290,14 +293,14 @@ export class Engine extends EventEmitter {
     if (this.paused(this.settings.get().ai.orchestrator)) { if (!this.rest.leads.includes(gameId)) { this.rest.leads.push(gameId); this.keepRest(); } return; }
     const { ai, maxAgents, crew } = this.settings.get(), since = Date.now(), { provider, model, effort } = ai.orchestrator, resume = (game.provider ?? 'claude') === provider ? game.session_id ?? undefined : undefined;
     // A conversation cannot move between Claude and Codex, and an old one may be gone, so a new one starts with what was said here.
-    const before = !resume && (game.session_id || game.imported) ? this.history(gameId) : '', settled = this.d.db.all<{ text: string }>('SELECT text FROM decisions WHERE game_id=? ORDER BY id', gameId).map((x) => x.text);
+    const before = !resume && (game.session_id || game.imported) ? this.history(gameId) : '', gone = before ? this.rules.dropped(gameId, 0) : [], settled = this.rules.list(gameId).map((x) => x.text);
     let didAnything = false;
     const handle = this.run(provider, {
-      cwd: game.path, prompt: before ? `You are taking over this conversation. The last messages, for context:\n${before}\n\nUse list_tasks for the state of the work. New:\n${prompt}` : prompt, resume, system: ORCHESTRATOR(game.name, { maxAgents, crew: crew.map((k) => ({ ...k, runsOn: this.runsOn(k) })), images: !!this.d.draw, settled, runsOn: { scripter: this.runsOn(ai.scripter), modeler: this.runsOn(ai.modeler) }, styles: this.styles.list(), models: this.models.list() }), model, effort, maxTurns: 60,
+      cwd: game.path, prompt: before ? `You are taking over this conversation. The last messages, for context:\n${before}${gone.length ? `\n\nThe owner has removed these rules since they were settled. They no longer apply, whatever was said about them above:\n${gone.map((x) => `- ${x}`).join('\n')}` : ''}\n\nUse list_tasks for the state of the work. New:\n${prompt}` : prompt, resume, system: ORCHESTRATOR(game.name, { maxAgents, crew: crew.map((k) => ({ ...k, runsOn: this.runsOn(k) })), images: !!this.d.draw, settled, runsOn: { scripter: this.runsOn(ai.scripter), modeler: this.runsOn(ai.modeler) }, styles: this.styles.list(), models: this.models.list() }), model, effort, maxTurns: 60,
       files: ['Read', 'Glob', 'Grep'], tools: [...this.leadTools(gameId), ...this.chatImageTool(gameId)], gate: makeGate(game.path, { write: false, read: [this.pictureDir(gameId)] }),
       onEvent: (e) => {
         if (!didAnything && ['delta', 'text', 'tool'].includes(e.kind)) { didAnything = true; this.wasRead(gameId, held); }
-        if (e.kind === 'read') this.wasRead(gameId, e.texts);
+        if (e.kind === 'read') { this.wasRead(gameId, e.texts); if (this.aside.has(gameId)) this.aside.set(gameId, this.aside.get(gameId)!.filter((x) => !e.texts.includes(x))); }
         if (e.kind === 'session') this.d.db.update('games', gameId, { session_id: e.id, provider });
         if (e.kind === 'delta') { this.leadText.set(gameId, (this.leadText.get(gameId) ?? '') + e.text); this.emit('delta', { gameId, text: e.text }); }
         if (e.kind === 'text') { this.leadText.delete(gameId); this.say(gameId, 'assistant', e.text); }
@@ -322,9 +325,66 @@ export class Engine extends EventEmitter {
       } else if (r.error) this.say(gameId, 'app', `The orchestrator stopped: ${r.error}${didAnything ? '' : ' Your message was not lost.'}`);
       if (!didAnything) { if (r.ok) this.wasRead(gameId, held); else this.d.db.update('games', gameId, { session_id: game.session_id, provider: game.provider }); }
       this.changed(gameId);
+      const more = this.unread(gameId).length > 0; for (const x of this.aside.get(gameId) ?? []) this.hold(gameId, x, false); this.aside.delete(gameId); // no new run just for these
       // Only if something is unread, and never again right after a run that did nothing at all.
-      if (!r.error && (r.stopped ? this.leadAgain.has(gameId) : r.ok || didAnything)) this.runLead(gameId);
+      if (more && !r.error && (r.stopped ? this.leadAgain.has(gameId) : r.ok || didAnything)) this.runLead(gameId);
     });
+  }
+  // ---------------------------------------------------------------- what is settled
+  private get rules() { return this.settled ??= openRules(this.d.db); }
+  private settled?: ReturnType<typeof openRules>;
+  /** Said to a working orchestrator without being held for it. */
+  private aside = new Map<number, string[]>();
+  /** Whoever works now hears it at once, everyone else with their next run. Nobody is started for it. */
+  private rulesChanged(gameId: number, gone: string[], fresh: string[], more = '') {
+    const row = (x: string[]) => x.map((t) => `\n- ${t}`).join(''), text = `${RULES}${gone.length ? ` The owner removed these rules. They no longer apply, also where something you were told earlier repeats them:${row(gone)}` : ''}${fresh.length ? `${gone.length ? '\n' : ' '}These hold now:${row(fresh)}` : ''}${more}\nNo answer is needed. Go on with your work.`;
+    const lead = this.lead.get(gameId); if (lead?.push(text)) this.aside.set(gameId, [...this.aside.get(gameId) ?? [], text]); else if (lead || this.game(gameId).session_id) this.hold(gameId, text, false);
+    if (gone.length || fresh.length) for (const t of this.d.db.all<Task>(`SELECT * FROM tasks WHERE game_id=? AND status NOT IN ('approved','undone','denied','unneeded')`, gameId)) {
+      const l = this.live.get(t.id), heard = l?.handle.push(text); if ((!heard || l!.checking) && t.session_id) this.setTask(t.id, { notes: JSON.stringify([...JSON.parse(t.notes || '[]'), text]) });
+    }
+    this.changed(gameId);
+  }
+  /** The text goes along, so a list that changed meanwhile never costs another rule. */
+  deleteRule(gameId: number, id: number, text: string) {
+    this.game(gameId); const r = this.rules.list(gameId).find((x) => x.id === id && x.text === text); if (!r) throw new UserError('That rule is not in the list any more.');
+    this.rules.remove(gameId, r); this.rulesChanged(gameId, [r.text], []);
+  }
+  /** The owner accepts the orchestrator's clean-up: which of the changes, and which rule to keep where two contradict each other. */
+  cleanRules(questionId: number, take: number[], keep: Record<string, number>) {
+    const q = this.d.db.get<Question>('SELECT * FROM questions WHERE id=?', questionId), plan: RulePlan | undefined = q?.action ? JSON.parse(q.action).rules : undefined; if (!q || !plan) throw new UserError('No such question');
+    if (q.answer !== null) throw new UserError('That question is already answered');
+    const picked = plan.edits.filter((_, i) => take.includes(i)), left = plan.edits.filter((_, i) => !take.includes(i));
+    const chosen = plan.clashes.flatMap((c, i) => { const k = keep[i]; if (k === undefined) return []; if (!c.rules.some((r) => r.id === k)) throw new UserError('That rule is not part of it'); return [{ old: c.rules.filter((r) => r.id !== k), text: null, why: 'The owner kept the other one' }]; });
+    if (!picked.length && !chosen.length) throw new UserError('Choose at least one change.');
+    const { done, missed } = this.rules.clean(q.game_id, [...picked, ...chosen]); this.d.db.update('questions', questionId, { answer: `Cleaned up: ${done.length} ${done.length === 1 ? 'change' : 'changes'}` });
+    const list = (x: Rule[]) => x.map((r) => `"${r.text}"`).join(' + ');
+    if (done.length) this.rulesChanged(q.game_id, done.flatMap((d) => d.old.map((r) => r.text)), done.flatMap((d) => d.now ? [d.now.text] : []), left.length ? `\nThe owner left these as they are, so do not propose them again unless asked: ${left.map((e) => list(e.old)).join('; ')}.` : '');
+    this.say(q.game_id, 'app', `${done.length ? `Cleaned up what is settled: ${done.length} ${done.length === 1 ? 'change' : 'changes'}. The earlier list can be put back under "Settled about the game".` : 'Nothing was changed.'}${missed ? ` ${missed} of the changes no longer fit, because those rules changed meanwhile.` : ''}`);
+  }
+  putRulesBack(gameId: number, id: number) {
+    this.game(gameId); const done = this.rules.back(gameId, id); if (!done) throw new UserError('That clean-up cannot be put back any more.');
+    this.rulesChanged(gameId, done.flatMap((d) => d.now ? [d.now.text] : []), done.flatMap((d) => d.old.map((r) => r.text)), '\nThe owner took the last clean-up back.');
+    this.say(gameId, 'app', 'The settled rules are back as they were before the clean-up. Rules you added or deleted yourself since then stayed that way.');
+  }
+  private ruleTools(gameId: number): AppTool[] {
+    const { db } = this.d, numbers = z.array(z.number().int()).min(1).max(20);
+    return [
+      { name: 'save_decision', description: 'Record something settled about the game, in one short sentence. All agents see it.', schema: { text: z.string().max(400) },
+        run: ({ text }) => { this.rules.add(gameId, text); this.changed(gameId); return 'Saved.'; } },
+      { name: 'list_settled', description: 'Everything settled about the game, each with its number, oldest first.', schema: {}, run: () => this.rules.list(gameId).map((r) => `${r.id}: ${r.text}`).join('\n') || 'Nothing is settled yet.' },
+      { name: 'propose_cleanup', description: 'Propose a clean-up of what is settled: rules to remove, merge or reword. The owner sees old and new side by side on one card, can leave out single changes, and nothing changes until they accept. Read list_settled first and put everything into one call.',
+        schema: { changes: z.array(z.object({ rules: numbers.describe('Numbers of the rules it replaces. Several: they are merged'), text: z.string().max(400).optional().describe('The new wording, with everything in it that still holds. Leave out to remove the rules'), why: z.string().min(1).max(200).describe('One short plain sentence for the owner, such as what replaced it') })).max(40).default([]),
+          contradictions: z.array(z.object({ rules: numbers.min(2), about: z.string().min(1).max(200).describe('One short plain sentence: how they disagree') })).max(20).default([]).describe('Rules that cannot both hold. Never pick one yourself: the owner chooses on the card') },
+        run: ({ changes, contradictions }: { changes: { rules: number[]; text?: string; why: string }[]; contradictions: { rules: number[]; about: string }[] }) => {
+          if (!changes.length && !contradictions.length) throw new Error('There is nothing in it.');
+          if (db.get(`SELECT id FROM questions WHERE game_id=? AND answer IS NULL AND action LIKE '{"rules"%'`, gameId)) throw new Error('The owner has not answered your last clean-up yet. Wait for that.');
+          const now = new Map(this.rules.list(gameId).map((r) => [r.id, r])), seen = new Set<number>();
+          const get = (ids: number[]) => [...new Set(ids)].map((id) => { const r = now.get(id); if (!r) throw new Error(`There is no rule ${id}. Use list_settled.`); if (seen.has(id)) throw new Error(`Rule ${id} is in there twice. Give each rule one change, and none to rules that contradict each other.`); seen.add(id); return r; });
+          const plan: RulePlan = { edits: changes.map((c) => { const old = get(c.rules), text = c.text?.trim(); if (c.text !== undefined && !text) throw new Error('A new wording cannot be empty. Leave text out to remove a rule.'); if (old.length === 1 && old[0].text === text) throw new Error(`Rule ${old[0].id} would stay the same. Leave it out.`); return { old, text: text ?? null, why: c.why }; }), clashes: contradictions.map((c) => { const rules = get(c.rules); if (rules.length < 2) throw new Error('A contradiction needs two different rules.'); return { rules, about: c.about }; }) };
+          db.run('INSERT INTO questions(game_id, task_id, question, options, action, created) VALUES(?,NULL,?,?,?,?)', gameId, 'Clean up what is settled about the game?', '[]', JSON.stringify({ rules: plan }), Date.now());
+          this.changed(gameId); return 'The owner sees it on a card. Nothing has changed yet. You hear about it with a later message; do not repeat the list in the chat.';
+        } },
+    ];
   }
   stopLead(gameId: number) { this.lead.get(gameId)?.stop(); }
 
@@ -333,8 +393,7 @@ export class Engine extends EventEmitter {
     const mine = (id: number) => { const t = this.task(id); if (t.game_id !== gameId) throw new Error('No such task'); return t; };
     return [
       this.askTool(gameId, null),
-      { name: 'save_decision', description: 'Record something settled about the game, in one short sentence. All agents see it.', schema: { text: z.string().max(400) },
-        run: ({ text }) => { db.run('INSERT INTO decisions(game_id, text, created) VALUES(?,?,?)', gameId, text, Date.now()); this.changed(gameId); return 'Saved.'; } },
+      ...this.ruleTools(gameId),
       { name: 'create_task', description: 'Give one reviewable piece of work to an agent. It starts by itself when an agent is free and everything in depends_on is approved.',
         schema: { title: z.string().max(80), agent: z.string().max(60).describe('scripter, modeler, or the id of another agent of the owner'), brief: z.string().describe('Complete instructions; the agent sees only this, the saved decisions and the approved files'), depends_on: z.array(z.number().int()).default([]),
           styles: z.array(z.string()).default([]).describe('Ids of saved styles to follow'), careful: z.boolean().default(false).describe('Think much longer; for complicated models') },
@@ -493,9 +552,9 @@ export class Engine extends EventEmitter {
   }
   private brief(t: Task, game: Game, files: string) {
     const { db } = this.d, left = leftOut(game).length;
-    const decisions = db.all<{ text: string }>('SELECT text FROM decisions WHERE game_id=? ORDER BY id', game.id).map((x) => `- ${x.text}`).join('\n');
+    const decisions = this.rules.list(game.id).map((x) => `- ${x.text}`).join('\n'), gone = this.rules.dropped(game.id, t.created).map((x) => `- ${x}`).join('\n');
     const denied = db.all<{ title: string; note: string }>(`SELECT t.title, r.note FROM reviews r JOIN tasks t ON t.id=r.task_id WHERE t.game_id=? AND r.status='denied' AND r.note<>'' ORDER BY r.id DESC LIMIT 8`, game.id).map((x) => `- ${x.title}: ${x.note}`).join('\n');
-    return `Game: ${game.name}\nYour project folder: ${this.dir(t.id)}\n${decisions ? `\nSettled about the game:\n${decisions}\n` : ''}${denied ? `\nThe owner turned these down before, with the reason:\n${denied}\n` : ''}\nFiles in the game now:\n${files}\n${left ? LEFT_OUT(left) : ''}\nTask ${t.id}: ${t.title}\n\n${t.brief}${this.styleText(t)}`;
+    return `Game: ${game.name}\nYour project folder: ${this.dir(t.id)}\n${decisions ? `\nSettled about the game:\n${decisions}\n` : ''}${gone ? `\nThe owner removed these rules after this task was written. They no longer apply, also where the task repeats them:\n${gone}\n` : ''}${denied ? `\nThe owner turned these down before, with the reason:\n${denied}\n` : ''}\nFiles in the game now:\n${files}\n${left ? LEFT_OUT(left) : ''}\nTask ${t.id}: ${t.title}\n\n${t.brief}${this.styleText(t)}`;
   }
   private taskStyles(t: Task) { return (JSON.parse(t.styles) as string[]).flatMap((id) => { try { return [this.styles.get(id)]; } catch { return []; } }); } // one may have been removed since
   private styleText(t: Task) {
@@ -510,9 +569,9 @@ export class Engine extends EventEmitter {
       this.setTask(t.id, { base: await g.head(dir), session_id: null });
       t = this.task(t.id);
     }
-    const inbox: string[] = JSON.parse(t.inbox);
     const files = (await g.git(dir, 'ls-files')).trim().split('\n').slice(0, 250).join('\n');
     const who = this.maker(t), { provider, model, effort } = who.ai, resume = (t.provider ?? 'claude') === provider ? t.session_id : null;
+    const mail: string[] = JSON.parse(t.inbox), notes: string[] = resume ? JSON.parse(t.notes || '[]') : [], inbox = notes.length ? [...notes, ...(mail.length ? mail : ['Continue where you left off.'])] : mail; // a new one reads the rules in its brief
     // Changed between Claude and Codex halfway, or its conversation is gone: the new agent starts from the files, the brief and what the owner said.
     const said = t.session_id && !resume ? db.all<{ text: string }>(`SELECT text FROM events WHERE task_id=? AND kind IN ('owner','orchestrator') ORDER BY id`, t.id).map((e) => `- ${e.text}`).concat(db.all<Review>('SELECT * FROM reviews WHERE task_id=? ORDER BY id', t.id).flatMap((r) => { const p = this.notePics(r, game.id); return p.length ? [`- Pictures the owner added when asking for a change to version ${r.version}: ${p.join(', ')}`] : []; })).join('\n') : null;
     const prompt = resume ? inbox.join('\n\n') || 'Continue where you left off.'
@@ -529,7 +588,7 @@ export class Engine extends EventEmitter {
     // Changed between Vertex Forge and Blender halfway: the scene does not come along, but what was exported does.
     const moved = t.role === 'modeler' && !existsSync(this.sourceFile(t.id, inBlender ? 'blend' : 'vforge')) && existsSync(this.sourceFile(t.id, inBlender ? 'vforge' : 'blend')) ? `\n\nThe owner changed the modeling program to ${inBlender ? 'Blender' : 'Vertex Forge'}. Your scene there is empty and only the tools for it work now. If you already exported a .glb for this task, open that and carry on from it.` : '';
     if (this.task(t.id).status !== 'queued') { if (tab) await this.d.vf.closeTab(tab, this.sourceFile(t.id)); return; } // stopped meanwhile
-    this.setTask(t.id, { status: 'running', inbox: '[]', error: null, line: 'Reading the brief' });
+    this.setTask(t.id, { status: 'running', inbox: '[]', notes: '[]', error: null, line: 'Reading the brief' });
     this.event(t, 'start', `${t.session_id ? 'Picked the work up again' : 'Started'} on ${this.runsOn(who.ai)}`);
 
     const run = { submitted: false, already: '', didAnything: false, startedAt: Date.now() }, brief = t.role === 'scripter' && this.settings.get().brief, studio = t.role === 'scripter' ? this.studioTools(t, who.name) : []; let tooLong = 0;
@@ -571,8 +630,8 @@ export class Engine extends EventEmitter {
       const now = this.task(t.id), waiting = db.get(`SELECT id FROM questions WHERE task_id=? AND answer IS NULL`, t.id);
       if (r.limit) { this.usedUp(provider, r.limit); if (run.submitted || run.already || waiting) r.error = undefined; } // what it finished before that counts
       const unread = !!r.error && !run.didAnything; // it failed before reading anything, so it gets the same messages again
-      const box = [...(unread ? inbox : []), ...r.undelivered, ...JSON.parse(now.inbox)];
-      const f: Partial<Task> = { inbox: JSON.stringify(box), run_ms: now.run_ms + Date.now() - run.startedAt, cost: now.cost + this.used({ who: 'agent', name: who.name, session: now.session_id, game: game.id, task: t.id }, who.ai, run.startedAt, r.used), ...(unread ? { session_id: t.session_id, provider: t.provider } : {}) };
+      const box = [...(unread ? inbox : []), ...r.undelivered.filter((x) => !x.startsWith(RULES)), ...JSON.parse(now.inbox)], late = r.undelivered.filter((x) => x.startsWith(RULES));
+      const f: Partial<Task> = { inbox: JSON.stringify(box), ...(late.length ? { notes: JSON.stringify([...late, ...JSON.parse(now.notes || '[]')]) } : {}), run_ms: now.run_ms + Date.now() - run.startedAt, cost: now.cost + this.used({ who: 'agent', name: who.name, session: now.session_id, game: game.id, task: t.id }, who.ai, run.startedAt, r.used), ...(unread ? { session_id: t.session_id, provider: t.provider } : {}) };
       this.live.delete(t.id);
       if (now.status === 'running') {
         if (r.stopped) Object.assign(f, { status: 'stopped', line: 'Stopped' });
@@ -1038,8 +1097,8 @@ export class Engine extends EventEmitter {
     }
     const kept = (from: string) => { const s = styles.find((x) => x.from === from); return s ? `style-${s.id}` : null; };
     for (const r of done) { const { t, guide, shots } = this.recipe(r); items.push({ id: `made-${r.id}`, kind: 'style', name: t.title, about: r.summary, guide, pictures: shown(shots), roles: [t.role], careful: !!t.careful, saved: kept(`review:${r.id}`) }); }
-    const rules = db.all<{ id: number; text: string }>('SELECT id, text FROM decisions WHERE game_id=? ORDER BY id', gameId);
-    if (rules.length) items.push({ id: 'rules', kind: 'style', name: `What was settled for ${game.name}`, about: `The ${rules.length === 1 ? 'decision' : `${rules.length} decisions`} made about this game.`, guide: rules.map((x) => `- ${x.text}`).join('\n'), pictures: [], roles: ['modeler', 'scripter'], careful: false, saved: kept(`rules:${gameId}:${rules.at(-1)!.id}`) });
+    const rules = this.rules.list(gameId);
+    if (rules.length) items.push({ id: 'rules', kind: 'style', name: `What was settled for ${game.name}`, about: `The ${rules.length === 1 ? 'decision' : `${rules.length} decisions`} made about this game.`, guide: rules.map((x) => `- ${x.text}`).join('\n'), pictures: [], roles: ['modeler', 'scripter'], careful: false, saved: kept(this.rules.stamp(gameId)) });
     return items;
   }
   /** Keeps one of those in the library and says where it is there. */
@@ -1049,7 +1108,7 @@ export class Engine extends EventEmitter {
     if (id.startsWith('made-')) return `style-${this.styleFromReview(Number(id.slice(5))).id}`;
     let to: string;
     if (item.kind === 'model') to = `model-${this.models.save(gameModels(game.path).find((m) => `model-${m.name}` === id)!, { name: item.name, about: item.about, how: item.guide, game: game.name }, item.pictures.map((p) => join(this.d.cfg.dataDir, 'shots', p.split('/').pop()!))).id}`;
-    else { const last = this.d.db.get<{ id: number }>('SELECT MAX(id) id FROM decisions WHERE game_id=?', gameId)!.id, s: Style = this.styles.save(null, { name: item.name, about: item.about, guide: item.guide, roles: item.roles, from: `rules:${gameId}:${last}` }); to = `style-${s.id}`; }
+    else { const s: Style = this.styles.save(null, { name: item.name, about: item.about, guide: item.guide, roles: item.roles, from: this.rules.stamp(gameId) }); to = `style-${s.id}`; }
     this.emit('library', {}); return to;
   }
   /** Puts a copy of a saved model into a game. The owner chose it, so it needs no review. */

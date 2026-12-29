@@ -1,6 +1,6 @@
 import { Fragment, lazy, StrictMode, Suspense, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { api, deskOf, sendPicture, num, ROLE, span, STATUS, statusOf, useLoad, useStream, type AgentEvent, type Account, type ClaudeInfo, type ShareInfo, type Game, type Kind, type LiveTask, type Model, type Modeling, type ProgramInfo, type Provider, type Settings, type Study, type Style, type SavedModel, type Look, type Progress, type SessionInfo, type Parcel, type Sending, type Shared, type GameItem, type RobloxPage, type Art, type Owners, type Who, type Ai, type Question, type Review, type ReviewFile, type State, type TrendGame, type Trends, type PlanLimit, type Usage, type UsageRow, type Store, type ForSale, type History, type SellRow } from './api.ts';
+import { api, deskOf, sendPicture, num, ROLE, span, STATUS, statusOf, useLoad, useStream, type AgentEvent, type Account, type ClaudeInfo, type ShareInfo, type Game, type Kind, type LiveTask, type Model, type Modeling, type ProgramInfo, type Provider, type Settings, type Study, type Style, type SavedModel, type Look, type Progress, type SessionInfo, type Parcel, type Sending, type Shared, type GameItem, type RobloxPage, type Art, type Owners, type Who, type Ai, type Question, type Review, type ReviewFile, type State, type TrendGame, type Trends, type PlanLimit, type Usage, type UsageRow, type Store, type ForSale, type History, type RulePlan, type SellRow } from './api.ts';
 import { slug } from '../../server/slug.ts';
 import './style.css';
 const Viewer = lazy(() => import('./Viewer.tsx')), World = lazy(() => import('./World.tsx')), PLACEMENTS = 'Assets/Placements.json';
@@ -444,7 +444,7 @@ const when = (t: number) => { const d = new Date(t), time = d.toLocaleTimeString
 type Limits = { at: number; list: PlanLimit[] } | null;
 const level = (percent: number) => percent >= 90 ? 'full' : percent >= 75 ? 'high' : '', onPlan = (c: ClaudeInfo) => c.state === 'in' && !c.payPerUse;
 function LimitBars({ list }: { list: PlanLimit[] }) {
-  return <div className="limits">{list.filter((x, i) => i < 2 || x.percent > 0).map((x) => <div key={x.name}><p><strong>{x.name}</strong><span>{Math.round(x.percent)}% used</span></p><div className={`meter ${level(x.percent)}`} role="meter" aria-label={x.name} aria-valuemin={0} aria-valuemax={100} aria-valuenow={x.percent}><i style={{ width: `${Math.min(100, x.percent)}%` }} /></div>
+  return <div className="limits">{list.map((x) => <div key={x.name}><p><strong>{x.name}</strong><span>{Math.round(x.percent)}% used</span></p><div className={`meter ${level(x.percent)}`} role="meter" aria-label={x.name} aria-valuemin={0} aria-valuemax={100} aria-valuenow={x.percent}><i style={{ width: `${Math.min(100, x.percent)}%` }} /></div>
     <p className="muted small">{x.percent >= 100 ? 'Used up. ' : x.percent >= 90 ? 'Almost used up. ' : ''}{x.resets && `Resets ${when(Date.parse(x.resets))}`}</p></div>)}</div>;
 }
 const PLANS = [{ who: 'claude', name: 'Claude', asks: 'Claude Code' }, { who: 'codex', name: 'Codex', asks: 'Codex' }] as const;
@@ -544,7 +544,7 @@ function LibraryItem({ x, base, children, how, choose }: { x: LibItem; base: str
     {x.guide && <section className="guide"><h2>{how}</h2><Rich text={x.guide} /></section>}</article>;
 }
 function GameLibrary({ s, open }: { s: State; open: string | null }) {
-  const id = s.game.id, lib = useLoad<GameItem[]>(() => api(`/games/${id}/library`), id), a = useAct(), stamp = `${s.tasks.filter((t) => t.status === 'approved').length}/${s.decisions.length}`;
+  const id = s.game.id, lib = useLoad<GameItem[]>(() => api(`/games/${id}/library`), id), a = useAct(), stamp = `${s.tasks.filter((t) => t.status === 'approved').length}/${s.decisions.map((d) => d.id)}`;
   useEffect(() => { lib.reload(); }, [stamp]); useStream((k) => { if (k === 'library' || k === 'open') lib.reload(); });
   if (lib.error) return <p className="error">{lib.error}</p>; if (!lib.data) return null;
   const items: LibItem[] = lib.data.map((x) => x.kind === 'model' ? { ...x, glb: `/games/${id}/models/${encodeURIComponent(x.id.slice(6))}.glb` } : x), x = items.find((i) => i.id === open);
@@ -731,7 +731,35 @@ function SellRows({ rows }: { rows: SellRow[] }) {
     <p className="muted small">{x.kind === 'pass' ? 'Pass, bought once' : 'Product, can be bought again and again'}{was && ', already on Roblox'}</p>{x.about !== undefined && <p>{x.about || 'The description is removed.'}</p>}</div>
     <div className="cost"><strong>{was && x.price ? `${robux(was.price)} → ${robux(x.price)}` : robux(x.price ?? was?.price)}</strong><p className="small">{x.onSale === undefined ? was?.onSale ? 'Stays for sale' : 'Stays not for sale' : x.onSale ? 'For sale right away' : was ? 'Taken off sale' : 'Not for sale yet'}</p></div></li>)}</ul>;
 }
+/** The orchestrator's clean-up of what is settled: old and new side by side, each change on its own. */
+function CleanUpCard({ q, plan }: { q: Question; plan: RulePlan }) {
+  const a = useAct(), [off, setOff] = useState<number[]>([]), [keep, setKeep] = useState<Record<string, number>>({}), [own, setOwn] = useState(''), n = plan.edits.length - off.length + Object.keys(keep).length;
+  return <section className="question tidy" aria-label="Clean-up of what is settled"><p className="from">The orchestrator asks</p><h3>{q.question}</h3><p className="muted small">Nothing changes until you accept. Untick what should stay as it is.</p>
+    {plan.edits.length > 0 && <ul className="tidy-list">{plan.edits.map((e, i) => <li key={i} className={off.includes(i) ? 'off' : ''}><label><input type="checkbox" checked={!off.includes(i)} disabled={a.busy} onChange={() => setOff((o) => o.includes(i) ? o.filter((x) => x !== i) : [...o, i])} /><strong>{e.text === null ? 'Remove' : e.old.length > 1 ? 'Merge' : 'Reword'}</strong> <span>{e.why}</span></label>
+      <div className="tidy-pair"><div><small>Now</small>{e.old.map((r) => <p key={r.id}>{r.text}</p>)}</div><div><small>After</small>{e.text === null ? <p className="muted">Gone</p> : <p>{e.text}</p>}</div></div></li>)}</ul>}
+    {plan.clashes.map((c, i) => <fieldset key={i} disabled={a.busy}><legend>These contradict each other</legend><p>{c.about}</p>{c.rules.map((r) => <label key={r.id}><input type="radio" name={`clash-${q.id}-${i}`} checked={keep[i] === r.id} onChange={() => setKeep((k) => ({ ...k, [i]: r.id }))} /><span>Keep only: {r.text}</span></label>)}<label><input type="radio" name={`clash-${q.id}-${i}`} checked={keep[i] === undefined} onChange={() => setKeep((k) => { const { [i]: _, ...rest } = k; return rest; })} /><span>Leave them for now</span></label></fieldset>)}
+    <div className="row"><button className="primary" disabled={a.busy || !n} onClick={() => a.act(() => api(`/questions/${q.id}/rules`, { take: plan.edits.map((_, i) => i).filter((i) => !off.includes(i)), keep }))}>Make {n} {n === 1 ? 'change' : 'changes'}</button><button disabled={a.busy} onClick={() => a.act(() => api(`/questions/${q.id}/close`, {}))}>Keep everything as it is</button></div>
+    <form className="row" onSubmit={(e) => { e.preventDefault(); if (own.trim()) a.act(() => api(`/questions/${q.id}`, { answer: own })); }}><input aria-label="Your own answer" placeholder="Or say what to change" value={own} onChange={(e) => setOwn(e.target.value)} /><button disabled={a.busy || !own.trim()}>Answer</button></form>{a.note}</section>;
+}
+function DeleteRule({ game, rule, close }: { game: number; rule: { id: number; text: string }; close: () => void }) {
+  const a = useAct(), box = useRef<HTMLDialogElement>(null); useEffect(() => { box.current?.showModal(); }, []);
+  return <dialog ref={box} className="ask-box" aria-labelledby="dr-h" onCancel={(e) => { e.preventDefault(); if (!a.busy) close(); }}><h2 id="dr-h">Delete this rule?</h2><blockquote>{rule.text}</blockquote>
+    <p>The orchestrator, agents and Reviewer stop following it. Those already working are told right away. This cannot be undone.</p>
+    <div className="row"><button className="danger" disabled={a.busy} onClick={() => a.act(async () => { await api(`/games/${game}/rules/delete`, rule); close(); })}>Delete rule</button><button disabled={a.busy} onClick={close}>Cancel</button></div>{a.note}</dialog>;
+}
+/** What was settled, which the owner can delete from. */
+function Settled({ s, ask }: { s: State; ask: (t: string) => void }) {
+  const a = useAct(), [gone, setGone] = useState<{ id: number; text: string } | null>(null), c = s.cleaned;
+  return <><h2>Settled about the game</h2>
+    {c && <p className="small tidy-back">Cleaned up {dayName(c.at).toLowerCase()}, {c.changes} {c.changes === 1 ? 'change' : 'changes'}. <button className="quiet" disabled={a.busy} onClick={() => a.act(() => api(`/games/${s.game.id}/rules/back`, { id: c.id }))}>Put the earlier list back</button></p>}{a.note}
+    {s.decisions.length ? <ul className="decisions">{s.decisions.map((d) => <li key={d.id}><span>{d.text}</span><button className="quiet" aria-label={`Delete rule: ${d.text}`} title="Delete this rule" onClick={() => setGone({ id: d.id, text: d.text })}><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 2l8 8M10 2l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg></button></li>)}</ul> : <p className="muted">Decisions you make in the chat are kept here, and every agent sees them.</p>}
+    {s.decisions.length > 2 && <button onClick={() => ask('Go through what is settled about the game and clean it up.')}>Ask for a clean-up</button>}
+    {gone && <DeleteRule game={s.game.id} rule={gone} close={() => setGone(null)} />}</>;
+}
 function QuestionCard({ q, from }: { q: Question; from: string }) {
+  const plan: RulePlan | undefined = q.action ? JSON.parse(q.action).rules : undefined; return plan ? <CleanUpCard q={q} plan={plan} /> : <PlainCard q={q} from={from} />;
+}
+function PlainCard({ q, from }: { q: Question; from: string }) {
   const [own, setOwn] = useState(''), a = useAct(), options: { label: string; detail?: string }[] = JSON.parse(q.options), sell: SellRow[] | undefined = q.action ? JSON.parse(q.action).sell : undefined;
   const send = (answer: string) => a.act(() => api(`/questions/${q.id}`, { answer }));
   return <section className="question" aria-label={`Question from ${from}`}>
@@ -778,8 +806,7 @@ function Chat({ s, stream, asks, draft, setDraft, pics, setPics }: { pics: strin
     <aside className="plan">
       <h2>In progress</h2>
       {active.length ? <ul className="mini">{active.map((t) => <li key={t.id}><a href={t.status === 'review' && !t.busy ? `#review/${t.id}` : `#agents/${t.id}`}><span className={`dot ${t.status}`} /><span><strong>{t.title}</strong><small>{statusOf(t)}{t.busy && <>, <Clock since={t.since} before={t.run_ms} /></>}</small></span></a></li>)}</ul> : <p className="muted">Nothing yet.</p>}
-      <h2>Settled about the game</h2>
-      {s.decisions.length ? <ul className="decisions">{s.decisions.map((d) => <li key={d.id}>{d.text}</li>)}</ul> : <p className="muted">Decisions you make in the chat are kept here, and every agent sees them.</p>}
+      <Settled s={s} ask={(t) => { setDraft(draft.trim() ? `${draft}\n${t}` : t); input.current?.focus(); }} />
     </aside>
   </div>;
 }

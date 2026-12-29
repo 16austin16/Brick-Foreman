@@ -5,7 +5,7 @@ export type TaskStatus = 'queued' | 'running' | 'checking' | 'waiting' | 'review
 export interface Game { id: number; name: string; path: string; session_id: string | null; provider: string | null; created: number; /** Its page on Roblox, as JSON (server/roblox.ts). */ roblox: string | null; /** Where it came from and its backup, as JSON (server/importing.ts), when it existed before. */ imported?: string | null }
 export interface Task {
   id: number; game_id: number; title: string; role: Role; brief: string; depends_on: string; status: TaskStatus;
-  line: string; session_id: string | null; base: string | null; inbox: string; cost: number; shot: string | null;
+  line: string; session_id: string | null; base: string | null; inbox: string; /** JSON list: what it hears with its next run, but does not start one for. */ notes: string; cost: number; shot: string | null;
   error: string | null; created: number; updated: number; run_ms: number; provider: string | null; styles: string; careful: number; check_cost: number;
   /** Id of the owner's own kind of agent that does it, or null for the standard Scripter or Modeler. */
   kind: string | null;
@@ -37,13 +37,14 @@ export function openDb(file: string) {
   CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, game_id INT, task_id INT, kind TEXT, text TEXT, image TEXT, created INT);
   CREATE INDEX IF NOT EXISTS events_task ON events(task_id, id);
   CREATE TABLE IF NOT EXISTS decisions(id INTEGER PRIMARY KEY, game_id INT, text TEXT, created INT);
+  CREATE TABLE IF NOT EXISTS rule_changes(id INTEGER PRIMARY KEY, game_id INT, kind TEXT, changes TEXT, created INT, undone INT DEFAULT 0);
   CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
   CREATE TABLE IF NOT EXISTS usage(id INTEGER PRIMARY KEY, game_id INT, task_id INT, who TEXT, name TEXT, provider TEXT, model TEXT, effort TEXT, session TEXT,
     cost REAL, input INT DEFAULT 0, cached INT DEFAULT 0, output INT DEFAULT 0, ms INT DEFAULT 0, created INT);
   CREATE INDEX IF NOT EXISTS usage_session ON usage(session);
   CREATE TABLE IF NOT EXISTS trend_snaps(id INTEGER PRIMARY KEY, created INT, players TEXT);`);
   // Columns that came later, for databases made by an earlier version.
-  for (const [table, name, type] of [['messages', 'pictures', `TEXT DEFAULT '[]'`], ['messages', 'page', 'INT'], ['games', 'provider', 'TEXT'], ['games', 'imported', 'TEXT'], ['tasks', 'provider', 'TEXT'], ['tasks', 'styles', `TEXT DEFAULT '[]'`], ['tasks', 'careful', 'INT DEFAULT 0'], ['reviews', 'method', 'TEXT'], ['reviews', 'details', 'TEXT'], ['questions', 'action', 'TEXT'], ['tasks', 'check_cost', 'REAL DEFAULT 0'], ['reviews', 'report', 'TEXT'], ['reviews', 'sent_back', 'INT DEFAULT 0'], ['tasks', 'kind', 'TEXT'], ['games', 'roblox', 'TEXT'], ['games', 'unread', 'TEXT'], ['tasks', 'pictures', 'TEXT'], ['reviews', 'pictures', 'TEXT'], ['reviews', 'note_pics', 'TEXT']])
+  for (const [table, name, type] of [['messages', 'pictures', `TEXT DEFAULT '[]'`], ['messages', 'page', 'INT'], ['games', 'provider', 'TEXT'], ['games', 'imported', 'TEXT'], ['tasks', 'provider', 'TEXT'], ['tasks', 'styles', `TEXT DEFAULT '[]'`], ['tasks', 'notes', `TEXT DEFAULT '[]'`], ['tasks', 'careful', 'INT DEFAULT 0'], ['reviews', 'method', 'TEXT'], ['reviews', 'details', 'TEXT'], ['questions', 'action', 'TEXT'], ['tasks', 'check_cost', 'REAL DEFAULT 0'], ['reviews', 'report', 'TEXT'], ['reviews', 'sent_back', 'INT DEFAULT 0'], ['tasks', 'kind', 'TEXT'], ['games', 'roblox', 'TEXT'], ['games', 'unread', 'TEXT'], ['tasks', 'pictures', 'TEXT'], ['reviews', 'pictures', 'TEXT'], ['reviews', 'note_pics', 'TEXT']])
     if (!db.prepare(`SELECT 1 FROM pragma_table_info('${table}') WHERE name='${name}'`).get()) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
   // Work from before usage was written down: only its price is known.
   if (fresh) db.exec(`INSERT INTO usage(game_id, task_id, who, name, provider, model, session, cost, ms, created) SELECT game_id, id, 'agent', CASE role WHEN 'modeler' THEN 'Modeler' ELSE 'Scripter' END, COALESCE(provider,'claude'), '', session_id, cost, run_ms, updated FROM tasks WHERE cost>0;

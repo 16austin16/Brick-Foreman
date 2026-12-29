@@ -109,3 +109,7 @@ dl{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}dt{font-size:13px;c
 .said-at{display:flex;gap:8px;align-items:baseline;font-size:13px;color:var(--soft)}.said-at strong{color:var(--ink);font-weight:650}.msg.user .said-at{justify-content:flex-end;font-size:12px}
 .day{display:flex;align-items:center;gap:12px;color:var(--soft);font-size:13px}.day::before,.day::after{content:"";flex:1;height:1px;background:var(--line)}
 .msg ol,.facts ol,.ev ol,details ol,.quote ol{margin:0;padding-left:24px}
+.decisions li{display:flex;gap:6px;align-items:start}.decisions li>span{flex:1;min-width:0;overflow-wrap:anywhere}.decisions li>button{flex:none;padding:5px}.decisions li svg{display:block;width:11px;height:11px}.decisions+button{margin-top:12px}.tidy-back{color:var(--soft);margin:0 0 8px}
+.tidy-list{list-style:none;margin:10px 0;padding:0;max-height:420px;overflow:auto;border-block:1px solid var(--line)}.tidy-list li{padding:11px 0}.tidy-list li+li{border-top:1px solid var(--line)}.tidy label{display:flex;gap:8px;align-items:baseline}.tidy label input{flex:none;width:auto}.tidy-list label span{color:var(--soft)}.tidy-list .off .tidy-pair{opacity:.5}
+.tidy-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:7px 0 0 24px}.tidy-pair small{color:var(--soft)}.tidy-pair p{margin:3px 0 6px;overflow-wrap:anywhere;font-size:14px}.tidy fieldset{border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin:10px 0}.tidy fieldset p{margin:0 0 6px}.tidy fieldset label{padding:4px 0}
+.tidy-back button{padding-inline:0}

@@ -17,8 +17,10 @@ export interface RunOptions {
 }
 export interface RunResult { ok: boolean; stopped: boolean; error?: string; /** The conversation to go on with is gone: Claude Code clears away old ones by itself. */ lost?: boolean; /** Of the whole session, earlier runs included. */ used?: Total; /** It ended because the plan's usage is used up. */ limit?: Limit; undelivered: string[] }
 /** When it is back, if they said so, and the one kind of model it is about. */
-export interface Limit { resets: number | null; only?: 'opus' | 'sonnet' }
-export const USED_UP = /(?:hit|reached) your [\w ,-]{0,40}limit|usage limit (?:has been )?(?:reached|exceeded)/i;
+export interface Limit { resets: number | null; only?: Family }
+type Family = 'opus' | 'sonnet' | 'fable';
+const family = (s: string) => /opus|sonnet|fable/i.exec(s)?.[0].toLowerCase() as Family | undefined;
+export const USED_UP = /(?:hit|reached) your [\w ,-]{0,40}limit|usage limit (?:has been )?(?:reached|exceeded)|out of (?:extra )?usage/i;
 export const GONE = /no conversation found|no rollout found/i;
 export interface RunHandle { push(text: string): boolean; stop(): void; done: Promise<RunResult> }
 export type Runner = (o: RunOptions) => RunHandle;
@@ -51,17 +53,25 @@ export async function claudeModels(program: ClaudeProgram): Promise<Model[]> {
 }
 
 /** How full the plan is, asked from Claude Code itself. Nothing is sent to a model. Null: no plan limits apply. */
+type ModelLimit = { display_name: string; utilization: number | null; resets_at: string | null };
+let known: ModelLimit[] = [];
+/** An empty list says there are none; a missing one says nothing. */
+export function singleModels(now: ModelLimit[] | undefined, at: number): ModelLimit[] { return known = now ?? known.filter((m) => m.resets_at && Date.parse(m.resets_at) > at); }
 export async function claudeLimits(program: ClaudeProgram): Promise<PlanLimit[] | null> {
   const abort = new AbortController(); let late: NodeJS.Timeout | undefined;
   try {
     const q = query({ prompt: (async function* (): AsyncGenerator<SDKUserMessage> { await new Promise<void>((ok) => abort.signal.addEventListener('abort', () => ok())); })(), options: { ...started(program), settingSources: [], tools: [], abortController: abort } });
     const u = await Promise.race([q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }), new Promise<never>((_, no) => { late = setTimeout(() => no(new Error('no answer')), 20_000); })]), l = u.rate_limits;
     if (!u.rate_limits_available) return null; if (!l) throw new Error('no answer');
-    return ([['Current 5 hours', l.five_hour], ['This week', l.seven_day], ['This week, Opus only', l.seven_day_opus], ['This week, Sonnet only', l.seven_day_sonnet], ...(l.model_scoped ?? []).map((m) => [`This week, ${m.display_name} only`, m] as const)] as const)
+    // Some answers come from Claude Code's memory and leave out the bars of single models, so those are remembered until they reset.
+    const listed = (l as { limits?: { kind: string; percent: number; resets_at: string | null; scope?: { model?: { display_name?: string } | null } | null }[] }).limits?.flatMap((x) => x.kind === 'weekly_scoped' && x.scope?.model?.display_name ? [{ display_name: x.scope.model.display_name, utilization: x.percent, resets_at: x.resets_at }] : []);
+    const single = singleModels(l.model_scoped?.length ? l.model_scoped : listed?.length ? listed : l.model_scoped, Date.now());
+    return ([['Current 5 hours', l.five_hour], ['This week', l.seven_day], ['This week, Opus only', l.seven_day_opus], ['This week, Sonnet only', l.seven_day_sonnet], ...single.map((m) => [`This week, ${m.display_name} only`, m] as const)] as const)
       .flatMap(([name, w]) => w && w.utilization !== null ? [{ name, percent: w.utilization, resets: w.resets_at }] : []);
   } finally { clearTimeout(late); abort.abort(); }
 }
 
+const only = (s: string) => { const f = family(s); return f ? { only: f } : {}; };
 export const claudeRunner = (program: ClaudeProgram): Runner => (o) => {
   const abort = new AbortController();
   const queue: string[] = [];
@@ -112,7 +122,7 @@ export const claudeRunner = (program: ClaudeProgram): Runner => (o) => {
           o.onEvent({ kind: 'session', id: m.session_id });
           for (const s of m.mcp_servers) if (s.status === 'failed') o.onEvent({ kind: 'problem', text: `Could not connect to ${s.name}` });
         } else if (m.type === 'rate_limit_event') {
-          const i = m.rate_limit_info; if (i.status === 'rejected') refused = { resets: i.resetsAt ? i.resetsAt * 1000 : null, ...(i.rateLimitType === 'seven_day_opus' ? { only: 'opus' as const } : i.rateLimitType === 'seven_day_sonnet' ? { only: 'sonnet' as const } : {}) };
+          const i = m.rate_limit_info; if (i.status === 'rejected') refused = { resets: i.resetsAt ? i.resetsAt * 1000 : null, ...only(i.rateLimitType === 'seven_day_overage_included' ? o.model : i.rateLimitType ?? '') };
         } else if (m.type === 'system' && m.subtype === 'compact_boundary') { o.onEvent({ kind: 'compacted' });
         } else if (m.type === 'stream_event') {
           if (m.event.type === 'content_block_delta' && m.event.delta.type === 'text_delta') o.onEvent({ kind: 'delta', text: m.event.delta.text });
@@ -143,7 +153,7 @@ export const claudeRunner = (program: ClaudeProgram): Runner => (o) => {
     } catch (e: any) { if (!stopped) error = e?.message ?? String(e); }
     if (error && /authenticat|not logged in|\/login|OAuth|invalid (x-)?api.key/i.test(error)) error = SIGNED_OUT;
     open = false; wake();
-    return { ok: !error && !stopped, stopped, error: stopped ? undefined : error, lost: !!o.resume && !stopped && GONE.test(error ?? ''), used, limit: error && !stopped && (refused || USED_UP.test(error)) ? refused ?? { resets: null } : undefined, undelivered: queue.splice(0) };
+    return { ok: !error && !stopped, stopped, error: stopped ? undefined : error, lost: !!o.resume && !stopped && GONE.test(error ?? ''), used, limit: error && !stopped && (refused || USED_UP.test(error)) ? { ...refused ?? { resets: null }, ...only(/your ([\w .-]*)limit/i.exec(error)?.[1] ?? '') } : undefined, undelivered: queue.splice(0) };
   })();
 
   return {
