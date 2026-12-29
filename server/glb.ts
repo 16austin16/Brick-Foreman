@@ -7,7 +7,7 @@ const jpeg = createRequire(import.meta.url)('./vendor/jpeg-decoder.cjs') as (b: 
 export interface Image { w: number; h: number; rgba: Buffer }
 export interface Mesh { verts: number[]; normals: number[]; uvs: number[]; tris: number[] }
 /** at: middle of the mesh in the model; pivot: where its own origin is, seen from that middle. */
-export interface Piece { name: string; key: string; at: number[]; pivot: number[]; color: number[]; metal: boolean; transparency: number; doubleSided: boolean; alpha: boolean; maps: Partial<Record<'color' | 'normal' | 'roughness' | 'metalness', string>> }
+export interface Piece { name: string; /** The object in the .glb it is a piece of, and what its material is called there. */ object: string; look: string; key: string; at: number[]; pivot: number[]; color: number[]; metal: boolean; transparency: number; doubleSided: boolean; alpha: boolean; maps: Partial<Record<'color' | 'normal' | 'roughness' | 'metalness', string>> }
 export interface Model { pieces: Piece[]; meshes: Map<string, Mesh>; images: Map<string, Image> }
 export const MAX_TRIS = 20_000, MAX_IMAGE = 1024;
 
@@ -96,7 +96,7 @@ export function readGlb(b: Buffer): Model {
     return pixels.get(i);
   };
   const keep = (im: Image) => { const key = sha(`${im.w}x${im.h}`, im.rgba); images.set(key, im); return key; };
-  const looks = new Map<number, Omit<Piece, 'name' | 'key' | 'at' | 'pivot'>>();
+  const looks = new Map<number, Omit<Piece, 'name' | 'object' | 'look' | 'key' | 'at' | 'pivot'>>();
   const look = (i = -1) => {
     if (looks.has(i)) return looks.get(i)!;
     const m = j.materials?.[i] ?? {}, p = m.pbrMetallicRoughness ?? {}, [r, g, bl, a] = p.baseColorFactor ?? [1, 1, 1, 1], maps: Piece['maps'] = {}, base = texture(p.baseColorTexture), nor = texture(m.normalTexture), mr = texture(p.metallicRoughnessTexture);
@@ -141,7 +141,7 @@ export function readGlb(b: Buffer): Model {
       const lo = [0, 1, 2].map((c) => pos.reduce((v, p) => Math.min(v, p[c]), Infinity)), hi = [0, 1, 2].map((c) => pos.reduce((v, p) => Math.max(v, p[c]), -Infinity)), mid = lo.map((v, c) => (v + hi[c]) / 2);
       for (const p of pos) mesh.verts.push(...p.map((v, c) => r5(v - mid[c])));
       const key = sha(JSON.stringify(mesh)), taken = pieces.filter((p) => p.name === label || p.name.startsWith(`${label}_`)).length; meshes.set(key, mesh);
-      pieces.push({ name: taken ? `${label}_${taken + 1}` : label, key, at: mid.map(r5), pivot: [12, 13, 14].map((k, c) => r5(m[k] - mid[c])), ...look(pr.material) });
+      pieces.push({ name: taken ? `${label}_${taken + 1}` : label, object: label, look: j.materials?.[pr.material]?.name ?? '', key, at: mid.map(r5), pivot: [12, 13, 14].map((k, c) => r5(m[k] - mid[c])), ...look(pr.material) });
     }
     for (const c of node.children ?? []) walk(c, m, depth + 1);
   };

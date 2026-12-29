@@ -372,6 +372,7 @@ local function putMap(m: any)
 end
 
 -- ------------------------------------------------------------------ models
+local arrange = (function() __ARRANGE__ end)()
 local function shelf(): Instance
 	local f = ReplicatedStorage:FindFirstChild("Models")
 	if not f then
@@ -387,6 +388,12 @@ local function findModels()
 	local stands = {} -- put in the world by the app, which needs the model on the shelf
 	for _, p in if latest and latest.placed then latest.placed else {} do stands[p.model] = true end
 	for _, m in if latest then latest.models else {} do
+		if m.to then -- goes in as parts, each where the game's code looks for it
+			local here, others = arrange.look(m.to, m.key)
+			m.others = others
+			if m.old and not ServerStorage:GetAttribute(NOT_HERE) then if here == 0 then assumed += 1 end elseif here < #m.to then table.insert(waiting, m) end
+			continue
+		end
 		local have = f and f:FindFirstChild(m.name)
 		if m.old and (have or not stands[m.name]) and not (have and have:GetAttribute(MODEL)) and not ServerStorage:GetAttribute(NOT_HERE) then
 			assumed += 1
@@ -457,11 +464,53 @@ local function editableMesh(d: any): any
 	return mesh
 end
 local MAPS = { color = "ColorMapContent", normal = "NormalMapContent", roughness = "RoughnessMapContent", metalness = "MetalnessMapContent" }
+local function surfaceOf(part: any, m: any, mark: string, pc: any, label: string)
+	if not next(pc.maps) then return end
+	local look = Instance.new("SurfaceAppearance")
+	for kind, image in pairs(pc.maps) do
+		local asset = upload(image, label .. " " .. kind, Enum.AssetType.Image, function()
+			local d = must(get("/image", { game = mark, key = m.key, part = image }))
+			local im = AssetService:CreateEditableImage({ Size = Vector2.new(d.w, d.h) })
+			im:WritePixelsBuffer(Vector2.zero, Vector2.new(d.w, d.h), decode(d.rgba))
+			return im
+		end)
+		local surface: any = look
+		surface[MAPS[kind]] = Content.fromUri("rbxassetid://" .. tostring(asset))
+	end
+	look.AlphaMode = if pc.alpha then Enum.AlphaMode.Transparency else Enum.AlphaMode.Overlay
+	look.Parent = part
+end
 
+-- what is on Roblox now, so agents' test copies can show it while playing
+local function tellAdded(mark: string, ids: { string })
+	for i = 1, #ids, 40 do get("/added", { game = mark, ids = table.concat(ids, ",", i, math.min(#ids, i + 39)) }) end
+end
 -- uploads everything first; the place only changes once all of it worked
-local function buildModel(m: any): Model
+local function buildParts(m: any, mark: string, groups: { any }): { any }
+	local total, at, ids, made = 0, 0, {}, {}
+	local function count(g: any) total += #g.pieces for _, c in g.models do count(c) end end
+	for _, g in groups do count(g) end
+	for _, g in groups do
+		local model = arrange.build(g, function(pc)
+			at += 1
+			note = "Adding " .. m.name .. " (" .. at .. " of " .. total .. ")"
+			render()
+			local id = upload(pc.key, m.name .. " " .. pc.object, Enum.AssetType.Mesh, function() return editableMesh(must(get("/mesh", { game = mark, key = m.key, part = pc.key }))) end)
+			table.insert(ids, pc.key .. ":" .. string.format("%d", id))
+			local part = AssetService:CreateMeshPartAsync(Content.fromAssetId(id), { CollisionFidelity = (Enum.CollisionFidelity :: any)[pc.shape] })
+			surfaceOf(part, m, mark, pc, m.name .. " " .. pc.object)
+			return part
+		end)
+		table.insert(made, { group = g, model = model })
+	end
+	tellAdded(mark, ids)
+	return made
+end
+local function buildModel(m: any): any
 	local mark = ServerStorage:GetAttribute(MARK) :: string
 	local data = must(get("/model", { game = mark, key = m.key }))
+	if data.groups then return buildParts(m, mark, data.groups) end
+	local ids = {}
 	local model = Instance.new("Model")
 	model.Name = m.name
 	for i, pc in data.pieces do
@@ -469,6 +518,7 @@ local function buildModel(m: any): Model
 		render()
 		local label = m.name .. " " .. pc.name
 		local id = upload(pc.key, label, Enum.AssetType.Mesh, function() return editableMesh(must(get("/mesh", { game = mark, key = m.key, part = pc.key }))) end)
+		table.insert(ids, pc.key .. ":" .. string.format("%d", id))
 		local part = AssetService:CreateMeshPartAsync(Content.fromAssetId(id))
 		part.Name = pc.name
 		part.Anchored = true
@@ -479,23 +529,10 @@ local function buildModel(m: any): Model
 		part.Transparency = pc.transparency
 		pcall(function() (part :: any).DoubleSided = pc.doubleSided end)
 		part:SetAttribute(PIECE, true)
-		if next(pc.maps) then
-			local look = Instance.new("SurfaceAppearance")
-			for kind, image in pairs(pc.maps) do
-				local asset = upload(image, label .. " " .. kind, Enum.AssetType.Image, function()
-					local d = must(get("/image", { game = mark, key = m.key, part = image }))
-					local im = AssetService:CreateEditableImage({ Size = Vector2.new(d.w, d.h) })
-					im:WritePixelsBuffer(Vector2.zero, Vector2.new(d.w, d.h), decode(d.rgba))
-					return im
-				end)
-				local surface: any = look
-				surface[MAPS[kind]] = Content.fromUri("rbxassetid://" .. tostring(asset))
-			end
-			look.AlphaMode = if pc.alpha then Enum.AlphaMode.Transparency else Enum.AlphaMode.Overlay
-			look.Parent = part
-		end
+		surfaceOf(part, m, mark, pc, label)
 		part.Parent = model
 	end
+	tellAdded(mark, ids)
 	model.WorldPivot = CFrame.new() -- the model's own origin, usually the middle of its underside
 	model:SetAttribute(MODEL, m.key)
 	return model
@@ -508,6 +545,10 @@ local function addModels()
 		local ok, made = pcall(buildModel, m)
 		if ok then
 			local placed = record("Add " .. m.name, function()
+				if m.to then
+					for _, x in made do arrange.put(x.group, x.model, m.key) end
+					return true
+				end
 				local old = shelf():FindFirstChild(m.name)
 				if old then
 					-- scripts and other things the owner put on the old version move along
@@ -616,10 +657,13 @@ render = function()
 	row("TextLabel", if latest then latest.name else "Connecting", true)
 	if note ~= "" then row("TextLabel", note) elseif latest then row("TextLabel", "In sync. Work you approve goes in by itself. Save the place as usual.") end
 	if #waiting > 0 then
-		local names = {}
-		for _, m in waiting do table.insert(names, m.name) end
+		local names, whole, others = {}, 0, 0
+		for _, m in waiting do
+			table.insert(names, if m.to then m.name .. " (" .. #m.to .. " parts)" else m.name)
+			if m.to then others += m.others or 0 else whole += 1 end
+		end
 		row("TextLabel", "New models: " .. table.concat(names, ", "), true)
-		row("TextLabel", "They go into ReplicatedStorage, Models. Their meshes and pictures are uploaded to your Roblox account. If the game does not need some of them, say so in Brick Foreman, under Open game in Studio.")
+		row("TextLabel", (if whole == #waiting then "They go into ReplicatedStorage, Models." elseif whole == 0 then "Their parts go where your game's code looks for them." else "They go into ReplicatedStorage, Models, and the ones with parts go where your game's code looks for them.") .. (if others > 0 then " " .. others .. (if others == 1 then " model that is there already is" else " models that are there already are") .. " replaced. It is one step in Undo until you close Studio." else "") .. " Their meshes and pictures are uploaded to your Roblox account. If the game does not need some of them, say so in Brick Foreman, under Open game in Studio.")
 		if not busy then row("TextButton", if #waiting == 1 then "Add 1 model" else "Add " .. #waiting .. " models").Activated:Connect(addModels) end
 	end
 	for _, m in maps do

@@ -4,7 +4,7 @@ import { markedProject, outside, withLighting } from './studio.ts';
 import { execFile } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { homedir } from 'node:os';
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { z } from 'zod';
 import type { Config } from './config.ts';
@@ -34,7 +34,9 @@ import { MAX_SECONDS, MAX_VIDEOS, record as recordVideo } from './video.ts';
 import { keepUp } from './importing.ts';
 import { starterFiles } from './starter.ts';
 import { PLACEMENTS, checkPlacements, describe as describeWorld, placeable, placementsIn, withStandIns, world } from './placing.ts';
-import { SOURCES, gameModels, openModels, type Models } from './models.ts';
+import { SOURCES, gameModels, inParts, openModels, type Models } from './models.ts';
+import { arrange, goesTo, isPartsFile, partsFile, readParts, whereTo } from './arrange.ts';
+import { readGlb } from './glb.ts';
 import { openStyles, type Style, type Styles } from './styles.ts';
 import type { TrendsApi } from './trends.ts';
 import type { VertexForge } from './vforge.ts';
@@ -140,6 +142,12 @@ export class Engine extends EventEmitter {
   }
   /** The pictures the owner added when asking for a change. */
   private notePics(r: Review, gameId: number) { return (JSON.parse(r.note_pics || '[]') as string[]).map((p) => join(this.pictureDir(gameId), p)); }
+  /** A picture an agent will be able to open: its own copy has it, get_big_files brings it, or the owner pasted it. */
+  private reference(gameId: number, path: string) {
+    const root = this.game(gameId).path, pasted = this.pictureDir(gameId), full = isAbsolute(path) ? path : join(root, path), f = inside(root, full) ?? (existsSync(pasted) ? inside(pasted, full) : null);
+    if (!f || !statSync(f, { throwIfNoEntry: false })?.isFile()) throw new Error(`There is no picture ${path}.`); if (!/\.(png|jpe?g|webp|gif)$/i.test(f)) throw new Error(`${path} is not a picture.`);
+    return inside(root, full) ? relative(realpathSync(root), realpathSync(f)).replaceAll('\\', '/') : f;
+  }
   /** Folders outside its own copy that an agent may look at: the pictures of its styles, and what the owner pasted. */
   private lookable(t: Task) { return [...this.taskStyles(t).map((s) => this.styles.dir(s.id)), this.pictureDir(t.game_id)]; }
   private say(gameId: number, role: 'user' | 'assistant' | 'app', text: string, pictures: string[] = [], /** The pictures were made for the game's Roblox page. */ page = false) {
@@ -402,14 +410,17 @@ export class Engine extends EventEmitter {
       ...this.ruleTools(gameId),
       { name: 'create_task', description: 'Give one reviewable piece of work to an agent. It starts by itself when an agent is free and everything in depends_on is approved.',
         schema: { title: z.string().max(80), agent: z.string().max(60).describe('scripter, modeler, or the id of another agent of the owner'), brief: z.string().describe('Complete instructions; the agent sees only this, the saved decisions and the approved files'), depends_on: z.array(z.number().int()).default([]),
-          styles: z.array(z.string()).default([]).describe('Ids of saved styles to follow'), careful: z.boolean().default(false).describe('Think much longer; for complicated models') },
-        run: ({ title, agent, brief, depends_on, styles, careful }) => {
+          styles: z.array(z.string()).default([]).describe('Ids of saved styles to follow'), careful: z.boolean().default(false).describe('Think much longer; for complicated models'),
+          references: z.array(z.string()).max(40).default([]).describe('Pictures of the real thing to model: paths in the project, or full paths of pictures the owner pasted. You looked at each one.'), no_references: z.string().max(300).default('').describe('Only for a complicated model without pictures: why none are needed, such as "made up, nothing real to copy", or that the owner said to start without') },
+        run: ({ title, agent, brief: text, depends_on, styles, careful, references = [], no_references = '' }) => {
           const used = (styles as string[]).map((id) => this.styles.get(id));
           for (const x of depends_on) if (['denied', 'undone'].includes(mine(x).status)) throw new Error(`Task ${x} was ${mine(x).status}, so nothing can depend on it.`);
           const want = String(agent).trim().toLowerCase(), crew = this.settings.get().crew, kind = crew.find((k) => k.id === want || k.name.toLowerCase() === want), role = kind?.role ?? want;
           if (role !== 'scripter' && role !== 'modeler') throw new Error(`There is no agent "${agent}". There are: ${['scripter', 'modeler', ...crew.map((k) => k.id)].join(', ')}.`);
-          const now = Date.now();
-          const id = db.run('INSERT INTO tasks(game_id, title, role, kind, brief, depends_on, styles, careful, created, updated) VALUES(?,?,?,?,?,?,?,?,?,?)', gameId, title, role, kind?.id ?? null, brief, JSON.stringify(depends_on), JSON.stringify(styles), careful || used.some((x) => x.careful) ? 1 : 0, now, now);
+          const real = [...new Set((references as string[]).map((p) => this.reference(gameId, p)))], slow = careful || used.some((x) => x.careful);
+          if (role === 'modeler' && slow && !real.length && !no_references.trim()) throw new Error('This is a complicated model and there are no pictures of the real thing with it. Nobody here can look one up. Find pictures in the project or ask the owner for them with ask_owner, saying which views are missing, and pass them in references. If it is made up, or the owner said to start without, say so in no_references.');
+          const brief = real.length ? `${text}\n\nPictures of the real thing. Open every one with Read before you start, and compare your work with them. One that is not in your folder comes with get_big_files:\n${real.map((p) => `- ${p}`).join('\n')}` : text, now = Date.now();
+          const id = db.run('INSERT INTO tasks(game_id, title, role, kind, brief, depends_on, styles, careful, created, updated) VALUES(?,?,?,?,?,?,?,?,?,?)', gameId, title, role, kind?.id ?? null, brief, JSON.stringify(depends_on), JSON.stringify(styles), slow ? 1 : 0, now, now);
           this.changed(gameId); setImmediate(() => this.tick());
           return `Created task ${id}.`;
         } },
@@ -892,6 +903,11 @@ export class Engine extends EventEmitter {
     if (last?.sha === sha) throw new Error('Nothing changed since the last version you submitted.');
     const checks: string[] = [];
     for (const f of files.filter((x) => x.status !== 'D' && /\.glb$/i.test(x.path))) checks.push(`${f.path.split('/').pop()}: ${glbInfo(join(dir, f.path))}`);
+    const lists = new Set(files.filter((x) => x.status !== 'D' && (isPartsFile(x.path) || /\.glb$/i.test(x.path))).map((x) => x.path.replace(/(\.parts\.json|\.glb)$/i, '.glb')));
+    for (const f of lists) { // the list may be new for a model whose large file is not in this copy
+      const here = join(dir, f), glb = existsSync(here) ? here : join(this.game(t.game_id).path, f); if (!existsSync(partsFile(here))) continue; if (!existsSync(glb)) throw new Error(`${partsFile(f)} belongs to ${basename(f)}, which does not exist.`);
+      const text = readFileSync(partsFile(here), 'utf8'), name = basename(partsFile(f)), groups = arrange(name, readParts(name, text), readGlb(readFileSync(glb)).pieces); checks.push(`${basename(f, '.glb')} goes into the game in parts: ${whereTo(groups)}`);
+    }
     if (t.role === 'modeler' && !checks.length) { // sometimes pictures of models are the whole job
       const made = files.filter((x) => x.status !== 'D' && x.path.startsWith(`${IMAGES}/`)).flatMap((x) => { const size = imageSize(readFileSync(join(dir, x.path))); return size ? [`${basename(x.path)}: ${size[0]} by ${size[1]}`] : []; });
       if (!made.length) throw new Error(`No .glb file was exported into the project folder. If the brief asks only for pictures, put them in ${IMAGES} as .png or .jpg.`); checks.push('Pictures only, no 3D model', ...made);
@@ -1087,11 +1103,12 @@ export class Engine extends EventEmitter {
     const own = join(game.path, `${basename(game.path)}.rbxl`), map: 'files' | 'copy' | 'none' = !game.imported ? 'files' : existsSync(own) ? 'copy' : 'none', { tests } = this.d;
     await this.buildLit(dir, `${out}.rbxlx`, game.path); const raw = readFileSync(`${out}.rbxlx`, 'utf8'), { xml, found } = tests && withSaves ? withTestSaves(raw, { url: tests.url, key: tests.saves.key(slot) }) : { xml: raw, found: false };
     let stands: Stands | undefined; if (tests && (models || map === 'copy')) try {
-      const files = [...gameModels(dir), ...gameModels(game.path)], list = placementsIn(dir), used = files.filter((f, i) => files.findIndex((x) => x.name === f.name) === i && list.some((p) => p.model === f.name)), keys = tests.saves.offer(slot, used.map((f) => f.path));
-      if (list.length || existsSync(join(game.path, PLACEMENTS))) stands = { url: tests.url, key: tests.saves.key(slot), placed: list.flatMap(({ name, model, cf, scale, as }) => { const f = used.find((x) => x.name === model); return f ? [{ name, model, key: keys.get(f.path)!, cf, scale, as }] : []; }) };
+      const files = [...gameModels(dir), ...gameModels(game.path)].filter((f, i, all) => all.findIndex((x) => x.name === f.name) === i), split = files.filter((f) => { try { return inParts(f) && goesTo(f.path); } catch { return false; } }); // a list with a mistake: handing in says so
+      const list = placementsIn(dir), used = files.filter((f) => !split.includes(f) && list.some((p) => p.model === f.name)), keys = tests.saves.offer(slot, [...used, ...split].map((f) => f.path));
+      if (list.length || split.length || existsSync(join(game.path, PLACEMENTS))) stands = { url: tests.url, key: tests.saves.key(slot), placed: list.flatMap(({ name, model, cf, scale, as }) => { const f = used.find((x) => x.name === model); return f ? [{ name, model, key: keys.get(f.path)!, cf, scale, as }] : []; }), ...(split.length && { parts: split.map((f) => ({ name: f.name, file: keys.get(f.path)!, key: f.key, to: goesTo(f.path)! })) }) };
     } catch { /* handing in says what is wrong with the list */ }
     const maps = await mapChanges(dir), anims = await animations(dir);
-    if (map !== 'copy') { if (found) writeFileSync(`${out}.rbxlx`, xml); if (!stands?.placed.length && !maps.length && !anims.length && !quiet) return { path: `${out}.rbxlx`, saves: found, map, file: own }; writeFileSync(`${out}.luau`, placeScript(name, [], [], false, stands, maps, quiet, anims)); return { path: `${out}.rbxlx`, script: `${out}.luau`, saves: found, map, file: own }; }
+    if (map !== 'copy') { if (found) writeFileSync(`${out}.rbxlx`, xml); if (!stands?.placed.length && !stands?.parts && !maps.length && !anims.length && !quiet) return { path: `${out}.rbxlx`, saves: found, map, file: own }; writeFileSync(`${out}.luau`, placeScript(name, [], [], false, stands, maps, quiet, anims)); return { path: `${out}.rbxlx`, script: `${out}.luau`, saves: found, map, file: own }; }
     await this.buildLit(game.path, `${out}-before.rbxlx`); const before = readPlace(readFileSync(`${out}-before.rbxlx`, 'utf8')).items; for (const f of [`${out}-before.rbxlx`, `${out}.rbxlx`]) rmSync(f, { force: true });
     copyFileSync(own, `${out}.rbxl`); writeFileSync(`${out}.luau`, placeScript(name, readPlace(xml).items, before, found, stands, maps, quiet, anims));
     return { path: `${out}.rbxl`, script: `${out}.luau`, saves: found, map, saved: statSync(own).mtimeMs, file: own };

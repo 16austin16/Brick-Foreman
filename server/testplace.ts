@@ -5,6 +5,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { join } from 'node:path';
+import { arranged, arrangeLuau } from './arrange.ts';
 import type { Item } from './place.ts';
 import { keyOf } from './models.ts';
 import { readGlb, type Model } from './glb.ts';
@@ -31,12 +32,18 @@ export function withTestSaves(xml: string, access: { url: string; key: string })
 /** Scripts that are in one tree and not in the other, as paths. */
 function scripts(items: Item[]) { const out = new Map<string, string[]>(), walk = (l: Item[], at: string[]) => { for (const x of l) { const p = [...at, x.n]; if (x.s !== undefined) out.set(p.join('\0'), p); walk(x.k, p); } }; for (const s of items) walk(s.k, [s.c]); return out; }
 /** Models standing in the world, and where Studio gets their real shapes. */
-export interface Stands { url: string; key: string; placed: { name: string; model: string; key: string; cf: number[]; scale: number; as: string }[] }
+export interface Stands { url: string; key: string; placed: { name: string; model: string; key: string; cf: number[]; scale: number; as: string }[]; /** Models that go in as parts: `file` finds the .glb, `key` is what the plugin marks them with, `to` where they go. */ parts?: { name: string; file: string; key: string; to: string[][] }[] }
 /** What Studio runs in a copy of the owner's place to turn it into this version. */
 export function placeScript(name: string, items: Item[], approved: Item[], saves: boolean, stands?: Stands, maps: { name: string; key: string; changes: any[] }[] = [], /** No sound, for the copies of agents. */ quiet = false, anims: Anim[] = []) {
   const now = scripts(items), json = JSON.stringify({ name, items, gone: [...scripts(approved)].filter(([k]) => !now.has(k)).map(([, p]) => p), saves: saves && SAVES, stands, maps: maps.map(({ name, key, changes }) => ({ name, key, changes })), ...(quiet && { quiet: file('./mute.luau') }), ...(anims.length && { anims: anims.map(forStudio) }) });
   let eq = '='; while (json.includes(`]${eq}]`) || json.endsWith(`]${eq}`)) eq += '=';
-  return file('./test-place.luau').replace('__MAPS__', mapApply).replace('__ANIMATE__', makeAnimation).replace('__WORK__', () => `[${eq}[${json}]${eq}]`);
+  return file('./test-place.luau').replace('__MAPS__', mapApply).replace('__ARRANGE__', arrangeLuau).replace('__ANIMATE__', makeAnimation).replace('__WORK__', () => `[${eq}[${json}]${eq}]`);
+}
+
+/** Shapes the owner's plugin put on Roblox, by what is in them. Only numbers and fingerprints. */
+export function uploaded(dataDir: string) {
+  const path = join(dataDir, 'uploaded.json'), all = (): Record<string, number> => { try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return {}; } };
+  return { all, add(list: string) { const now = all(); let more = false; for (const x of list.split(',')) { const m = /^([0-9a-f]{8,64}):(\d{1,18})$/.exec(x); if (m && now[m[1]] !== Number(m[2])) { now[m[1]] = Number(m[2]); more = true; } } if (more) { mkdirSync(dataDir, { recursive: true }); writeFileSync(`${path}.new`, JSON.stringify(now)); renameSync(`${path}.new`, path); } } };
 }
 
 /** One set of saves: the owner's own progress in a game, the test player they picked, or what one agent's test saved. */
@@ -63,7 +70,11 @@ export function testSaves(dataDir: string, secret: string, changed: () => void =
       if (want) {
         const path = offered.get(id)?.get(want), part = q.get('part') ?? ''; if (!path) return say(404, { error: 'No such model' });
         try { if (opened?.key !== want) opened = { key: want, model: readGlb(readFileSync(path)) }; } catch (e: any) { return say(422, { error: e.message }); }
-        const { pieces, meshes, images } = opened.model, im = images.get(part); return part === '' ? say(200, { pieces }) : meshes.has(part) ? say(200, meshes.get(part)) : im ? say(200, { w: im.w, h: im.h, rgba: im.rgba.toString('base64') }) : say(404, { error: 'No such part' });
+        const { pieces, meshes, images } = opened.model, im = images.get(part); if (part === '') {
+          const ids = uploaded(dataDir).all(), on = <T extends { key: string }>(p: T) => ids[p.key] ? { ...p, asset: ids[p.key] } : p; let groups; try { groups = arranged(path, pieces); } catch (e: any) { return say(422, { error: e.message }); }
+          return say(200, groups ? { groups: groups.map((g) => ({ ...g, pieces: g.pieces.map(on), models: g.models.map((m) => ({ ...m, pieces: m.pieces.map(on) })) })) } : { pieces: pieces.map(on) });
+        }
+        return  meshes.has(part) ? say(200, meshes.get(part)) : im ? say(200, { w: im.w, h: im.h, rgba: im.rgba.toString('base64') }) : say(404, { error: 'No such part' });
       }
       if (req.method === 'GET') return say(200, { stores: read(id) }); if (req.method !== 'POST') return say(405, { error: 'Unknown request' });
       const parts: Buffer[] = []; let size = 0; for await (const c of req) { size += c.length; if (size > MAX) return say(413, { error: 'Too much at once' }); parts.push(c); }

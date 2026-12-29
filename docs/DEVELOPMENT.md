@@ -37,6 +37,15 @@ A game is a Rojo project with git history. Each task gets its own git worktree i
 - The plugin copies them from ReplicatedStorage.Models to Workspace.PlacedModels. It moves one again only when the game has a new place for it. One the owner deleted stays away, and one the owner changed is left to them when the game no longer has it.
 - Places for trying a version have grey blocks instead, since the meshes only exist in the owner's Roblox account. The approved place never has those blocks.
 
+## Models that go in as parts
+
+`Assets/Models/<Name>/<Name>.parts.json` beside a .glb says which models it becomes: names, folders in ReplicatedStorage or ServerStorage, attributes, Roblox materials and collisions. The format is in the Modeler's instructions in `server/prompts.ts`. Code: `server/arrange.ts` reads and checks it, `server/arrange.luau` builds it, for the plugin and for test copies; tests: `test/studio.test.ts`, `test/studio-scenario.luau`.
+
+- Handing in fails with a list of every mistake, such as an object that is in no model.
+- Clicking Add replaces models with the same name in those folders, also ones that did not come from the app. It is one step in Undo.
+- The plugin tells the app which shapes are on Roblox (`data/uploaded.json`). Test copies use those, so they also show while playing. Shapes that were not added yet only show in Edit.
+- `create_task` refuses a complicated model without `references`, pictures of the real thing, unless the orchestrator says why none are needed.
+
 ## Agents in Studio
 
 Code: `server/desk.ts`; tests: `test/desk.test.ts`. Each agent gets its own Studio window with its own version, up to the number of agents that may work at once. Windows are started one after another, because two that start at the same moment get in each other's way and one never connects. Once open, they are used at the same time. When less than about 7 GB of memory is free, the next agent waits. The places are not published, so DataStores, purchases and web requests do not work there.

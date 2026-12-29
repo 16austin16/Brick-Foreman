@@ -477,6 +477,16 @@ test('a model is only handed in with its editable file, and the library keeps th
   await x.engine.keep(game.id, 'model-Cup'); const m = x.engine.models.list()[0]; assert.deepEqual(m.editable, ['blend']); assert.equal(readFileSync(x.engine.models.source(m.id), 'utf8'), 'the same');
 });
 
+test('a complicated model needs pictures of the real thing, which its agent gets to see', async () => {
+  const x = setup(async (o, use) => { write(o, 'a.txt', 'x'); await use('submit_for_review', SUB); }), game = await x.engine.createGame('Test Cars'); x.engine.chat(game.id, 'hi'); assert.match(x.runs[0].system, /nobody can look up what a real thing looks like/);
+  const make = (more: object, agent = 'modeler') => x.runs[0].tools.find((t) => t.name === 'create_task')!.run({ title: 'Viper', agent, brief: 'A car', depends_on: [], styles: [], careful: true, ...more }) as Promise<string>, briefs = () => x.db.all<any>('SELECT brief FROM tasks ORDER BY id').map((t) => t.brief);
+  await assert.rejects(async () => make({}), /no pictures of the real thing/); await assert.rejects(async () => make({ references: ['Assets/Reference/no.png'] }), /There is no picture/); await assert.rejects(async () => make({ references: [join(x.cfg.dataDir, 't.db')] }), /There is no picture/);
+  const own = join(game.path, 'Assets', 'Reference', 'viper_front.jpg'); mkdirSync(dirname(own), { recursive: true }); writeFileSync(own, 'jpg'); const pasted = join(x.engine.pictureDir(game.id), 'side.png'); mkdirSync(dirname(pasted), { recursive: true }); writeFileSync(pasted, 'png');
+  await make({ references: [own, 'Assets/Reference/viper_front.jpg', pasted] }); assert.deepEqual(briefs()[0].split('\n').slice(-2), ['- Assets/Reference/viper_front.jpg', `- ${pasted}`], 'once each, the way the agent can open them');
+  await make({ no_references: 'made up' }); await make({ careful: false }); await make({}, 'scripter'); assert.deepEqual(briefs().slice(1), ['A car', 'A car', 'A car']);
+  await Promise.all([[1, 'failed'], [2, 'failed'], [3, 'failed'], [4, 'review']].map(([id, s]) => x.until(id as number, s as string))); // Vertex Forge is not open here
+});
+
 test('every agent with nothing to do is listed, and one that works or waits for an answer is not', async () => {
   const x = setup(async (o, use, stopped) => { if (/Ask/.test(o.prompt)) { await use('ask_owner', { question: 'Red?', options: [] }); return; } await stopped; }, { maxAgents: 4 }), game = await x.engine.createGame('One'), other = await x.engine.createGame('Two'), names = () => x.engine.state(game.id).idle.map((i) => i.name);
   assert.deepEqual(names(), ['Scripter', 'Modeler']); x.engine.setSettings({ review: true }); x.engine.saveKind({ name: 'Car coder', role: 'scripter', about: 'Cars', count: 3, provider: 'claude', model: 'claude-sonnet-5-6', effort: 'high' });

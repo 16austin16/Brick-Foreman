@@ -1,6 +1,7 @@
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
+import { goesTo, keyWith, partsFile, partsText } from './arrange.ts';
 import type { Db } from './db.ts';
 import { slug } from './slug.ts';
 import { addPictures, picturesIn, setCover } from './styles.ts';
@@ -22,10 +23,12 @@ export function gameModels(game: string): GameModel[] {
   const base = join(game, 'Assets', 'Models'), found: GameModel[] = [];
   for (const f of existsSync(base) ? readdirSync(base, { recursive: true, encoding: 'utf8' }).sort() : []) {
     const name = basename(f).replace(/\.glb$/i, ''), path = join(base, f);
-    if (/\.glb$/i.test(f) && !found.some((m) => m.name === name)) found.push({ name, path, key: keyOf(path) });
+    if (/\.glb$/i.test(f) && !found.some((m) => m.name === name)) found.push({ name, path, key: keyWith(keyOf(path), partsText(path)) });
   }
   return found;
 }
+/** Goes into the game in parts, so it cannot stand in the world as one model. */
+export const inParts = (m: GameModel) => { try { return goesTo(m.path) !== null; } catch { return true; } };
 
 /** Models an imported game had already. Its place has them too, wherever its own code looks for them, so Studio is not asked to add them. Worked out once: later changes make a model new. */
 export function modelsBefore(db: Db, game: { id: number; path: string }): Set<string> {
@@ -51,7 +54,7 @@ export function openModels(root: string) {
       const name = named(i.name), base = slug(name); let id = base; for (let n = 2; existsSync(join(all, id)); n++) id = `${base}-${n}`;
       const d = join(all, id), folder = dirname(m.path), files = join(d, 'files'); mkdirSync(files, { recursive: true });
       // Its own folder comes along with everything in it (textures); from a shared folder only the model itself.
-      if (basename(folder) === m.name && readdirSync(folder).filter((f) => /\.glb$/i.test(f)).length === 1) cpSync(folder, files, { recursive: true }); else cpSync(m.path, join(files, basename(m.path)));
+      if (basename(folder) === m.name && readdirSync(folder).filter((f) => /\.glb$/i.test(f)).length === 1) cpSync(folder, files, { recursive: true }); else for (const f of [m.path, partsFile(m.path)]) if (existsSync(f)) cpSync(f, join(files, basename(f)));
       for (const type of SOURCES) { const source = join(folder.slice(0, folder.lastIndexOf(join('Assets', 'Models'))), 'Assets', 'Source', `${m.name}.${type}`); if (existsSync(source)) cpSync(source, join(d, `source.${type}`)); }
       addPictures(d, pictures); write(d, { name, about: i.about.trim().slice(0, 2000), how: i.how.slice(0, 20_000), file: m.name, key: m.key, game: i.game, created: Date.now() });
       return get(id);

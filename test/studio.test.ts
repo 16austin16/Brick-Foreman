@@ -14,6 +14,10 @@ import { decodePng, readGlb } from '../server/glb.ts';
 import { commitAll } from '../server/git.ts';
 import { readPlace } from '../server/place.ts';
 import { findRojo } from '../server/rojo.ts';
+import { arrange, readParts, whereTo } from '../server/arrange.ts';
+import { gameModels, inParts } from '../server/models.ts';
+import { placeable } from '../server/placing.ts';
+import { uploaded } from '../server/testplace.ts';
 import { fingerprint, markedProject, outside, studio, withLighting } from '../server/studio.ts';
 
 const cleanup: (() => void)[] = []; after(() => cleanup.reverse().forEach((f) => f()));
@@ -42,12 +46,20 @@ function model(o: { node?: object; texture?: boolean }) {
     bufferViews: [{ buffer: 0, byteOffset: 0, byteLength: 36 }, { buffer: 0, byteOffset: 36, byteLength: 36 }, { buffer: 0, byteOffset: 72, byteLength: 24 }, { buffer: 0, byteOffset: 96, byteLength: 6 }, { buffer: 0, byteOffset: 104, byteLength: im.length }], buffers: [{ byteLength: 104 + im.length }] }, Buffer.concat([f, i, im]));
 }
 
+/** Objects with a triangle of each material, one metre further along each. */
+export function kit(objects: string[], materials: string[]) {
+  const f = Buffer.from(new Float32Array([-1, 0, 0, 1, 0, 0, 0, 3, 0]).buffer), i = Buffer.from(new Uint16Array([0, 1, 2, 0]).buffer);
+  return glb({ asset: { version: '2.0' }, scene: 0, scenes: [{ nodes: objects.map((_, k) => k) }], nodes: objects.map((name, k) => ({ name, mesh: k })), meshes: objects.map(() => ({ primitives: materials.map((_, m) => ({ attributes: { POSITION: 0 }, indices: 1, material: m })) })), materials: materials.map((name) => ({ name, pbrMetallicRoughness: { metallicFactor: 0 } })),
+    accessors: [{ bufferView: 0, componentType: 5126, count: 3, type: 'VEC3' }, { bufferView: 1, componentType: 5123, count: 3, type: 'SCALAR' }], bufferViews: [{ buffer: 0, byteOffset: 0, byteLength: 36 }, { buffer: 0, byteOffset: 36, byteLength: 6 }], buffers: [{ byteLength: 44 }] }, Buffer.concat([f, i]));
+}
+
 test('the plugin keeps a place in step with the approved game and never takes away the owner\'s own work', { timeout: 50_000 }, async () => {
   const x = await setup(47_891), dir = x.game.path; let s = await x.open(), requests = 0;
   const put = (f: string, t: string | Buffer) => { mkdirSync(dirname(join(dir, f)), { recursive: true }); writeFileSync(join(dir, f), t); }, project = JSON.parse(readFileSync(join(dir, 'default.project.json'), 'utf8'));
   project.tree.ReplicatedStorage.Remotes = { $className: 'Folder', Buy: { $className: 'RemoteEvent' } };
   project.syncRules = [{ pattern: '*.local.luau', use: 'clientScript', suffix: '.local.luau' }]; put('default.project.json', JSON.stringify(project)); put('src/server/Main.server.luau', "print('one <&> ]]> two')\r\n"); put('src/client/Gui.client.luau', 'gui'); put('src/shared/Data.json', '{"a":1}'); await commitAll(dir, 'start');
   s.install(); const plugin = readFileSync(join(x.root, 'plugins', 'BrickForeman.lua'), 'utf8'); assert.ok(s.installed() && !plugin.includes('__KEY__'));
+  const twoParts = kit(['Car_Hood', 'Body_Shell'], ['Paint', 'Glass.001']);
   const cone = model({ node: { translation: [0, 0, 0] } }), textured = model({ texture: true }), older = model({ node: { translation: [0, 2, 0] } });
   const app: Record<string, any> = {
     fetch: async (url: string, key: string) => { requests++; try { const r = await fetch(url, { headers: { 'X-Game-Maker-Key': key } }); return `${r.status}\n${await r.text()}`; } catch { return ''; } },
@@ -56,6 +68,7 @@ test('the plugin keeps a place in step with the approved game and never takes aw
     place: async (t: string) => { put('Assets/Placements.json', t); await commitAll(dir, 'pl'); return ''; },
     project: async (name: string, y: number) => { project.tree.Workspace[name] = { $className: 'Part', $properties: { Size: [1, y, 1], Anchored: true } }; put('default.project.json', JSON.stringify(project)); await commitAll(dir, 'p'); return ''; },
     model: async (name: string, which: string) => { put(`Assets/Models/${name}/${name}.glb`, which === 'cone' ? cone : which === 'older' ? older : which === 'other' ? model({ node: { translation: [0, 3, 0] } }) : textured); await commitAll(dir, 'm'); return ''; }, pieces: (w: string) => readGlb(w === 'cone' ? cone : textured).pieces.length,
+    parts: async (name: string, list: string) => { put(`Assets/Models/${name}/${name}.glb`, twoParts); put(`Assets/Models/${name}/${name}.parts.json`, list); await commitAll(dir, 'pt'); return ''; }, uploaded: () => Object.values(uploaded(join(x.root, 'data')).all()).sort().join(),
     need: async (n: string, yes: boolean) => { try { await s.need(x.game as any, [n], yes); return s.state().connected.map((c) => c.unneeded.join()).join(); } catch (e: any) { return e.message; } }, waits: () => s.state().connected.map((c) => c.waiting.join()).join(),
     maps: () => s.state().connected.map((c) => c.maps.join()).join(), print: (t: string) => fingerprint(t), imported: () => { x.db.update('games', x.game.id, { imported: JSON.stringify({ at: Date.now() + 1 }) }); return ''; },
     state: () => s.state().connected.map((c) => [c.edited.join(), ...(c.models ? [c.models] : []), c.game].join('/')).join(), close: () => { s.stop(); return ''; }, open: async () => { s = await x.open(); return ''; },
@@ -111,6 +124,19 @@ test('models: moved, turned and mirrored parts, pictures, and clear refusals', (
   const px = Array.from({ length: 3 * 3 * 4 }, (_, i) => i * 37 & 255); for (const f of [0, 1, 2]) assert.deepEqual([...decodePng(png(3, 3, px, f)).rgba], px);
   assert.throws(() => readGlb(Buffer.from('nope'.repeat(9))), /not a \.glb/); assert.throws(() => readGlb(glb({ extensionsRequired: ['KHR_draco_mesh_compression'] }, Buffer.alloc(0))), /without compression/);
   assert.throws(() => readPlace('<roblox><Item class="Folder"></roblox>'), /cannot read/); assert.ok(existsSync(new URL('../server/vendor/jpeg-decoder.cjs', import.meta.url)));
+});
+
+test('a list beside a model says where its parts go, and every mistake in it is named', async () => {
+  const pieces = readGlb(kit(['Car_Hood', 'Body_Shell', 'Extra'], ['Paint', 'Glass.001'])).pieces, home = 'ReplicatedStorage.Assets.Parts', read = (v: object) => arrange('Car.parts.json', readParts('Car.parts.json', JSON.stringify(v)), pieces);
+  const good = { materials: { Paint: { material: 'SmoothPlastic', color: 'ff0000', attributes: { Paint: true } }, Glass: { material: 'Glass', transparency: 0.6 } }, models: [{ name: 'Car', in: 'ReplicatedStorage.Assets.Vehicles', attributes: { EngineMount: { at: [1, 2, 3], turn: [0, 90, 0] }, Doors: 2 }, parts: [{ object: 'Body_Shell', collision: 'precise' }] }, { name: 'Car_Hood', in: home, object: 'Car_Hood', collision: 'none' }], leave_out: ['Extra'] };
+  const [car, hood] = read(good); assert.equal(whereTo([car, hood]), '1 model in ReplicatedStorage.Assets.Vehicles and 1 in ReplicatedStorage.Assets.Parts'); assert.deepEqual(car.attributes, { EngineMount: ['cf', [1, 2, 3, 0, 0, 1, 0, 1, 0, -1, 0, 0]], Doors: ['is', 2] });
+  assert.deepEqual(car.models.map((m) => [m.name, m.pieces.map((p) => [p.name, p.shape, p.collide])]), [['Body_Shell', [['Main', 'PreciseConvexDecomposition', true], ['Piece2', 'PreciseConvexDecomposition', true]]]]);
+  assert.deepEqual(hood.pieces.map((p) => [p.name, p.material, p.transparency, p.collide, p.attributes]), [['Main', 'SmoothPlastic', 0, false, { Material: ['is', 'Paint'], Paint: ['is', true] }], ['Piece2', 'Glass', 0.6, false, { Material: ['is', 'Glass'] }]]); assert.deepEqual(hood.pieces[0].color, [1, 0, 0]);
+  const m = (o: object) => ({ name: 'A', in: home, object: 'Car_Hood', ...o }), fails = (v: object, why: RegExp) => assert.throws(() => read(v), why);
+  assert.throws(() => read({ models: [m({ in: 'Workspace.Cars' }), m({ name: 'B', object: 'Nope' })], materials: { Pant: { color: 'red' } } }), (e: any) => /"in" is a folder/.test(e.message) && /no object "Nope"/.test(e.message) && /Body_Shell, Extra/.test(e.message) && /no material Pant/.test(e.message) && /six digits/.test(e.message), 'all at once');
+  fails({ models: [m({}), m({})] }, /twice/); fails({ models: [m({ in: 'ReplicatedStorage.Models' })] }, /belongs to the app/); fails({ models: [m({ collision: 'soft' })] }, /"collision" is one of/); fails({ models: [m({ attributes: { GameMakerModel: 'x' } })] }, /cannot be the name/); fails({ models: [m({ parts: [] })] }, /either "object"/); fails({ models: [] }, /needs "models"/); assert.throws(() => readParts('x', '{'), /not valid JSON/);
+  const root = mkdtempSync(join(tmpdir(), 'rgm-')), at = join(root, 'Assets', 'Models', 'Car'); cleanup.push(() => rmSync(root, { recursive: true, force: true })); mkdirSync(at, { recursive: true }); writeFileSync(join(at, 'Car.glb'), kit(['Car_Hood'], ['Paint'])); const before = gameModels(root)[0].key; assert.equal(placeable(root).size, 1);
+  writeFileSync(join(at, 'Car.parts.json'), JSON.stringify({ models: [m({})] })); assert.notEqual(gameModels(root)[0].key, before, 'another version of it'); assert.ok(inParts(gameModels(root)[0])); assert.equal(placeable(root).size, 0, 'code puts it together');
 });
 
 test('places say which lighting they use, so Studio does not take them for old ones', async () => {

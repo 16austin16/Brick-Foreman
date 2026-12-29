@@ -15,7 +15,7 @@ local methods = {}
 function methods:GetChildren() return table.clone(rawget(self, "_kids")) end
 function methods:FindFirstChild(n) for _, c in rawget(self, "_kids") do if c.Name == n then return c end end return nil end
 function methods:GetAttribute(k) return rawget(self, "_attrs")[k] end
-function methods:SetAttribute(k, v) assert(v == nil or type(v) == "string" or type(v) == "boolean" or type(v) == "number") rawget(self, "_attrs")[k] = v end
+function methods:SetAttribute(k, v) assert(v == nil or type(v) == "string" or type(v) == "boolean" or type(v) == "number" or (type(v) == "table" and v.list)) rawget(self, "_attrs")[k] = v end
 function methods:GetAttributes() return table.clone(rawget(self, "_attrs")) end
 function methods:IsA(c) return self.ClassName == c or (c == "LuaSourceContainer" and KINDS[self.ClassName] == true) end
 function methods:Destroy() self.Parent = nil rawset(self, "_dead", true) end
@@ -87,7 +87,7 @@ services.AssetService = {
 	end,
 	CreateEditableImage = function(_, o) return { WritePixelsBuffer = function(_, _, size, b) assert(buffer.len(b) == size.X * size.Y * 4) calls.pixel = (calls.pixel or "") .. " " .. buffer.readu8(b, 0) .. "," .. buffer.readu8(b, 1) .. "," .. buffer.readu8(b, 2) .. "," .. buffer.readu8(b, 3) end, Destroy = function() end } end,
 	CreateAssetAsync = function(_, o, kind, p) if calls.refuse then return "ModerationRejected", nil end table.insert(calls.uploads, { kind = kind, name = p.Name, tris = o.tris }) return "Success", 1000 + #calls.uploads end,
-	CreateMeshPartAsync = function(_, content) local p = make("MeshPart") p.MeshId = content return p end,
+	CreateMeshPartAsync = function(_, content, how) local p = make("MeshPart") p.MeshId = content p.Shape = how and how.CollisionFidelity return p end,
 }
 local function vec(...) local a = { ... } return { X = a[1], Y = a[2], Z = a[3], list = a } end
 local function frame(...)

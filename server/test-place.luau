@@ -86,6 +86,29 @@ if stands then
 		end
 		return m
 	end
+	local images: { [string]: any } = {}
+	-- one shape: the one on Roblox when the owner added it, or made here from the file. Those are forgotten when Play starts.
+	local function meshPart(key: string, pc: any): (any, boolean)
+		local how = { CollisionFidelity = (Enum.CollisionFidelity :: any)[pc.shape or "Default"] }
+		if pc.asset then
+			local ok, part = pcall(function() return AssetService:CreateMeshPartAsync((Content :: any).fromAssetId(pc.asset), how) end)
+			if ok then return part, true end
+		end
+		local part: any = AssetService:CreateMeshPartAsync((Content :: any).fromObject(meshOf(get(key, pc.key))), how)
+		return part, false
+	end
+	local function paint(key: string, part: any, pc: any)
+		local color = pc.maps.color
+		if not color then return end
+		if not images[key .. color] then
+			local d = get(key, color)
+			local size = Vector2.new(d.w, d.h)
+			local im: any = AssetService:CreateEditableImage({ Size = size })
+			im:WritePixelsBuffer(Vector2.zero, size, (game:GetService("EncodingService") :: any):Base64Decode(buffer.fromstring(d.rgba)))
+			images[key .. color] = im
+		end
+		part.TextureContent = (Content :: any).fromObject(images[key .. color])
+	end
 	local made: { [string]: any } = {}
 	local function modelOf(key: string): any
 		if made[key] ~= nil then return made[key] end
@@ -98,9 +121,10 @@ if stands then
 			end
 		end
 		local ok, result = pcall(function()
-			local model, images = Instance.new("Model"), {}
+			local model, lasting = Instance.new("Model"), true
 			for _, pc in get(key, "").pieces do
-				local part: any = AssetService:CreateMeshPartAsync((Content :: any).fromObject(meshOf(get(key, pc.key))))
+				local part, stays = meshPart(key, pc)
+				lasting = lasting and stays
 				part.Name = pc.name
 				part.Anchored = true
 				part.CFrame = CFrame.new(pc.at[1], pc.at[2], pc.at[3])
@@ -108,21 +132,11 @@ if stands then
 				part.Material = if pc.metal then Enum.Material.Metal else Enum.Material.SmoothPlastic
 				part.Transparency = pc.transparency
 				pcall(function() part.DoubleSided = pc.doubleSided end)
-				local color = pc.maps.color
-				if color then
-					if not images[color] then
-						local d = get(key, color)
-						local size = Vector2.new(d.w, d.h)
-						local im: any = AssetService:CreateEditableImage({ Size = size })
-						im:WritePixelsBuffer(Vector2.zero, size, (game:GetService("EncodingService") :: any):Base64Decode(buffer.fromstring(d.rgba)))
-						images[color] = im
-					end
-					part.TextureContent = (Content :: any).fromObject(images[color])
-				end
+				paint(key, part, pc)
 				part.Parent = model
 			end
 			model.WorldPivot = CFrame.new()
-			model:SetAttribute("BrickForemanEditOnly", true)
+			if not lasting then model:SetAttribute("BrickForemanEditOnly", true) end
 			return model
 		end)
 		if not ok then
@@ -180,6 +194,32 @@ if stands then
 		s.Source = 'for _, m in workspace:WaitForChild("PlacedModels"):GetChildren() do if m:GetAttribute("BrickForemanEditOnly") then for _, p in m:GetDescendants() do if p:IsA("MeshPart") then p.TextureContent = Content.none p.Color = Color3.fromRGB(140, 153, 173) p.Material = Enum.Material.SmoothPlastic end end end end'
 		s.Parent = game:GetService("ServerScriptService")
 		ServerStorage:SetAttribute("BrickForemanBlocks", true)
+	end
+	-- models that go in as parts, such as a car with its doors: the ones this copy does not have yet
+	if stands.parts then
+		local arrange = (function() __ARRANGE__ end)()
+		for _, m in stands.parts do
+			if arrange.look(m.to, m.key) == #m.to then continue end
+			local lasting = true
+			local ok, err = pcall(function()
+				local ready = {}
+				for _, g in get(m.file, "").groups do
+					table.insert(ready, { g, arrange.build(g, function(pc)
+						local part, stays = meshPart(m.file, pc)
+						lasting = lasting and stays
+						paint(m.file, part, pc)
+						return part
+					end) })
+				end
+				for _, x in ready do arrange.put(x[1], x[2], m.key) end
+			end)
+			if not ok then
+				warn("[Brick Foreman] The parts of " .. m.name .. " are not in this copy: " .. tostring(err))
+				problems += 1
+			elseif not lasting then
+				ServerStorage:SetAttribute("BrickForemanBlocks", true)
+			end
+		end
 	end
 	if not work.saves then http.HttpEnabled = before end
 end

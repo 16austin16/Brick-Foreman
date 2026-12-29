@@ -2,7 +2,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { glbBox } from './glb.ts';
-import { gameModels } from './models.ts';
+import { gameModels, inParts } from './models.ts';
 import { partFrame, turned } from './studio.ts';
 
 export const PLACEMENTS = 'Assets/Placements.json', FOLDER = 'PlacedModels';
@@ -38,7 +38,7 @@ function box(path: string): Box | null {
 }
 /** Models an agent can place: those in its own copy, and big ones of an imported game that its copy leaves out. */
 export function placeable(...dirs: string[]) {
-  const found = new Map<string, Box | null>(); for (const d of dirs) for (const m of gameModels(d)) if (!found.has(m.name)) found.set(m.name, box(m.path));
+  const found = new Map<string, Box | null>(); for (const d of dirs) for (const m of gameModels(d)) if (!found.has(m.name) && !inParts(m)) found.set(m.name, box(m.path));
   return found;
 }
 /** Middle and size of a placed model's own box, before turning. */
