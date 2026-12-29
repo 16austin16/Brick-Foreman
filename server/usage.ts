@@ -20,7 +20,7 @@ export function record(db: Db, u: Used, t: Total | undefined): number {
 }
 
 export function usage(db: Db, since: number, game: number | null): Usage {
-  const where = `u.created>=? AND (? IS NULL OR u.game_id=?)`, p = [since, game, game], sums = 'COUNT(*) runs, TOTAL(u.cost) cost, TOTAL(u.input) input, TOTAL(u.output) output', order = 'ORDER BY cost DESC, output DESC';
+  const where = `u.created>=? AND (? IS NULL OR u.game_id=?)`, p = [since, game, game], sums = 'COUNT(*) runs, TOTAL(u.cost) cost, TOTAL(u.input) input, TOTAL(u.output) output', order = 'ORDER BY cost DESC, TOTAL(u.input)+TOTAL(u.output) DESC';
   return {
     total: db.get(`SELECT ${sums}, COUNT(*)-COUNT(u.cost) unpriced FROM usage u WHERE ${where}`, ...p)!,
     agents: db.all(`SELECT u.name, u.model, u.provider, NULL id, ${sums} FROM usage u WHERE ${where} GROUP BY u.who, u.name, u.model, u.provider ${order}`, ...p),

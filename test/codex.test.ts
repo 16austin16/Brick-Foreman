@@ -6,7 +6,8 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { z } from 'zod';
-import { codexEnv, codexProgram, codexRunner } from '../server/codex.ts';
+import { codexEnv, codexLimits, codexProgram, codexRunner } from '../server/codex.ts';
+import { codexSaid, codexSessions } from '../server/codexsessions.ts';
 import { ROOT } from '../server/config.ts';
 import { makeGate } from '../server/gate.ts';
 import type { AgentEvent } from '../server/runner.ts';
@@ -48,6 +49,22 @@ test('a Codex agent has only our tools, every call passes the gate, and it can b
   assert.deepEqual((asked.at(-1).tools ?? []).map((t: any) => t.name ?? t.type).sort(), names);
   during = () => assert.ok(handle.push('Also make it blue')); steps.push(call('submit_for_review', { summary: 'x' }, 6)); assert.equal((await go('Third', (id as any).id)).error, undefined);
   assert.deepEqual(events.filter((e) => e.kind === 'read'), [{ kind: 'read', texts: ['Also make it blue'] }], 'the app hears that a message sent meanwhile was handed over'); assert.match(JSON.stringify(asked.at(-1).input), /Also make it blue/);
+});
+
+test('sessions Codex itself wrote are read right', { skip: !exe && 'Codex is not downloaded' }, async () => {
+  const home = join(root, 'codex'), list = await codexSessions(home); assert.deepEqual(list.map((s) => [s.cwd, s.summary]), [[join(root, 'game'), 'Do the task']]);
+  assert.deepEqual((await codexSaid(list[0].sessionId, home))!.map((x) => `${x.role}: ${x.text}`), ['user: Do the task', 'assistant: Finished.', 'user: One more thing', 'assistant: Finished.', 'user: Third', 'user: Also make it blue', 'assistant: Finished.']);
+});
+
+test('how full the plan is comes from Codex, and an account without a plan has none', { skip: !exe && 'Codex is not downloaded', timeout: 60_000 }, async () => {
+  const asked: string[] = [], window = (used: number, sec: number) => ({ used_percent: used, limit_window_seconds: sec, reset_after_seconds: 60, reset_at: 1_800_000_000 });
+  const server = createServer((q, r) => { asked.push(`${q.method} ${q.url}`); if (!/usage$/.test(q.url!)) { r.writeHead(404).end(); return; } r.writeHead(200, { 'Content-Type': 'application/json' }); r.end(JSON.stringify({ plan_type: 'plus', rate_limit: { allowed: true, limit_reached: false, primary_window: window(42, 18_000), secondary_window: window(7, 604_800) }, credits: null, additional_rate_limits: [{ limit_name: 'Codex Mini', metered_feature: 'codex_mini', rate_limit: { allowed: true, limit_reached: false, primary_window: window(3, 86_400), secondary_window: null } }] })); }).listen(0, '127.0.0.1');
+  await new Promise((ok) => server.once('listening', ok)); after(() => { server.closeAllConnections(); server.close(); });
+  const data = join(root, 'plan'), env = codexEnv(data), home = join(data, 'codex'), part = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url'); writeFileSync(join(home, 'config.toml'), `cli_auth_credentials_store = "file"\ncheck_for_update_on_startup = false\nchatgpt_base_url = "http://127.0.0.1:${(server.address() as any).port}/backend-api"\n[analytics]\nenabled = false\n`);
+  assert.equal(await codexLimits(exe!, env), null, 'not signed in'); // an invented account; nothing here is a real key
+  const token = `${part({ alg: 'none' })}.${part({ email: 'test@example.com', exp: 4_000_000_000, 'https://api.openai.com/auth': { chatgpt_plan_type: 'plus', chatgpt_account_id: 'acc', chatgpt_user_id: 'u' } })}.x`; writeFileSync(join(home, 'auth.json'), JSON.stringify({ auth_mode: 'chatgpt', OPENAI_API_KEY: null, tokens: { id_token: token, access_token: token, refresh_token: 'made-up', account_id: 'acc' }, last_refresh: new Date().toISOString() }));
+  const resets = new Date(1_800_000_000_000).toISOString(); assert.deepEqual(await codexLimits(exe!, env), [{ name: 'Current 5 hours', percent: 42, resets }, { name: 'This week', percent: 7, resets }, { name: 'Current day, Codex Mini only', percent: 3, resets }]);
+  assert.ok(asked.length > 0 && !asked.some((x) => /responses/.test(x)), `nothing is sent to a model: ${asked}`); writeFileSync(join(home, 'auth.json'), JSON.stringify({ auth_mode: 'apikey', OPENAI_API_KEY: 'made-up' })); assert.equal(await codexLimits(exe!, env), null, 'an API key has no plan');
 });
 
 test('without a sign-in it says so', { skip: !exe && 'Codex is not downloaded', timeout: 30_000 }, async () => {

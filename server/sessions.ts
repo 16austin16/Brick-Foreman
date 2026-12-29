@@ -4,13 +4,13 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 export interface Said { role: 'user' | 'assistant'; text: string; at: number }
-export interface SessionInfo { id: string; title: string; folder: string; used: number }
-const MAX_SAID = 30, MAX_TEXT = 4000, TAIL = 12_000_000;
+export interface SessionInfo { /** Whose session it is. */ from: 'claude' | 'codex'; id: string; title: string; folder: string; used: number }
+export const MAX_SAID = 30, TAIL = 12_000_000; const MAX_TEXT = 4000;
 export const sessionsDir = () => join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'projects');
 
 const SECRET = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)|\b(?:sk-[\w-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|xox[abprs]-[\w-]{10,}|AKIA[0-9A-Z]{16})\b/g;
-/** What a person or Claude wrote, without what programs put in between. */
-function words(text: string) {
+/** What a person or an agent wrote, without what programs put in between. */
+export function words(text: string) {
   const t = text.replace(/<(system-reminder|pasted_content|local-command-[\w-]+|command-[\w-]+|task-notification)\b[^>]*>[\s\S]*?<\/\1>/g, '').trim();
   return /^(<|Caveat:|\[Request interrupted|This session is being continued)/.test(t) ? '' : t.replace(SECRET, '[removed: looked like a key]').slice(0, MAX_TEXT);
 }

@@ -12,6 +12,9 @@ import { bigFiles, leftOut, lostWork } from '../server/leftout.ts';
 import { findRojo } from '../server/rojo.ts';
 import { studio } from '../server/studio.ts';
 import { lastSaid } from '../server/sessions.ts';
+import { codexSaid, codexSessions } from '../server/codexsessions.ts';
+import { utimesSync } from 'node:fs';
+import { zstdCompressSync } from 'node:zlib';
 
 const rojo = findRojo(), skip = !rojo && 'Rojo is not installed', root = mkdtempSync(join(tmpdir(), 'import-')), dataDir = join(root, 'app', 'data'); mkdirSync(dataDir, { recursive: true });
 const db = openDb(join(dataDir, 't.db')); after(() => { db.close(); rmSync(root, { recursive: true, force: true, maxRetries: 5 }); });
@@ -59,4 +62,20 @@ test('when something goes wrong the folder is as it was, and what cannot work is
   assert.match((await imp.look(put(join(root, 'notes'), { 'a.txt': 'x' }))).problem, /No Roblox game/); await assert.rejects(imp.look(dirname(dataDir)), /own folder/); await assert.rejects(imp.look('C:\\'), /whole drive/); await assert.rejects(imp.look(join(root, 'gone')), /does not exist/);
   const own = put(join(root, 'own'), scripts); await git(own, 'init', '-b', 'main'); await git(own, 'add', '-A'); await git(own, 'commit', '-m', 'Mine'); appendFileSync(join(own, 'ServerScriptService/Main.server.luau'), '\n-- more'); assert.match((await imp.look(own)).problem, /not committed/); await git(own, 'commit', '-am', 'More'); assert.equal((await run(own)).error, ''); assert.equal((await git(own, 'log', '--format=%s')).trim().split('\n').length, 3, 'its own history goes on');
   const stopped = put(join(root, 'stopped'), { ...scripts, 'big.bin': Buffer.alloc(30 * 1024 * 1024) }), was = all(stopped), s = imp.start({ folder: stopped, name: 'Stop', talk: false }); imp.stop(); await s.done; assert.match(imp.progress()!.error, /stopped/); assert.deepEqual(all(stopped), was); assert.equal(readdirSync(join(dataDir, 'backups')).filter((f) => f.startsWith('stop-')).length, 0);
+});
+
+test('Codex sessions: folder, title and what was really said, also from compressed ones, and not the ones Codex starts itself', { skip }, async () => {
+  const home = join(root, 'codex-home'), at = put(join(root, 'codex-boats'), scripts), id = (n: number) => `01a2c107-4669-7391-b91e-00000000000${n}`, time = '2026-12-01T10:00:00.000Z';
+  const line = (type: string, payload: object) => `${JSON.stringify({ timestamp: time, type, payload })}\n`, msg = (role: string, ...text: string[]) => line('response_item', { type: 'message', role, content: text.map((t) => ({ type: role === 'assistant' ? 'output_text' : 'input_text', text: t })) });
+  const talk = (n: number, cwd: string, first: string, o: object = {}) => line('session_meta', { id: id(n), cwd, source: 'cli', base_instructions: { text: 'x'.repeat(200_000) }, ...o }) + msg('developer', '<skills>no</skills>') + msg('user', `# AGENTS.md instructions for ${cwd}\n\n<INSTRUCTIONS>\nBe nice\n</INSTRUCTIONS>`, `<environment_context>\n<cwd>${cwd}</cwd>\n</environment_context>`) + msg('user', first)
+    + line('response_item', { type: 'message', role: 'assistant', phase: 'commentary', content: [{ type: 'output_text', text: 'Looking around' }] }) + line('response_item', { type: 'function_call', name: 'shell', arguments: '{}' }) + line('event_msg', { type: 'agent_message', message: 'Done' }) + msg('assistant', 'Done. The key is sk-abcdefghijklmnopqrstuvwx');
+  const file = (n: number, text: string, zst = false) => { const f = join(home, 'sessions', '2026', '12', '01', `rollout-2026-12-01T10-00-0${n}-${id(n)}.jsonl${zst ? '.zst' : ''}`); mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, zst ? zstdCompressSync(text) : text); utimesSync(f, n, n); };
+  file(1, talk(1, at, 'Build a  fast\nboat')); file(2, talk(2, `\\\\?\\${at}`, '# Context from my IDE setup:\n\n## Open tabs:\n- a.lua\n\n## My request for Codex:\nPaint it red'), true); file(3, talk(3, at, 'Sub', { source: { subagent: 'review' } })); file(4, talk(4, home, 'No game here')); file(5, '{"broken'); file(6, `${talk(6, at, 'Cut off')}{"timestamp":"20`);
+  writeFileSync(join(home, 'session_index.jsonl'), `${JSON.stringify({ id: id(1), thread_name: 'Old name' })}\n${JSON.stringify({ id: id(1), thread_name: 'Boats' })}\n{"id`); writeFileSync(join(home, 'auth.json'), 'never read');
+  const its = importing({ db, dataDir, rojo, root: join(root, 'app'), changed: () => {}, added: () => {}, sessions: () => codexSessions(home), said: async (x) => await codexSaid(x, home) ?? [] });
+  assert.deepEqual((await its.sessions()).map((s) => [s.from, s.id, s.title, s.folder]), [['codex', id(6), 'Cut off', at], ['codex', id(2), 'Paint it red', at], ['codex', id(1), 'Boats', at]]);
+  const key = 'Done. The key is [removed: looked like a key]'; for (const [n, first] of [[1, 'Build a  fast\nboat'], [2, 'Paint it red'], [6, 'Cut off']] as const) assert.deepEqual((await its.look(at, id(n))).said, [{ role: 'user', text: first, at: Date.parse(time) }, { role: 'assistant', text: key, at: Date.parse(time) }]);
+  assert.equal(await codexSaid(id(9), home), null); assert.equal(await codexSaid('../../auth', home), null); assert.deepEqual(await codexSessions(join(root, 'nothing')), []);
+  file(7, talk(7, at, 'Early words') + line('event_msg', { type: 'x', big: 'y'.repeat(12_500_000) }) + msg('user', 'Late words')); assert.deepEqual((await codexSaid(id(7), home))!.map((x) => x.text), ['Late words'], 'only the end of a huge one is read');
+  await its.start({ folder: at, name: 'Boats', session: id(1), talk: true }).done; const p = its.progress()!; assert.equal(p.error, ''); assert.deepEqual(db.all<{ role: string; text: string }>('SELECT role, text FROM messages WHERE game_id=? ORDER BY id', p.gameId).slice(0, 2).map((m) => [m.role, m.text]), [['user', 'Build a  fast\nboat'], ['assistant', key]]);
 });

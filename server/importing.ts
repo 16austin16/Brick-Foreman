@@ -26,7 +26,7 @@ interface File { rel: string; size: number; mtime: number }
 const MB = 1024 * 1024, SERVICES = ['ServerScriptService', 'ServerStorage', 'ReplicatedStorage', 'ReplicatedFirst', 'StarterGui', 'StarterPack', 'Workspace'], PLAYER = ['StarterPlayerScripts', 'StarterCharacterScripts'];
 const SCRIPT = /\.luau?$/i, PLACE = /\.rbxlx?$/i, WORDS = new Set(['.lua', '.luau', '.json', '.toml', '.md', '.txt', '.csv', '.yaml', '.yml', '.py', '.js', '.ts']);
 /** Never part of a game, or private. Everything still goes into the backup. */
-const NEVER = ['node_modules/', '__pycache__/', '.venv/', '.claude/', '.env', '.env.*', '*.rbxl', '*.rbxlx', '*.rbxl.lock', '*.rbxlx.lock']; export const never = (rel: string) => /(^|\/)(node_modules|__pycache__|\.venv|\.claude|\.git)\//.test(rel) || /(^|\/)\.env(\.[^/]*)?$/.test(rel) || /\.rbxlx?(\.lock)?$/i.test(rel);
+const NEVER = ['node_modules/', '__pycache__/', '.venv/', '.claude/', '.codex/', '.env', '.env.*', '*.rbxl', '*.rbxlx', '*.rbxl.lock', '*.rbxlx.lock']; export const never = (rel: string) => /(^|\/)(node_modules|__pycache__|\.venv|\.claude|\.codex|\.git)\//.test(rel) || /(^|\/)\.env(\.[^/]*)?$/.test(rel) || /\.rbxlx?(\.lock)?$/i.test(rel);
 const LIGHT = 300 * MB, BIG = 20 * MB;
 /** Studio's own script folders name client scripts differently than Rojo does. Without this Rojo takes them for modules. */
 const STUDIO_NAMES = [['local', 'clientScript'], ['legacy', 'legacyServerScript']].flatMap(([word, use]) => ['luau', 'lua'].map((e) => ({ pattern: `*.${word}.${e}`, use, suffix: `.${word}.${e}` })));
@@ -70,7 +70,7 @@ export async function keepUp(game: Game) {
   await git(game.path, 'add', '-A'); if ((await git(game.path, 'status', '--porcelain')).trim()) await git(game.path, 'commit', '-m', 'Changed outside Brick Foreman');
 }
 
-export function importing(d: { db: Db; dataDir: string; rojo?: string; root: string; changed: () => void; added: (gameId: number) => void; sessions: () => Promise<{ sessionId: string; customTitle?: string; summary: string; cwd?: string; lastModified: number; archived?: boolean }[]>; said?: (id: string) => Said[]; /** Sessions that worked somewhere in here are not worth listing. */ hide?: string }) {
+export function importing(d: { db: Db; dataDir: string; rojo?: string; root: string; changed: () => void; added: (gameId: number) => void; sessions: () => Promise<{ sessionId: string; customTitle?: string; summary: string; cwd?: string; lastModified: number; archived?: boolean; from?: 'codex' }[]>; said?: (id: string) => Said[] | Promise<Said[]>; /** Sessions that worked somewhere in here are not worth listing. */ hide?: string }) {
   d.db.run('UPDATE decisions SET text=? WHERE text=?', SETTLED, SETTLED_1); // games imported before the second sentence was written
   const said = d.said ?? lastSaid; let now: Progress | null = null, stop = false, told = 0;
   const tell = (p: Partial<Progress>, always = true) => { Object.assign(now!, p); if (always || Date.now() - told > 400) { told = Date.now(); d.changed(); } };
@@ -100,8 +100,8 @@ export function importing(d: { db: Db; dataDir: string; rojo?: string; root: str
     if (kind !== 'place' && !places.some((p) => same(p, own))) notes.push(`The map is not in these files. After the import, connect the place you already build in: the app shows how, under Open game in Studio.`);
     if (left.length) notes.push(`${left.length} large files (${gb(left.reduce((n, f) => n + f.size, 0))}) stay only in your folder. Agents work with copies that have the scripts and text, but not these.`);
     if (links.length) notes.push(`${links.length} links to other places are not followed or backed up.`);
-    if (files.some((f) => !never(f.rel) && Date.now() - f.mtime < 10 * 60_000)) notes.push('Something in it changed in the last 10 minutes. If Claude Code or another program is working in it, stop that first.');
-    return { all, folder, name: basename(folder), files: files.length, bytes, scripts: files.filter((f) => SCRIPT.test(f.rel) && !never(f.rel)).length, models: files.filter((f) => /^Assets\/Models\/.*\.glb$/i.test(f.rel)).length, places, kind, ownGit, left: { files: left.length, bytes: left.reduce((n, f) => n + f.size, 0) }, backup: join(d.dataDir, 'backups'), adds, notes, problem, said: session ? said(session) : [] };
+    if (files.some((f) => !never(f.rel) && Date.now() - f.mtime < 10 * 60_000)) notes.push('Something in it changed in the last 10 minutes. If Claude Code, Codex or another program is working in it, stop that first.');
+    return { all, folder, name: basename(folder), files: files.length, bytes, scripts: files.filter((f) => SCRIPT.test(f.rel) && !never(f.rel)).length, models: files.filter((f) => /^Assets\/Models\/.*\.glb$/i.test(f.rel)).length, places, kind, ownGit, left: { files: left.length, bytes: left.reduce((n, f) => n + f.size, 0) }, backup: join(d.dataDir, 'backups'), adds, notes, problem, said: session ? await said(session) : [] };
   }
 
   /** Copies everything, then reads every copy again and compares it with what was read from the original. */
@@ -145,13 +145,13 @@ export function importing(d: { db: Db; dataDir: string; rojo?: string; root: str
     tell({ doing: 'Putting the game and its messages in the app' }); const at = Date.now(), imported: Imported = { backup, at, ownGit: l.ownGit, ...(session ? { session } : {}) }, id = d.db.run('INSERT INTO games(id, name, path, created, imported) VALUES(?,?,?,?,?)', newGameId(d.db), name, folder, at, JSON.stringify(imported));
     d.db.run('INSERT INTO decisions(game_id, text, created) VALUES(?,?,?)', id, SETTLED, at);
     if (talk) for (const s of l.said) d.db.run('INSERT INTO messages(game_id, role, text, created) VALUES(?,?,?,?)', id, s.role, s.text, s.at || at);
-    d.db.run('INSERT INTO messages(game_id, role, text, created) VALUES(?,?,?,?)', id, 'app', `Imported from ${folder}. The backup from before is in ${backup}: ${l.files.toLocaleString('en-US')} files, each one checked.${talk && l.said.length ? ' The messages above come from the Claude Code session.' : ''} Say what you want to work on.`, at);
+    d.db.run('INSERT INTO messages(game_id, role, text, created) VALUES(?,?,?,?)', id, 'app', `Imported from ${folder}. The backup from before is in ${backup}: ${l.files.toLocaleString('en-US')} files, each one checked.${talk && l.said.length ? ' The messages above come from the session you chose.' : ''} Say what you want to work on.`, at);
     return id;
   }
   return {
     progress: () => now, busy: () => !!now && !['done', 'failed'].includes(now.step),
     /** Sessions whose folder still looks like a Roblox game, newest first. */
-    async sessions(): Promise<SessionInfo[]> { const seen = new Map<string, boolean>(), ok = (f: string) => { if (!seen.has(f)) seen.set(f, isDir(f) && !within(d.dataDir, f) && !(d.hide && within(d.hide, f)) && looksRoblox(f)); return seen.get(f)!; }; return (await d.sessions()).filter((s) => s.cwd && ok(resolve(s.cwd))).sort((a, b) => b.lastModified - a.lastModified).slice(0, 100).map((s) => ({ id: s.sessionId, title: (s.customTitle || s.summary || 'Untitled').slice(0, 120), folder: resolve(s.cwd!), used: s.lastModified })); },
+    async sessions(): Promise<SessionInfo[]> { const seen = new Map<string, boolean>(), ok = (f: string) => { if (!seen.has(f)) seen.set(f, isDir(f) && !within(d.dataDir, f) && !(d.hide && within(d.hide, f)) && looksRoblox(f)); return seen.get(f)!; }; return (await d.sessions()).filter((s) => s.cwd && ok(resolve(s.cwd))).sort((a, b) => b.lastModified - a.lastModified).slice(0, 100).map((s) => ({ from: s.from ?? 'claude', id: s.sessionId, title: (s.customTitle || s.summary || 'Untitled').slice(0, 120), folder: resolve(s.cwd!), used: s.lastModified })); },
     async look(folder: string, session?: string): Promise<Look> { const { all: _, ...l } = await look(folder, session); return l; },
     /** Starts it; how it goes is in progress(). */
     start(o: { folder: string; name: string; session?: string; talk: boolean }) {

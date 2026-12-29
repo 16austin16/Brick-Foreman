@@ -1,4 +1,4 @@
-import { lazy, StrictMode, Suspense, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { Fragment, lazy, StrictMode, Suspense, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { api, deskOf, sendPicture, num, ROLE, span, STATUS, statusOf, useLoad, useStream, type AgentEvent, type Account, type ClaudeInfo, type ShareInfo, type Game, type Kind, type LiveTask, type Model, type Modeling, type ProgramInfo, type Provider, type Settings, type Study, type Style, type SavedModel, type Look, type Progress, type SessionInfo, type Parcel, type Sending, type Shared, type GameItem, type RobloxPage, type Art, type Owners, type Who, type Ai, type Question, type Review, type ReviewFile, type State, type TrendGame, type Trends, type PlanLimit, type Usage, type UsageRow, type Store, type ForSale, type History, type SellRow } from './api.ts';
 import { slug } from '../../server/slug.ts';
@@ -35,8 +35,14 @@ function Rich({ text }: { text: string }) {
     const lines = p.split('\n');
     if (lines.every((l) => l.startsWith('>'))) return <Quote key={i} text={lines.map((l) => l.replace(/^>[ \t]?/, '')).join('\n')} />;
     if (/^#+\s/.test(p)) return <h4 key={i}>{inline(p.replace(/^#+\s/, ''))}</h4>;
-    if (lines.every((l) => /^\s*([-*]|\d+\.)\s/.test(l))) return <ul key={i}>{lines.map((l, j) => <li key={j}>{inline(l.replace(/^\s*([-*]|\d+\.)\s/, ''))}</li>)}</ul>;
-    return <p key={i}>{lines.map((l, j) => <span key={j}>{j > 0 && <br />}{inline(l.replace(/^#+\s/, ''))}</span>)}</p>;
+    // A list often follows its heading without an empty line. Indented lines belong to the point above them.
+    const parts: { kind: 'p' | 'ul' | 'ol'; first: number; lines: string[] }[] = [];
+    for (const l of lines) {
+      const m = l.match(/^\s*(?:[-*]|(\d+)[.)])\s+(.*)$/), kind = !m ? 'p' : m[1] ? 'ol' : 'ul', last = parts.at(-1);
+      if (!m && last && last.kind !== 'p' && /^\s+\S/.test(l)) last.lines[last.lines.length - 1] += ` ${l.trim()}`; else if (last?.kind === kind) last.lines.push(m ? m[2] : l); else parts.push({ kind, first: Number(m?.[1] ?? 1), lines: [m ? m[2] : l] });
+    }
+    return <Fragment key={i}>{parts.map((x, k) => { const items = () => x.lines.map((l, j) => <li key={j}>{inline(l)}</li>);
+      return x.kind === 'ul' ? <ul key={k}>{items()}</ul> : x.kind === 'ol' ? <ol key={k} start={x.first}>{items()}</ol> : <p key={k}>{x.lines.map((l, j) => <span key={j}>{j > 0 && <br />}{inline(l.replace(/^#+\s/, ''))}</span>)}</p>; })}</Fragment>;
   })}</>;
 }
 
@@ -436,32 +442,37 @@ function LimitBars({ list }: { list: PlanLimit[] }) {
   return <div className="limits">{list.filter((x, i) => i < 2 || x.percent > 0).map((x) => <div key={x.name}><p><strong>{x.name}</strong><span>{Math.round(x.percent)}% used</span></p><div className={`meter ${level(x.percent)}`} role="meter" aria-label={x.name} aria-valuemin={0} aria-valuemax={100} aria-valuenow={x.percent}><i style={{ width: `${Math.min(100, x.percent)}%` }} /></div>
     <p className="muted small">{x.percent >= 100 ? 'Used up. ' : x.percent >= 90 ? 'Almost used up. ' : ''}{x.resets && `Resets ${when(Date.parse(x.resets))}`}</p></div>)}</div>;
 }
-/** The small ring at the bottom left: how full the fullest limit of the Claude plan is. A click shows them all. */
+const PLANS = [{ who: 'claude', name: 'Claude', asks: 'Claude Code' }, { who: 'codex', name: 'Codex', asks: 'Codex' }] as const;
+/** How full the plan of each account is that has one. */
+function usePlans(accounts: Accounts) {
+  const c = onPlan(accounts.claude), x = accounts.codex.state === 'in', a = useLoad<Limits>(c ? () => api('/usage/limits?who=claude') : null, c), b = useLoad<Limits>(x ? () => api('/usage/limits?who=codex') : null, x), ra = a.reload, rb = b.reload;
+  return { reload: useCallback(() => { ra(); rb(); }, [ra, rb]), list: PLANS.map((p, i) => ({ ...p, on: i ? x : c, data: (i ? b : a).data, error: (i ? b : a).error })).filter((p) => p.on && !(p.data && !p.data.list.length)) }; // no limits: an API key
+}
+/** The small ring at the bottom left: how full the fullest limit of any plan is. A click shows them all. */
 function UsageRing({ accounts }: { accounts: Accounts }) {
-  const on = onPlan(accounts.claude), l = useLoad<Limits>(on ? () => api('/usage/limits') : null, on), [open, setOpen] = useState(false), box = useRef<HTMLDivElement>(null);
-  useStream((k) => { if (k === 'usage' || k === 'open') l.reload(); });
-  // Asking starts Claude Code for a moment, so not too often, and not while nobody looks.
-  useEffect(() => { const t = setInterval(() => { if (!document.hidden) l.reload(); }, 5 * 60_000); return () => clearInterval(t); }, [l.reload]);
-  useEffect(() => { if (!open) return; l.reload(); const off = (e: PointerEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false); }; addEventListener('pointerdown', off); return () => removeEventListener('pointerdown', off); }, [open, l.reload]);
-  if (!on) return null;
-  const top = l.data?.list.reduce<PlanLimit | null>((a, x) => !a || x.percent > a.percent ? x : a, null), n = top ? Math.round(top.percent) : null, text = top ? `Claude plan: ${n}% used (${top.name.toLowerCase()})` : 'Claude plan usage';
+  const { list, reload } = usePlans(accounts), [open, setOpen] = useState(false), box = useRef<HTMLDivElement>(null);
+  useStream((k) => { if (k === 'usage' || k === 'open') reload(); });
+  // Asking starts Claude Code or Codex for a moment, so not too often, and not while nobody looks.
+  useEffect(() => { const t = setInterval(() => { if (!document.hidden) reload(); }, 5 * 60_000); return () => clearInterval(t); }, [reload]);
+  useEffect(() => { if (!open) return; reload(); const off = (e: PointerEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false); }; addEventListener('pointerdown', off); return () => removeEventListener('pointerdown', off); }, [open, reload]);
+  if (!list.length) return null;
+  const top = list.flatMap((p) => p.data?.list.map((x) => ({ ...x, plan: p.name })) ?? []).reduce<(PlanLimit & { plan: string }) | null>((a, x) => !a || x.percent > a.percent ? x : a, null), text = top ? `${top.plan} plan: ${Math.round(top.percent)}% used (${top.name.toLowerCase()})` : 'Plan usage';
   return <div className="ring-box" ref={box} onKeyDown={(e) => { if (e.key === 'Escape' && open) { setOpen(false); box.current?.querySelector('button')?.focus(); } }}>
     <button className={`ring ${top ? level(top.percent) : ''}`} aria-expanded={open} aria-label={text} title={open ? undefined : text} onClick={() => setOpen(!open)}><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5" />{top && top.percent > 0 && <circle className="used" cx="10" cy="10" r="7.5" pathLength={100} strokeDasharray={`${Math.min(100, Math.max(3, top.percent))} 100`} transform="rotate(-90 10 10)" />}</svg></button>
-    {open && <div className="ring-pop" role="group" aria-label="Your Claude plan"><strong>Your Claude plan</strong>{l.data ? <LimitBars list={l.data.list} /> : <p>{l.error || 'Asking Claude Code…'}</p>}<a href="#usage" onClick={() => setOpen(false)}>Open Usage</a></div>}</div>;
+    {open && <div className="ring-pop" role="group" aria-label="Your plans">{list.map((p) => <Fragment key={p.who}><strong>Your {p.name} plan</strong>{p.data ? <LimitBars list={p.data.list} /> : <p>{p.error || `Asking ${p.asks}…`}</p>}</Fragment>)}<a href="#usage" onClick={() => setOpen(false)}>Open Usage</a></div>}</div>;
 }
 function PlanLimits({ accounts }: { accounts: Accounts }) {
-  const c = accounts.claude, on = onPlan(c), l = useLoad<Limits>(on ? () => api('/usage/limits') : null, on);
-  useEffect(() => { const t = setInterval(l.reload, 90_000); return () => clearInterval(t); }, [l.reload]);
-  if (!on) return c.state === 'in' ? <p className="muted">Claude runs on an API key, so there is no plan limit here. A spending limit can be set <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noreferrer">at Anthropic</a>.</p> : null;
-  return <section><h2>Your Claude plan</h2>{l.error && <p className="error">{l.error}</p>}{!l.error && !l.data && <p className="muted">Asking Claude Code…</p>}
-    {l.data && <LimitBars list={l.data.list} />}
-    <p className="muted small">This is your whole account, so it includes Claude outside this app.</p></section>;
+  const { list, reload } = usePlans(accounts), c = accounts.claude;
+  useEffect(() => { const t = setInterval(reload, 90_000); return () => clearInterval(t); }, [reload]);
+  return <>{c.state === 'in' && c.payPerUse && <p className="muted">Claude runs on an API key, so there is no plan limit here. A spending limit can be set <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noreferrer">at Anthropic</a>.</p>}
+    {list.map((p) => <section key={p.who}><h2>Your {p.name} plan</h2>{p.error ? <p className="error">{p.error}</p> : !p.data && <p className="muted">Asking {p.asks}…</p>}{p.data && <LimitBars list={p.data.list} />}
+      <p className="muted small">This is your whole account, so it includes {p.name} outside this app.</p></section>)}</>;
 }
 function UsageTable({ title, first, rows, unpriced, link }: { title: string; first: string; rows: UsageRow[]; unpriced: boolean; link?: (r: UsageRow) => string | null }) {
-  const top = Math.max(...rows.map((r) => r.cost), 0);
-  return <section><h2>{title}</h2><table className="usage"><thead><tr><th>{first}</th><th className="n">Runs</th><th className="n">Tokens</th><th className="bar">Price</th></tr></thead><tbody>{rows.map((r, i) => { const to = link?.(r); return <tr key={i}>
-    <th scope="row">{to ? <a href={to}>{r.name}</a> : r.name}{r.model && <small>{r.model}</small>}</th><td className="n">{r.runs}</td><td className="n">{r.input + r.output ? num(r.input + r.output) : '–'}</td>
-    <td className="bar" title={r.input + r.output ? `${num(r.input)} read, ${num(r.output)} written` : undefined}><div><span>{unpriced && !r.cost ? 'not given' : price(r.cost)}</span>{r.cost > 0 && <i style={{ width: `${(r.cost / top) * 100}%` }} />}</div></td></tr>; })}</tbody></table></section>;
+  const top = Math.max(...rows.map((r) => r.cost), 0), most = Math.max(...rows.map((r) => r.input + r.output), 1); // Codex names no price, so then the tokens are compared
+  return <section><h2>{title}</h2><table className="usage"><thead><tr><th>{first}</th><th className="n">Runs</th>{top > 0 && <th className="n">Tokens</th>}<th className="bar">{top > 0 ? 'Price' : 'Tokens'}</th></tr></thead><tbody>{rows.map((r, i) => { const to = link?.(r); return <tr key={i}>
+    <th scope="row">{to ? <a href={to}>{r.name}</a> : r.name}{r.model && <small>{r.model}</small>}</th><td className="n">{r.runs}</td>{top > 0 && <td className="n">{r.input + r.output ? num(r.input + r.output) : '–'}</td>}
+    <td className="bar" title={r.input + r.output ? `${num(r.input)} read, ${num(r.output)} written` : undefined}><div><span>{!top ? num(r.input + r.output) : unpriced && !r.cost ? 'not given' : price(r.cost)}</span>{(r.cost > 0 || !top) && <i style={{ width: `${(top ? r.cost / top : (r.input + r.output) / most) * 100}%` }} />}</div></td></tr>; })}</tbody></table></section>;
 }
 const SPANS: [string, () => number][] = [['Today', () => new Date().setHours(0, 0, 0, 0)], ['7 days', () => Date.now() - 7 * 864e5], ['30 days', () => Date.now() - 30 * 864e5], ['All time', () => 0]];
 function UsagePage({ games, accounts }: { games: Game[]; accounts: Accounts }) {
@@ -472,7 +483,7 @@ function UsagePage({ games, accounts }: { games: Game[]; accounts: Accounts }) {
     <section><h2>What this app used</h2><div className="filters"><div className="seg" role="group" aria-label="Period">{SPANS.map(([l], i) => <button key={l} aria-pressed={days === i} onClick={() => setDays(i)}>{l}</button>)}</div>
         <select aria-label="Game" value={game} onChange={(e) => setGame(e.target.value)}><option value="">All games</option>{games.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}</select></div>
       {u.error && <p className="error">{u.error}</p>}
-      {d && (d.total.runs ? <><p className="big">About {price(d.total.cost)}</p><p className="muted">{key ? 'An estimate of what Anthropic bills for this.' : 'What this would cost at API prices. You do not pay it on a plan, but it shows what uses the most.'}{d.total.unpriced > 0 && ' Codex gives no price, so only its tokens are counted.'}</p></> : <p className="muted">Nothing used in this period. A run is added when it ends.</p>)}</section>
+      {d && (d.total.runs && !d.total.cost && d.total.unpriced ? <><p className="big">{num(d.total.input + d.total.output)} tokens</p><p className="muted">{num(d.total.input)} read and {num(d.total.output)} written. Codex gives no price for them.</p></> : d.total.runs ? <><p className="big">About {price(d.total.cost)}</p><p className="muted">{key ? 'An estimate of what Anthropic bills for this.' : 'What this would cost at API prices. You do not pay it on a plan, but it shows what uses the most.'}{d.total.unpriced > 0 && ' Codex gives no price, so only its tokens are counted.'}</p></> : <p className="muted">Nothing used in this period. A run is added when it ends.</p>)}</section>
     {d && d.total.runs > 0 && <><UsageTable title="By agent" first="Agent" rows={d.agents.map(named)} unpriced={d.total.unpriced > 0} />
       {d.tasks.length > 0 && <UsageTable title="Work that used the most" first="Work" rows={d.tasks} unpriced={d.total.unpriced > 0} link={game ? (r) => `#agents/${r.id}` : undefined} />}
       {!game && d.games.length > 1 && <UsageTable title="By game" first="Game" rows={d.games} unpriced={d.total.unpriced > 0} />}</>}
@@ -663,13 +674,13 @@ function ImportGame({ first, onDone }: { first: boolean; onDone: (g?: Game) => v
       <section className="import-part"><h2>What happens</h2><ol><li>The whole folder is copied to a backup, and every copy is compared with the original. It goes to <span className="path">{look.backup}</span></li><li>The app then works in your folder. {look.adds.length ? 'It adds:' : 'It adds nothing.'}{look.adds.length > 0 && <ul>{look.adds.map((x) => <li key={x}>{x}</li>)}</ul>}</li><li>None of your files are changed now. Later, only work you approve changes them.</li></ol></section>
       {look.notes.length > 0 && <section className="import-part"><h2>Good to know</h2><ul>{look.notes.map((x) => <li key={x}>{x}</li>)}</ul></section>}
       {session && <section className="import-part"><h2>From the session "{session.title}"</h2>{look.said.length ? <><label className="check"><input type="checkbox" checked={talk} onChange={(e) => setTalk(e.target.checked)} /> Bring the last {look.said.length} messages, so the orchestrator knows what you were doing</label>
-        <details><summary>Read them first</summary><div className="said">{look.said.map((x, i) => <div key={i}><strong>{x.role === 'user' ? 'You' : 'Claude'}</strong><Rich text={x.text} /></div>)}</div></details><p className="muted small">The session itself stays as it is in Claude Code.</p></> : <p className="muted">It has no messages that can be brought along.</p>}</section>}</>}
+        <details><summary>Read them first</summary><div className="said">{look.said.map((x, i) => <div key={i}><strong>{x.role === 'user' ? 'You' : session.from === 'codex' ? 'Codex' : 'Claude'}</strong><Rich text={x.text} /></div>)}</div></details><p className="muted small">The session itself stays as it is in {session.from === 'codex' ? 'Codex' : 'Claude Code'}.</p></> : <p className="muted">It has no messages that can be brought along.</p>}</section>}</>}
     {a.note}<div className="row">{!look.problem && <button className="primary" disabled={a.busy || !slug(name)}>Back up and import</button>}<button type="button" onClick={() => setLook(null)}>Back</button></div></form>;
   return <form className="new-game wide" onSubmit={(e) => { e.preventDefault(); check(folder, null); }}><h1>Import a game</h1><p className="muted">For a game you already have on this PC. Your folder is backed up before anything is added to it.</p>
-    <div className="row start-pick" role="group" aria-label="Import from"><button type="button" aria-pressed={from === 'folder'} onClick={() => switchTo('folder')}>From a folder</button><button type="button" aria-pressed={from === 'session'} onClick={() => switchTo('session')}>From a Claude Code session</button></div>
+    <div className="row start-pick" role="group" aria-label="Import from"><button type="button" aria-pressed={from === 'folder'} onClick={() => switchTo('folder')}>From a folder</button><button type="button" aria-pressed={from === 'session'} onClick={() => switchTo('session')}>From a Claude Code or Codex session</button></div>
     {from === 'folder' ? <div className="field"><label htmlFor="if">Game folder</label><div className="pick"><input id="if" value={folder} spellCheck={false} placeholder="D:\Roblox Games\My Game" onChange={(e) => setFolder(e.target.value)} />{window.desktop && <button type="button" onClick={() => a.act(async () => { const f = await window.desktop!.pickFolder(folder, 'import'); if (f) setFolder(f); })}>Browse…</button>}</div></div>
-      : list.error ? <p className="error">{list.error}</p> : !list.data ? <p className="muted">Looking for sessions…</p> : !list.data.length ? <p className="muted">There are no Claude Code sessions that worked in a Roblox game folder.</p>
-      : <>{list.data.length > 6 && <input className="find" type="search" aria-label="Find a session" placeholder="Find" value={find} onChange={(e) => setFind(e.target.value)} />}<ul className="session-list">{hits.map((x) => <li key={x.id}><button type="button" disabled={a.busy} aria-pressed={session?.id === x.id} onClick={() => check(x.folder, x)}><strong>{x.title}</strong><span className="muted">{x.folder}</span><span className="muted">{dayOf(x.used)}</span></button></li>)}</ul><p className="muted small">Only sessions whose folder has a Roblox game in it are listed.</p></>}
+      : list.error ? <p className="error">{list.error}</p> : !list.data ? <p className="muted">Looking for sessions…</p> : !list.data.length ? <p className="muted">There are no Claude Code or Codex sessions that worked in a Roblox game folder.</p>
+      : <>{list.data.length > 6 && <input className="find" type="search" aria-label="Find a session" placeholder="Find" value={find} onChange={(e) => setFind(e.target.value)} />}<ul className="session-list">{hits.map((x) => <li key={x.id}><button type="button" disabled={a.busy} aria-pressed={session?.id === x.id} onClick={() => check(x.folder, x)}><strong>{x.title}</strong><span className="muted">{x.folder}</span><span className="muted">{x.from === 'codex' ? 'Codex' : 'Claude Code'}, {dayOf(x.used)}</span></button></li>)}</ul><p className="muted small">Only sessions whose folder has a Roblox game in it are listed.</p></>}
     {a.busy && <p role="status" className="muted">Looking through the folder. A big one takes a minute or more.</p>}{a.note}
     <div className="row">{from === 'folder' && <button className="primary" disabled={a.busy || !folder.trim()}>Look at it</button>}{!first && <button type="button" onClick={() => onDone()}>Cancel</button>}</div></form>;
 }
@@ -736,6 +747,7 @@ function pasting(gameId: number, a: ReturnType<typeof useAct>, pics: string[], s
   return { on: { onPaste: (e: React.ClipboardEvent) => add(e, e.clipboardData), onDragOver: (e: React.DragEvent) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); }, onDrop: (e: React.DragEvent) => add(e, e.dataTransfer) },
     shown: pics.length > 0 && <div className="chat-pics">{pics.map((p, i) => <div key={p}><img src={`/pasted/${gameId}/${p}`} alt={`Picture ${i + 1} to send`} /><button type="button" aria-label={`Remove picture ${i + 1}`} title="Remove" onClick={() => setPics((l) => l.filter((x) => x !== p))}>×</button></div>)}</div> };
 }
+const dayName = (t: number) => { const d = new Date(t), now = new Date(), ago = Math.round((new Date(now).setHours(0, 0, 0, 0) - new Date(t).setHours(0, 0, 0, 0)) / 864e5); return ago === 0 ? 'Today' : ago === 1 ? 'Yesterday' : d.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric', ...(d.getFullYear() !== now.getFullYear() && { year: 'numeric' }) }); };
 function Chat({ s, stream, asks, draft, setDraft, pics, setPics }: { pics: string[]; setPics: (f: (p: string[]) => string[]) => void; s: State; stream: string; asks: Question[]; draft: string; setDraft: (t: string) => void }) {
   const a = useAct(), log = useRef<HTMLDivElement>(null), stick = useRef(true), input = useRef<HTMLTextAreaElement>(null);
   useEffect(() => { if (stick.current && log.current) log.current.scrollTop = log.current.scrollHeight; }, [s.messages.length, stream, asks.length]);
@@ -747,8 +759,8 @@ function Chat({ s, stream, asks, draft, setDraft, pics, setPics }: { pics: strin
     <section className="chat" aria-label="Chat with the orchestrator">
       <div className="log" ref={log} onScroll={(e) => { const x = e.currentTarget; stick.current = x.scrollHeight - x.scrollTop - x.clientHeight < 60; }}>
         {!s.messages.length && <div className="empty"><h1>What are we making?</h1><p>Describe the game, or just the feeling you want. The orchestrator asks about anything unclear, then hands the work to its agents. You approve everything before it goes into the game.</p><p>No idea yet? <a href="#trends">See what's trending</a>.</p></div>}
-        {s.messages.map((m) => <div key={m.id} className={`msg ${m.role}`}>{m.pictures && m.pictures !== '[]' && <div className="chat-pics">{(JSON.parse(m.pictures) as string[]).map((p) => <a key={p} href={`/pasted/${s.game.id}/${p}`} target="_blank" rel="noreferrer"><img src={`/pasted/${s.game.id}/${p}`} alt={m.role === 'user' ? 'Picture you sent' : m.text} /></a>)}</div>}{m.text && <Rich text={m.text} />}{m.role === 'assistant' && m.pictures && m.pictures !== '[]' && <button className="quiet" onClick={() => go('roblox')}>Use it on the Roblox page</button>}</div>)}
-        {stream && <div className="msg assistant"><Rich text={stream} /></div>}
+        {s.messages.map((m, i) => <Fragment key={m.id}>{(!i || dayName(s.messages[i - 1].created) !== dayName(m.created)) && <p className="day"><span>{dayName(m.created)}</span></p>}<div className={`msg ${m.role}`}><p className="said-at">{m.role === 'assistant' && <strong>Orchestrator</strong>}<time dateTime={new Date(m.created).toISOString()} title={new Date(m.created).toLocaleString()}>{new Date(m.created).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</time></p>{m.pictures && m.pictures !== '[]' && <div className="chat-pics">{(JSON.parse(m.pictures) as string[]).map((p) => <a key={p} href={`/pasted/${s.game.id}/${p}`} target="_blank" rel="noreferrer"><img src={`/pasted/${s.game.id}/${p}`} alt={m.role === 'user' ? 'Picture you sent' : m.text} /></a>)}</div>}{m.text && <Rich text={m.text} />}{m.role === 'assistant' && m.pictures && m.pictures !== '[]' && <button className="quiet" onClick={() => go('roblox')}>Use it on the Roblox page</button>}</div></Fragment>)}
+        {stream && <div className="msg assistant"><p className="said-at"><strong>Orchestrator</strong></p><Rich text={stream} /></div>}
         {s.leadBusy && <p className="thinking"><span className="dot running" />{stream ? 'The orchestrator is writing' : 'The orchestrator is working'}<Clock since={s.leadSince} /></p>}
         {s.unread > 0 && <div className="unread" role="status"><p>The orchestrator has not read your last {s.unread === 1 ? 'message' : `${s.unread} messages`} yet. {s.unread === 1 ? 'It goes' : 'They go'} along with the next one you send.</p><button disabled={a.busy} onClick={() => a.act(() => api(`/games/${s.game.id}/chat/unread`, {}))}>Send {s.unread === 1 ? 'it' : 'them'} now</button></div>}
         {asks.map((q) => <QuestionCard key={q.id} q={q} from={asker(s, q)} />)}

@@ -7,12 +7,14 @@ import { tmpdir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
 import { programSignIn } from './auth.ts';
 import { claudeAccount } from './claude.ts';
-import { codexEnv, codexModels, codexProgram, codexRunner, installCodex } from './codex.ts';
+import { codexSaid, codexSessions } from './codexsessions.ts';
+import { codexEnv, codexLimits, codexModels, codexProgram, codexRunner, installCodex } from './codex.ts';
 import { loadConfig, ROOT } from './config.ts';
 import { openDb, removedGames } from './db.ts';
 import { openOnline, openPrepared, studioDesk } from './desk.ts';
 import { Engine, UserError } from './engine.ts';
 import { gameImages, type Drawing } from './images.ts';
+import { lastSaid } from './sessions.ts';
 import { importing } from './importing.ts';
 import { gameModels } from './models.ts';
 import { onlinePlace, roblox } from './roblox.ts';
@@ -93,13 +95,15 @@ process.on('message', async (m: any) => {
 const sharing = shareAccount({ url: cfg.shareUrl, keep: (saved) => { process.send?.({ keep: 'share', saved }); }, changed: () => { send('auth', {}); send('shares', {}); } });
 const shared = uploads({ ask: sharing.ask, user: () => sharing.info().user, models: engine.models, styles: engine.styles, dir: join(cfg.dataDir, 'shared'), changed: () => send('shares', {}) });
 const wrapAsync = <T>(fn: () => T | Promise<T>): Promise<T> => (async () => fn())().catch((e) => { throw e instanceof UserError ? e : new UserError(e.message); });
-const imports = importing({ db, dataDir: cfg.dataDir, rojo, root: ROOT, changed: () => send('import', {}), added: (id) => engine.imported(id), sessions: async () => (await import('@anthropic-ai/claude-agent-sdk')).listSessions(), hide: tmpdir() });
-let limits: { at: number; answer: Promise<PlanLimit[] | null> } | null = null;
-/** Asked at most once a minute, however often the page looks. */
-function planLimits() {
-  if (accounts.claude.info().state !== 'in' || accounts.claude.info().payPerUse) return null;
-  if (!limits || Date.now() - limits.at > 60_000) { const l = limits = { at: Date.now(), answer: claudeLimits(() => accounts.claude.program()) }; l.answer.catch(() => { if (limits === l) limits = null; }); }
-  const at = limits.at; return limits.answer.then((list) => list && { at, list }, () => { throw new UserError('Claude Code did not say how much of your plan is left. Try again in a moment.'); });
+const imports = importing({ db, dataDir: cfg.dataDir, rojo, root: ROOT, changed: () => send('import', {}), added: (id) => engine.imported(id), said: async (id) => { const c = lastSaid(id); return c.length ? c : await codexSaid(id) ?? []; }, hide: tmpdir(),
+  sessions: async () => { const [a, b] = await Promise.allSettled([import('@anthropic-ai/claude-agent-sdk').then((x) => x.listSessions()), codexSessions()]); if (a.status === 'rejected' && b.status === 'rejected') throw a.reason; return [...(a.status === 'fulfilled' ? a.value : []), ...(b.status === 'fulfilled' ? b.value : [])]; } });
+const limits: Partial<Record<Provider, { at: number; answer: Promise<PlanLimit[] | null> }>> = {};
+/** Asked at most once a minute, however often the page looks. An empty list: this account has no plan limits. */
+function planLimits(who: Provider) {
+  if (accounts[who].info().state !== 'in' || (who === 'claude' && accounts.claude.info().payPerUse)) return null;
+  const old = limits[who], l = old && Date.now() - old.at < 60_000 ? old : limits[who] = { at: Date.now(), answer: who === 'claude' ? claudeLimits(() => accounts.claude.program()) : codexLimits(codexProgram(cfg.dataDir)!, codexEnv(cfg.dataDir)) };
+  if (l !== old) l.answer.catch(() => { if (limits[who] === l) delete limits[who]; });
+  return l.answer.then((list) => ({ at: l.at, list: list ?? [] }), () => { throw new UserError(`${who === 'claude' ? 'Claude Code' : 'Codex'} did not say how much of your plan is left. Try again in a moment.`); });
 }
 const provider = (v: unknown): Provider => { if (v !== 'claude' && v !== 'codex') throw new UserError('Unknown account'); return v; };
 const wrap = <T>(fn: () => T): T => { try { return fn(); } catch (e: any) { throw e instanceof UserError ? e : new UserError(e.message); } };
@@ -125,7 +129,7 @@ const routes: [string, RegExp, Handler][] = [
   ['POST', /^\/api\/agents$/, async (q) => { const b = await body(q); return engine.saveKind({ id: b.id, name: b.name, role: b.role, about: b.about, count: b.count, provider: provider(b.provider), model: b.model, effort: b.effort }); }],
   ['POST', /^\/api\/agents\/remove$/, async (q) => { const b = await body(q); engine.removeKind(text(b.id)); return {}; }],
   ['GET', /^\/api\/usage$/, (_q, _r, _i, url) => engine.usage(Number(url.searchParams.get('since')) || 0, Number(url.searchParams.get('game')) || null)],
-  ['GET', /^\/api\/usage\/limits$/, () => planLimits()],
+  ['GET', /^\/api\/usage\/limits$/, (_q, _r, _i, url) => planLimits(provider(url.searchParams.get('who')))],
   ['POST', /^\/api\/setup$/, async (q) => { const b = await body(q); return engine.finishSetup(b.provider ? provider(b.provider) : undefined); }],
   ['GET', /^\/api\/styles$/, () => ({ styles: engine.styles.list(), models: engine.models.list(), studies: engine.listStudies() })],
   ['POST', /^\/api\/models$/, async (q) => { const b = await body(q), m = wrap(() => engine.models.change(text(b.id), b)); send('library', {}); return m; }],

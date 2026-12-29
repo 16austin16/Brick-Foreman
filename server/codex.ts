@@ -8,7 +8,7 @@ import { createInterface } from 'node:readline';
 import { z } from 'zod';
 import { FILE_TOOLS, type Content } from './filetools.ts';
 import type { Model } from './settings.ts';
-import type { Total } from './usage.ts';
+import type { PlanLimit, Total } from './usage.ts';
 import { cleanEnv, GONE, SIGNED_OUT_CODEX, type Runner, type RunResult } from './runner.ts';
 
 // OpenAI's own Codex program, unmodified, fetched only when somebody chooses Codex. The checksum is the one npm lists for this version.
@@ -71,6 +71,18 @@ export async function codexModels(exe: string, env: Record<string, string | unde
   const late = setTimeout(() => c.close(), 20_000);
   try { await c.hello(); return (await c.call('model/list')).data.filter((m: any) => !m.hidden).map((m: any) => ({ id: m.model, name: m.displayName, about: m.description ?? '', efforts: (m.supportedReasoningEfforts ?? []).map((e: any) => e.reasoningEffort).filter(Boolean) })); }
   finally { clearTimeout(late); c.close(); }
+}
+
+/** How full the ChatGPT plan is, asked from Codex itself. Nothing is sent to a model. Null: no plan limits apply. */
+export async function codexLimits(exe: string, env: Record<string, string | undefined>): Promise<PlanLimit[] | null> {
+  const c = connect(exe, env, { request: async () => { throw new Error('Not available'); }, notify: () => {}, gone: () => {} }), late = setTimeout(() => c.close(), 20_000), stop = new Promise<never>((_, no) => setTimeout(() => no(new Error('no answer')), 20_000).unref());
+  const ask = async () => {
+    await c.hello(); const r = await c.call('account/rateLimits/read').catch((e) => { if (/authentication required/i.test(e.message)) return null; throw e; }); if (!r) return null; // signed out, or an API key
+    const all: any[] = Object.values(r.rateLimitsByLimitId ?? {}), main = r.rateLimits, others = all.filter((x) => x && x.limitId !== main?.limitId);
+    const span = (min: number | null) => !min ? 'Current period' : min === 10_080 ? 'This week' : min % 1440 === 0 ? `Current ${min === 1440 ? 'day' : `${min / 1440} days`}` : min >= 60 ? `Current ${min === 60 ? 'hour' : `${Math.round(min / 60)} hours`}` : `Current ${min} minutes`;
+    return [main, ...others].flatMap((x) => x ? [x.primary, x.secondary].flatMap((w) => w ? [{ name: `${span(w.windowDurationMins)}${x === main ? '' : `, ${x.limitName ?? x.limitId} only`}`, percent: w.usedPercent, resets: w.resetsAt ? new Date(w.resetsAt * 1000).toISOString() : null }] : []) : []);
+  };
+  try { return await Promise.race([ask(), stop]); } finally { clearTimeout(late); c.close(); }
 }
 
 // Everything Codex could do by itself is off. An agent has only the tools handed to it below, and each call passes the same gate as Claude's.
