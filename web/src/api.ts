@@ -28,7 +28,7 @@ export async function sendPicture(game: number, file: Blob): Promise<string> {
 
 export type { Settings, Provider, Who, Ai, Kind, Model, Modeling } from '../../server/settings.ts';
 export type { ProgramInfo } from '../../server/programs.ts';
-export type { RobloxPage, Art, Owners } from '../../server/roblox.ts';
+export type { RobloxPage, Art, Owners, Store, ForSale } from '../../server/roblox.ts';
 export type { Parcel, Sending, Shared } from '../../server/uploads.ts';
 export type { Look, Progress, SessionInfo } from '../../server/importing.ts';
 export type { SavedModel } from '../../server/models.ts';

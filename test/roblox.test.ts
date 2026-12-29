@@ -19,6 +19,9 @@ function setup() {
     const form = o.body instanceof FormData, body = form ? { ...JSON.parse(String(o.body.get('request'))), file: o.body.get('fileContent')?.size } : typeof o.body === 'string' ? JSON.parse(o.body) : o.body ? Buffer.from(o.body).toString() : undefined, m = o.method ?? 'GET', key = o.headers?.['x-api-key'] ?? null; calls.push({ m, url, key, body });
     const say = (v: any, status = 200) => new Response(JSON.stringify(v), { status }); for (const [re, [s, v]] of fail) if (re.test(`${m} ${url}`)) return say(v, s);
     if (/introspect/.test(url)) return body.apiKey === KEY ? say({ name: 'Maker', authorizedUserId: '7', enabled: true, expired: false, scopes: scopes.map(([name, op]) => ({ name, operations: [op], groupIds: name === 'asset' ? ['31'] : undefined })) }) : say({ message: 'Invalid' }, 401);
+    if (/universes\/100\/game-passes\?/.test(url)) return say({ gamePasses: [{ id: 1, displayName: 'VIP', price: 199, isForSale: true, displayIconImageAssetId: 71 }, { id: 2, displayName: 'Fast', price: 99, isForSale: true, displayIconImageAssetId: 70 }, { id: 3, displayName: 'Old', price: null, isForSale: false }], nextPageToken: '' });
+    if (/developer-products\/creator/.test(url)) return say(/pageToken=two/.test(url) ? { developerProducts: [{ productId: 5, name: '1000 coins', isForSale: true, priceInformation: { defaultPriceInRobux: 200, enabledFeatures: ['RegionalPricing'] } }], nextPageToken: '' } : { developerProducts: [{ productId: 4, name: '100 coins', isForSale: true, priceInformation: { defaultPriceInRobux: 25, enabledFeatures: ['UserFixedPrice'] } }], nextPageToken: 'two' });
+    if (/v1\/assets\?assetIds/.test(url)) return say({ data: [{ targetId: 70, state: 'Completed', imageUrl: 'https://tr.rbxcdn.com/pass' }, { targetId: 71, state: 'Pending', imageUrl: '' }] });
     if (/universes\/create/.test(url)) { live.exists = true; return say({ universeId: 100, rootPlaceId: 200 }); }
     if (/\/versions\?/.test(url)) return say({ versionNumber: 3 });
     if (/cloud\/v2\/universes\/\d+\/places/.test(url)) { Object.assign(live, body); return say({}); } if (/cloud\/v2\/universes\/\d+$/.test(url)) return say({ ...live, user: 'users/7', visibility: 'PRIVATE', rootPlace: 'universes/100/places/200' });
@@ -51,6 +54,20 @@ test('a new game: prepared here, made once on Roblox, uploaded, then its page is
   assert.deepEqual(await again(null), [icon.url, true]); assert.deepEqual(await again(done), [icon.url, false]); assert.deepEqual(await again(done, 700_000), [done, false]); assert.deepEqual(await r.icons(), { [id]: done }); assert.deepEqual(await again(null, 4 * 86_400_000), [null, false]);
   x.live.hidden = true; await r.use(KEY); p = await r.page(id); assert.deepEqual([p.info, p.title, p.visibility], [null, 'Sky Obby', 'private'], 'the filler Roblox gives for private games is not shown');
   assert.ok(x.calls.every((c) => /apis\.roblox\.com/.test(c.url) || !c.key), 'the key only goes to the Open Cloud address'); assert.ok(!JSON.stringify([p, x.db.all('SELECT * FROM games')]).includes(KEY));
+});
+
+test('the page alone is updated without touching the place, and what did not arrive is sent next time', async () => {
+  const x = setup(), { r, id } = x; await r.link(id, 'https://www.roblox.com/games/200/Old-Game'); await r.use(KEY); Object.assign(x.live, { displayName: 'Live name', description: 'Live text' }); const icon = r.addArt(id, x.pic('i.png', 512, 512), true), a = r.addArt(id, x.pic('a.png', 1920, 1080), false);
+  x.fail.set(/updateMask=icon/, [400, { message: 'Bad icon' }]); r.save(id, { title: 'Wrong', about: '', icon: icon.id, text: false }); let p = await x.rest(); assert.match(p.problem, /Bad icon/); assert.deepEqual([x.live.displayName, x.live.description, p.unsent], ['Live name', 'Live text', true], 'words that were not changed are not sent');
+  x.fail.clear(); r.save(id, { title: 'Live name', about: 'New text', images: [a.id] }); p = await x.rest(); assert.deepEqual([p.problem, p.unsent, x.live.description, x.live.previews.length, x.live.icon !== ''], ['', false, 'New text', 1, true], 'the icon came along'); assert.equal(x.sent(/versions/).length, 0); assert.equal(x.built(), 0);
+});
+
+test('what players can buy: passes for everyone, developer products once the key may read them', async () => {
+  const x = setup(), { r, id } = x; await assert.rejects(r.store(id), /not on Roblox/); await r.link(id, 'https://www.roblox.com/games/200/Old-Game');
+  let s = await r.store(id); assert.deepEqual(s.passes.map((p) => [p.name, p.price, p.onSale, p.icon]), [['Fast', 99, true, 'https://tr.rbxcdn.com/pass'], ['VIP', 199, true, null], ['Old', null, false, null]]); assert.deepEqual([s.products, s.needs, s.problems], [[], true, []]); assert.ok(x.calls.every((c) => !c.key));
+  assert.equal((await r.page(id)).known, true); x.fail.set(/games\.roblox\.com|cloud\/v2\/universes\/100$/, [500, {}]); await r.use(KEY); assert.equal((await r.page(id)).known, false); x.fail.clear();
+  await r.use(KEY); assert.equal((await r.store(id)).needs, true); x.scopes([['developer-product', 'read']]); s = await r.store(id, true); assert.deepEqual([s.needs, s.products.map((p) => [p.name, p.price, p.varies])], [false, [['100 coins', 25, false], ['1000 coins', 200, true]]], 'both pages of the list');
+  x.fail.set(/developer-products/, [403, { message: 'no' }]); s = await r.store(id, true); assert.match(s.problems[0], /not allowed/); assert.equal(s.passes.length, 3);
 });
 
 test('a linked game is edited in its place on Roblox, one this app made there stays a file here', async () => {

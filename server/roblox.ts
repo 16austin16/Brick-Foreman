@@ -16,13 +16,17 @@ export interface RobloxPage {
   key: RobloxKey; busy: string; problem: string;
   /** The group a new game goes to, or null for the owner's own account. */
   group: Group | null;
+  /** Page changes that did not reach Roblox yet. */ unsent: boolean; /** false: Roblox did not say what is on the page now, so nothing here may replace it. */ known: boolean;
 }
 export interface Group { id: number; name: string }
 /** From what the owner's role in the group may do with its games. It is a strong hint; Roblox decides when it is tried. "unknown": the key could not see the role. */
 export interface GroupChoice extends Group { role: string; icon: string | null; can: 'yes' | 'no' | 'unknown'; /** Whether the key covers uploading pictures for this group. */ pictures: boolean }
 export interface Owners { me: string; checked: boolean; groups: GroupChoice[] }
 export interface RobloxKey { state: 'none' | 'ok' | 'bad' | 'unknown'; name: string; missing: string[] }
-export interface PageEdit { title: string; about: string; icon?: string; images?: string[] }
+export interface PageEdit { title: string; about: string; icon?: string; images?: string[]; /** false: only pictures changed, so the title and description on Roblox stay as they are. */ text?: boolean }
+/** Something players can buy with Robux. price is null when Roblox gives none. */
+export interface ForSale { id: number; name: string; about: string; price: number | null; onSale: boolean; icon: string | null; /** Roblox adjusts the price by region or by itself. */ varies: boolean }
+export interface Store { passes: ForSale[]; products: ForSale[]; /** The key may not see developer products. */ needs: boolean; problems: string[] }
 interface Saved { universe?: number; place?: number; /** Made by this app, so there was nothing of the owner's to replace. */ made?: boolean; group?: Group; title?: string; about?: string; icon?: string; images?: string[]; /** The icon that went to Roblox last, and which one Roblox showed before it. */ sent?: { icon: string; at: number; was: string }; pushed?: { at: number; version: number } }
 interface Deps { /** The place in the game's folder was never saved by the owner. */ untouched?: (g: Game) => boolean; db: Db; dataDir: string; build: (game: number) => Promise<string>; changed: () => void; ask?: typeof fetch; wait?: number }
 
@@ -77,9 +81,9 @@ export function roblox({ db, dataDir, build, changed, untouched = () => false, a
 
   /** Sends title, description and pictures. One thing failing does not stop the others. What did not arrive stays saved here. */
   async function sendPage(id: number, e: PageEdit) {
-    const { universe, place, group } = saved(game(id)), bad: string[] = [], left: Saved = { ...e }, u = await universeOf(universe!), creator = u?.group ? { groupId: String(u.group).replace('groups/', '') } : !u && group ? { groupId: String(group.id) } : { userId: owner };
+    const { universe, place, group } = saved(game(id)), bad: string[] = [], { text, ...left0 } = e, left: Saved = left0, u = await universeOf(universe!), creator = u?.group ? { groupId: String(u.group).replace('groups/', '') } : !u && group ? { groupId: String(group.id) } : { userId: owner };
     const step = async (text: string, fn: () => Promise<void>) => { line(id, text); try { await fn(); } catch (x: any) { bad.push(x.message); } };
-    await step('Sending the title and description', async () => { await call('change the title and description', 'PATCH', `/cloud/v2/universes/${universe}/places/${place}?updateMask=displayName,description`, { displayName: e.title, description: e.about }); delete left.title; delete left.about; });
+    if (text === false) { delete left.title; delete left.about; } else await step('Sending the title and description', async () => { await call('change the title and description', 'PATCH', `/cloud/v2/universes/${universe}/places/${place}?updateMask=displayName,description`, { displayName: e.title, description: e.about }); delete left.title; delete left.about; });
     if (e.icon) await step('Sending the icon', async () => { const before = (await look(iconUrl(universe!), 0).catch(() => null))?.data?.[0], a = await upload(id, e.icon!.slice(5), e.title, creator); await finish('change the icon', await call('change the icon', 'PATCH', `/assets/v1/assets/${place}?updateMask=icon`, request({ assetId: String(place), icon: `assets/${a}` }))); delete left.icon; left.sent = { icon: e.icon!.slice(5), at: Date.now(), was: before?.state === 'Completed' ? same(before.imageUrl) : '' }; });
     if (e.images) await step('Sending the images', async () => {
       const old = await previews(place!), list: { asset: string; altText?: string }[] = [];
@@ -105,20 +109,20 @@ export function roblox({ db, dataDir, build, changed, untouched = () => false, a
   const clean = (id: number, e: PageEdit): PageEdit => {
     const title = String(e.title ?? '').trim(), about = String(e.about ?? '').trim(); if (!title) throw new Error('Give the game a title'); if (title.length > 50) throw new Error('Roblox takes titles of up to 50 letters'); if (about.length > 1000) throw new Error('Roblox takes descriptions of up to 1000 letters');
     const one = (x: unknown) => { if (typeof x !== 'string' || !/^(file:[\w-]+\.(png|jpe?g)|asset:\d+)$/.test(x)) throw new Error('Unknown picture'); if (x.startsWith('file:')) file(id, x.slice(5)); return x; };
-    if (e.images && (!Array.isArray(e.images) || e.images.length > 10)) throw new Error('Roblox shows up to 10 images'); return { title, about, icon: e.icon?.startsWith('file:') ? one(e.icon) : undefined, images: e.images?.map(one) };
+    if (e.images && (!Array.isArray(e.images) || e.images.length > 10)) throw new Error('Roblox shows up to 10 images'); return { title, about, icon: e.icon?.startsWith('file:') ? one(e.icon) : undefined, images: e.images?.map(one), text: e.text !== false };
   };
 
   return {
     async page(id: number): Promise<RobloxPage> {
       const g = game(id), s = saved(g), from = studioPlace(g), mine = (x: string): Art => ({ id: x, url: x.startsWith('file:') ? `/art/${id}/${x.slice(5)}` : null });
       const out: RobloxPage = { linked: s.universe ? { universe: s.universe, place: s.place! } : null, title: s.title ?? g.name, about: s.about ?? '', icon: s.icon ? mine(s.icon).url : null, iconWait: false, images: (s.images ?? []).map(mine), made: [...gameImages(g.path).map((x) => ({ name: x.name, square: x.square, url: `/games/${id}/images/${encodeURIComponent(x.name)}` })), ...drawnInChat(id).map((x) => ({ name: x.name, square: x.square, url: `/pasted/${id}/${x.name}` }))], info: null, visibility: null,
-        place: { from: from ? 'studio' : 'files', saved: from ? statSync(from).mtimeMs : null, models: gameModels(g.path).length }, pushed: s.pushed ?? null, online: onlinePlace(g) && { possible: !g.imported || !!from }, key: keyInfo, busy: busy.get(id) ?? '', problem: problem.get(id) ?? '', group: s.group ?? null };
+        place: { from: from ? 'studio' : 'files', saved: from ? statSync(from).mtimeMs : null, models: gameModels(g.path).length }, pushed: s.pushed ?? null, online: onlinePlace(g) && { possible: !g.imported || !!from }, key: keyInfo, busy: busy.get(id) ?? '', problem: problem.get(id) ?? '', group: s.group ?? null, unsent: !!s.universe && (s.title !== undefined || !!s.icon || !!s.images), known: !s.universe };
       if (!s.universe) return out;
       const u = s.universe, [info, icon, shown, own, order] = await Promise.all([look(`https://games.roblox.com/v1/games?universeIds=${u}`).then((r) => r.data?.[0]?.id === 0 ? null : r.data?.[0], () => null), look(iconUrl(u), s.sent ? 10_000 : undefined).then((r) => r.data?.[0], () => null),
         look(`https://thumbnails.roblox.com/v1/games/multiget/thumbnails?universeIds=${u}&countPerUniverse=10&defaults=false&size=768x432&format=Png&isCircular=false`).then((r) => r.data?.[0]?.thumbnails ?? [], () => []), key ? universeOf(u) : null, key ? previews(s.place!).catch(() => null) : null]);
       if (info) out.info = { by: info.creator?.name ?? '', players: info.playing ?? 0, visits: info.visits ?? 0, favorites: info.favoritedCount ?? 0, updated: info.updated ?? '' };
       const live = own ? [own.displayName, own.description] : info ? [info.name, info.description] : null;
-      if (live && s.title === undefined) { out.title = live[0] ?? g.name; out.about = live[1] ?? ''; }
+      out.known = !!live || s.title !== undefined; if (live && s.title === undefined) { out.title = live[0] ?? g.name; out.about = live[1] ?? ''; }
       out.visibility = own?.visibility === 'PUBLIC' ? 'public' : own?.visibility === 'PRIVATE' ? 'private' : null; if (!s.icon) { const i = iconNow(id, s, icon); out.icon = i.url; out.iconWait = i.wait; }
       const urls = new Map<string, string | null>(shown.map((t: any) => [String(t.targetId), t.state === 'Completed' ? t.imageUrl : null])), ids = s.images ?? (order ? order.map((p: any) => `asset:${String(p.asset).replace('assets/', '')}`) : [...urls.keys()].map((x) => `asset:${x}`));
       out.images = ids.map((x: string) => x.startsWith('file:') ? mine(x) : { id: x, url: urls.get(x.slice(6)) ?? null });
@@ -183,7 +187,22 @@ export function roblox({ db, dataDir, build, changed, untouched = () => false, a
     /** For a game that is not on Roblox this only saves; otherwise it goes to Roblox. */
     save(id: number, edit: PageEdit) {
       const e = clean(id, edit), s = saved(game(id)); if (!s.universe) { keep(id, { ...s, title: e.title, about: e.about, icon: e.icon ?? s.icon, images: e.images ?? s.images }); return; }
-      if (!key) throw new Error('Save a Roblox API key first'); void work(id, () => sendPage(id, e));
+      if (!key) throw new Error('Save a Roblox API key first'); void work(id, () => sendPage(id, { ...e, icon: e.icon ?? s.icon, images: e.images ?? s.images, text: e.text || s.title !== undefined })); // also what did not arrive last time
+    },
+    /** What players can buy in the game. Passes are public; developer products only show to a key that may read them. */
+    async store(id: number, fresh = false): Promise<Store> {
+      const s = saved(game(id)); if (!s.universe) throw new Error('This game is not on Roblox yet'); if (fresh && key) await this.use(key, true); // it may have been given more permissions
+      const u = s.universe, may = (scope: string) => !!key && scopes.some((x) => x.name === scope && x.operations?.includes('read')), problems: string[] = [], age = fresh ? 0 : 60_000;
+      const pages = async (get: (token: string) => Promise<any>, list: string) => { const all: any[] = []; let token = ''; for (let i = 0; i < 20; i++) { const r = await get(token); all.push(...(r[list] ?? [])); token = r.nextPageToken ?? ''; if (!token) break; } return all; };
+      const q = (t: string) => `pageSize=50${t && `&pageToken=${encodeURIComponent(t)}`}`, own = (x: any, idOf: string, iconOf: string) => ({ id: x[idOf], name: x.name ?? '', about: x.description ?? '', price: x.priceInformation?.defaultPriceInRobux ?? null, onSale: x.isForSale === true, asset: x[iconOf], varies: x.isManagedPricingEnabled === true || (x.priceInformation?.enabledFeatures ?? []).some((f: string) => f === 'RegionalPricing' || f === 'PriceOptimization') });
+      const open = () => pages((t) => look(`${API}/game-passes/v1/universes/${u}/game-passes?passView=Full&${q(t)}`, age), 'gamePasses').then((l) => l.map((x) => ({ id: x.id, name: x.displayName ?? x.name ?? '', about: x.displayDescription ?? '', price: x.price ?? null, onSale: x.isForSale === true, asset: x.displayIconImageAssetId, varies: false })));
+      const mine = () => pages((t) => call('read the passes', 'GET', `/game-passes/v1/universes/${u}/game-passes/creator?${q(t)}`), 'gamePasses').then((l) => l.map((x) => own(x, 'gamePassId', 'iconAssetId')));
+      const [passes, products] = await Promise.all([(may('game-pass') ? mine().catch(open) : open()).catch(() => { problems.push('Roblox could not list the passes just now.'); return []; }),
+        may('developer-product') ? pages((t) => call('read the developer products', 'GET', `/developer-products/v2/universes/${u}/developer-products/creator?${q(t)}`), 'developerProducts').then((l) => l.map((x) => own(x, 'productId', 'iconImageAssetId')), (e) => { problems.push(e.message); return []; }) : []]);
+      const assets = [...new Set([...passes, ...products].map((x) => x.asset).filter(Boolean))], icons = new Map<number, string>();
+      await Promise.all(Array.from({ length: Math.ceil(assets.length / 100) }, (_, i) => look(`https://thumbnails.roblox.com/v1/assets?assetIds=${assets.slice(i * 100, i * 100 + 100).join(',')}&size=150x150&format=Png`).then((r) => { for (const t of r.data ?? []) if (t.state === 'Completed') icons.set(t.targetId, t.imageUrl); }, () => {})));
+      const tidy = (l: ((typeof passes)[number])[]): ForSale[] => l.map(({ asset, ...x }) => ({ ...x, icon: icons.get(asset) ?? null })).sort((a, b) => Number(b.onSale) - Number(a.onSale) || (a.price ?? 1e9) - (b.price ?? 1e9) || a.name.localeCompare(b.name));
+      return { passes: tidy(passes), products: tidy(products), needs: !may('developer-product'), problems };
     },
     /** Puts the game's place on Roblox. A game that is not there yet is made first. */
     push(id: number, replace: boolean) {

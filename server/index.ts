@@ -171,6 +171,7 @@ const routes: [string, RegExp, Handler][] = [
   ['POST', /^\/api\/import$/, async (q) => { const b = await body(q); wrap(() => imports.start({ folder: text(b.folder), name: text(b.name), session: typeof b.session === 'string' ? b.session : undefined, talk: b.talk === true })); return {}; }],
   ['POST', /^\/api\/import\/(stop|clear)$/, async (q, _r, _i, url) => { await body(q); if (url.pathname.endsWith('stop')) imports.stop(); else imports.clear(); return {}; }],
   ['GET', /^\/api\/games\/(\d+)\/roblox$/, (_q, _r, id) => onRoblox.page(id)],
+  ['GET', /^\/api\/games\/(\d+)\/roblox\/store$/, (_q, _r, id, url) => onRoblox.store(id, url.searchParams.has('fresh')).catch((e) => { throw new UserError(e.message); })],
   ['GET', /^\/api\/roblox-owners$/, (_q, _r, _i, url) => onRoblox.owners(url.searchParams.has('fresh')).catch((e) => { throw new UserError(e.message); })],
   ['GET', /^\/api\/game-icons$/, () => onRoblox.icons()],
   ['POST', /^\/api\/games\/(\d+)\/roblox\/(link|unlink|save|push|picture|owner)$/, async (q, _r, id, url) => {
