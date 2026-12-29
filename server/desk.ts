@@ -5,6 +5,7 @@ import { existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs
 import { freemem } from 'node:os';
 import { basename, join } from 'node:path';
 import type { Content } from './filetools.ts';
+import { keepBehind, letGo, readyBehind } from './behind.ts';
 import { cleanEnv } from './runner.ts';
 
 /** Who asks for Studio: one agent at work on one task. */
@@ -31,7 +32,7 @@ async function connectStudio(): Promise<Link> {
 }
 /** A Studio window of its own for one place file. Only this one is ever closed, by its process number. */
 function startStudio(file: string, script?: string): Window {
-  const p = spawn(join(studioFolder()!, 'RobloxStudioBeta.exe'), script ? prepared(file, script) : [file], { detached: true, stdio: 'ignore', env: cleanEnv() as NodeJS.ProcessEnv }); let over = false; p.on('exit', () => { over = true; }); p.on('error', () => { over = true; }); p.unref();
+  const p = spawn(join(studioFolder()!, 'RobloxStudioBeta.exe'), script ? prepared(file, script) : [file], { detached: true, stdio: 'ignore', env: cleanEnv() as NodeJS.ProcessEnv }); let over = false; p.on('exit', () => { over = true; if (p.pid) letGo(p.pid); }); p.on('error', () => { over = true; }); p.unref(); if (p.pid) keepBehind(p.pid);
   const kill = (...how: string[]) => new Promise<void>((r) => execFile('taskkill', ['/PID', String(p.pid), ...how], { windowsHide: true }, () => r()));
   return { alive: () => !over, close: async (force) => { if (over) return; if (!force) { await kill(); for (let i = 0; i < 32 && !over; i++) await wait(250); } if (!over) await kill('/T', '/F'); for (let i = 0; i < 20 && !over; i++) await wait(100); } };
 }
@@ -79,7 +80,7 @@ export function studioDesk(d: DeskDeps) {
       try {
         if (t.window) await away(t); still();
         const built = await build(), { path: file, script } = typeof built === 'string' ? { path: built, script: undefined } : built; t.file = file; t.script = script; still();
-        await alone(async () => { still(); t.link = await (d.connect ?? connectStudio)(); still(); t.window = (d.start ?? startStudio)(file, script); const name = basename(file).toLowerCase(), until = Date.now() + (d.openMs ?? 90_000);
+        await alone(async () => { still(); t.link = await (d.connect ?? connectStudio)(); still(); if (!d.start) { await readyBehind(); still(); } t.window = (d.start ?? startStudio)(file, script); const name = basename(file).toLowerCase(), until = Date.now() + (d.openMs ?? 90_000);
         while (!t.id) {
           still(); if (!t.window.alive()) throw new Error('Studio closed again while it was starting.'); if (Date.now() > until) throw new Error(using.some((o) => o !== t && o.id) ? 'This Studio window opened but did not connect. Call open_studio once more; if it happens again, finish without it and say what you could not test.' : HELP);
           const said = await t.link.call('list_roblox_studios', {}, 15_000).catch(() => []), text = said.map((x) => x.type === 'text' ? x.text : '').join('') || '{}';

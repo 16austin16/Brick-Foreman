@@ -74,3 +74,7 @@ test('agents that write code get Studio, wait when there is no room, and always 
   engine.setSettings({ studio: false }); seen.length = 0; const off = add('Off'); await ends(off, 'failed'); assert.match(engine.task(off).error!, /no tool open_studio/); assert.match(seen[0].system, /You cannot run the game/); assert.ok(!seen[0].system.includes('open_studio'));
 });
 });
+
+test('the helper that keeps Studio behind other windows starts on this PC', { skip: process.platform !== 'win32' }, async () => {
+  const { readyBehind } = await import('../server/behind.ts'), up = setInterval(() => {}, 200); try { assert.equal(await readyBehind(), true); } finally { clearInterval(up); }
+});
