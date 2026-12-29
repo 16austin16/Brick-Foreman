@@ -5,12 +5,13 @@
 // From the providers only the account number and name are kept: no e-mail address, and none of their tokens.
 
 import { Refused, shares } from './shares.ts';
+import { collect, trends } from './trends.ts';
 
 export interface Env {
   DB: D1Database; PENDING: R2Bucket; MODELS: R2Bucket; ADMINS?: string;
   GITHUB_CLIENT_ID?: string; GITHUB_CLIENT_SECRET?: string; DISCORD_CLIENT_ID?: string; DISCORD_CLIENT_SECRET?: string;
   /** Stand-ins for the real sites, for tests on this PC only. */
-  GITHUB_SITE?: string; GITHUB_API?: string; DISCORD_SITE?: string;
+  GITHUB_SITE?: string; GITHUB_API?: string; DISCORD_SITE?: string; ROBLOX?: string;
 }
 export interface User { id: number; provider: string; provider_id: string; name: string; banned: number }
 interface Trip { provider: string; state: string; verifier: string; port: number; challenge: string; back: string }
@@ -109,6 +110,7 @@ export default {
       if (at === 'GET /ways') return json({ ways: ['github', 'discord'].filter((n) => { const p = provider(env, n)!; return p.id && p.secret; }) });
       if (at === 'POST /token') return await trade(env, req);
       if (at === 'GET /me') { const u = await signedIn(env, req); return u ? json(shown(env, u)) : json({ error: 'Not signed in' }, 401); }
+      if (req.method === 'GET' && url.pathname.startsWith('/trends/')) return json(await trends(env, url));
       if (/^\/shares(\/|$)/.test(url.pathname)) {
         const u = await signedIn(env, req); if (!u) return json({ error: 'Sign in first' }, 401);
         const v = await shares(env, req, url, u, shown(env, u).admin); return v instanceof Response ? v : json(v);
@@ -117,4 +119,5 @@ export default {
       return json({ error: 'Not found' }, 404);
     } catch (e: any) { if (e instanceof Refused) return json({ error: e.message }, e.status); console.error(e.stack ?? e); return json({ error: 'Something went wrong' }, 500); }
   },
+  async scheduled(c, env) { await collect(env, c.scheduledTime); },
 } satisfies ExportedHandler<Env>;

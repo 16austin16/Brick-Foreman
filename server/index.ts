@@ -31,7 +31,7 @@ const cfg = loadConfig();
 const KEY = process.env.GAME_MAKER_KEY; delete process.env.GAME_MAKER_KEY;
 const db = openDb(join(cfg.dataDir, 'maker.db'));
 const rojo = findRojo();
-const charts = trends(db);
+const charts = trends(db, cfg.shareUrl);
 // Everyone's page shows who has Studio, whatever game it is for.
 const desk = studioDesk({ limit: () => engine.settings.get().maxAgents, changed: () => { for (const x of db.all<{ id: number }>('SELECT id FROM games')) send('change', { gameId: x.id }); } });
 // Drawings are made by the desktop app's own window, so without it agents do not get that tool.
@@ -230,6 +230,7 @@ const routes: [string, RegExp, Handler][] = [
     return engine.decide(id, b.action, String(b.note ?? ''), pictures);
   }],
   ['GET', /^\/api\/trends$/, (_q, _r, _i, url) => charts.charts(url.searchParams.has('refresh')).catch((e) => { throw new UserError(`Could not load Roblox's charts: ${e.message}`); })],
+  ['GET', /^\/api\/trends\/history$/, (_q, _r, _i, url) => wrapAsync(async () => charts.history((url.searchParams.get('ids') ?? '').split(',').map(Number), Number(url.searchParams.get('hours')), Number(url.searchParams.get('step'))))],
   ['GET', /^\/api\/trends\/(\d+)$/, (_q, _r, id) => charts.game(id).catch((e) => { throw new UserError(e.message); })],
 ];
 

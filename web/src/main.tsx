@@ -1,6 +1,6 @@
 import { lazy, StrictMode, Suspense, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { api, deskOf, sendPicture, num, ROLE, span, STATUS, statusOf, useLoad, useStream, type AgentEvent, type Account, type ClaudeInfo, type ShareInfo, type Game, type Kind, type LiveTask, type Model, type Modeling, type ProgramInfo, type Provider, type Settings, type Study, type Style, type SavedModel, type Look, type Progress, type SessionInfo, type Parcel, type Sending, type Shared, type GameItem, type RobloxPage, type Art, type Owners, type Who, type Ai, type Question, type Review, type ReviewFile, type State, type TrendGame, type Trends, type PlanLimit, type Usage, type UsageRow, type Store, type ForSale } from './api.ts';
+import { api, deskOf, sendPicture, num, ROLE, span, STATUS, statusOf, useLoad, useStream, type AgentEvent, type Account, type ClaudeInfo, type ShareInfo, type Game, type Kind, type LiveTask, type Model, type Modeling, type ProgramInfo, type Provider, type Settings, type Study, type Style, type SavedModel, type Look, type Progress, type SessionInfo, type Parcel, type Sending, type Shared, type GameItem, type RobloxPage, type Art, type Owners, type Who, type Ai, type Question, type Review, type ReviewFile, type State, type TrendGame, type Trends, type PlanLimit, type Usage, type UsageRow, type Store, type ForSale, type History } from './api.ts';
 import { slug } from '../../server/slug.ts';
 import './style.css';
 const Viewer = lazy(() => import('./Viewer.tsx')), World = lazy(() => import('./World.tsx')), PLACEMENTS = 'Assets/Placements.json';
@@ -20,11 +20,20 @@ function useAct() {
 }
 const enterSends = (send: () => void) => (e: KeyboardEvent) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } };
 
-/** The little formatting agents use in chat: bold, code and simple lists. */
+/** Works without the clipboard permission, which this app gives to nobody. */
+function copyText(text: string) { const t = document.createElement('textarea'), was = document.activeElement as HTMLElement | null; t.value = text; t.className = 'sr'; t.style.whiteSpace = 'pre'; (was?.closest('dialog') ?? document.body).append(t); t.select(); const ok = document.execCommand('copy'); t.remove(); was?.focus(); if (!ok) throw new Error('Could not copy. Select the text and press Ctrl+C.'); }
+/** Something an agent quotes, often to be pasted elsewhere, so it can be copied without the formatting marks. */
+function Quote({ text }: { text: string }) {
+  const [done, setDone] = useState(''); useEffect(() => { if (!done) return; const t = setTimeout(() => setDone(''), 2000); return () => clearTimeout(t); }, [done]);
+  const copy = () => { try { copyText(text.replace(/\*\*([^*]+)\*\*/g, '$1').replace(/`([^`]+)`/g, '$1').trim()); setDone('Copied'); } catch (e: any) { setDone(e.message); } };
+  return <div className="quote"><blockquote><Rich text={text} /></blockquote><button onClick={copy}><span role="status">{done || 'Copy'}</span></button></div>;
+}
+/** The little formatting agents use in chat: bold, code, simple lists and quotes. */
 function Rich({ text }: { text: string }) {
   const inline = (s: string) => s.split(/(\*\*[^*]+\*\*|`[^`]+`)/).map((x, i) => x.startsWith('**') && x.length > 4 ? <strong key={i}>{x.slice(2, -2)}</strong> : x.startsWith('`') && x.length > 2 ? <code key={i}>{x.slice(1, -1)}</code> : x);
-  return <>{text.trim().replace(/^(#+ .*)\n(?!\n)/gm, '$1\n\n').split(/\n{2,}/).map((p, i) => {
+  return <>{text.trim().replace(/^(#+ .*)\n(?!\n)/gm, '$1\n\n').replace(/^(?!>)(.+)\n(?=>)/gm, '$1\n\n').replace(/^(>.*)\n(?!>|\n)/gm, '$1\n\n').split(/\n{2,}/).map((p, i) => {
     const lines = p.split('\n');
+    if (lines.every((l) => l.startsWith('>'))) return <Quote key={i} text={lines.map((l) => l.replace(/^>[ \t]?/, '')).join('\n')} />;
     if (/^#+\s/.test(p)) return <h4 key={i}>{inline(p.replace(/^#+\s/, ''))}</h4>;
     if (lines.every((l) => /^\s*([-*]|\d+\.)\s/.test(l))) return <ul key={i}>{lines.map((l, j) => <li key={j}>{inline(l.replace(/^\s*([-*]|\d+\.)\s/, ''))}</li>)}</ul>;
     return <p key={i}>{lines.map((l, j) => <span key={j}>{j > 0 && <br />}{inline(l.replace(/^#+\s/, ''))}</span>)}</p>;
@@ -891,11 +900,43 @@ function Diff({ text }: { text: string }) {
 }
 
 // ------------------------------------------------------------------ trending
+const HOUR = 3_600_000, RANGES = [{ name: '24 hours', hours: 24, step: 1 }, { name: '7 days', hours: 168, step: 2 }, { name: '30 days', hours: 720, step: 6 }];
+/** Pieces of line between the hours a game was not in the charts. */
+const pieces = (hours: number[], v: (number | null)[], step: number) => { const out: number[][] = []; let last = -1; v.forEach((n, i) => { if (n === null) return; if (last >= 0 && last === i - 1 && hours[i] - hours[last] <= step * 3) out.at(-1)!.push(i); else out.push([i]); last = i; }); return out; };
+function Spark({ h, id }: { h: History; id: number }) {
+  const v = h.players[id] ?? [], n = v.filter((x): x is number => x !== null); if (n.length < 2) return null;
+  const a = h.hours[0], b = h.hours.at(-1)!, lo = Math.min(...n), hi = Math.max(...n), x = (i: number) => 2 + (h.hours[i] - a) / (b - a || 1) * 92, y = (p: number) => 22 - (hi === lo ? 0.5 : (p - lo) / (hi - lo)) * 18;
+  return <svg className="spark" viewBox="0 0 96 26" role="img" aria-label={`From ${num(n[0])} to ${num(n.at(-1)!)} players`}>{pieces(h.hours, v, 4).map((s) => s.length > 1 && <polyline key={s[0]} points={s.map((i) => `${x(i).toFixed(1)},${y(v[i]!).toFixed(1)}`).join(' ')} />)}</svg>;
+}
+/** Players of one game over time. Point at it, or use the arrow keys, to read a moment. */
+function PlayersGraph({ id }: { id: number }) {
+  const [range, setRange] = useState(1), r = RANGES[range], d = useLoad<History>(() => api(`/trends/history?ids=${id}&hours=${r.hours}&step=${r.step}`), `${id} ${range}`), [on, setOn] = useState<number | null>(null), h = d.data, W = 340, H = 180, L = 46, R = 10, T = 12, B = 24;
+  useEffect(() => setOn(null), [range]);
+  const v = h?.players[id] ?? [], have = v.flatMap((p, i) => p === null ? [] : [i]), n = have.map((i) => v[i]!), short = (p: number) => p >= 1e6 ? `${+(p / 1e6).toFixed(2)}M` : p >= 1e4 ? `${+(p / 1e3).toFixed(1)}K` : num(p);
+  const at = (hour: number, full = false) => new Date(hour * HOUR).toLocaleString([], full ? { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' } : range === 0 ? { hour: 'numeric' } : { month: 'short', day: 'numeric' });
+  const graph = () => {
+    const a = h!.hours[have[0]], b = h!.hours[have.at(-1)!], low = Math.min(...n), high = Math.max(...n), from = low < high * 0.5 ? 0 : low, raw = (high - from || high || 1) / 3, ten = 10 ** Math.floor(Math.log10(raw)), gap = Math.max(1, [1, 2, 2.5, 5, 10].map((k) => k * ten).find((k) => k >= raw)!), y0 = Math.floor(from / gap) * gap, y1 = Math.max(y0 + gap, Math.ceil(high / gap) * gap);
+    const x = (i: number) => L + (h!.hours[i] - a) / (b - a || 1) * (W - L - R), y = (p: number) => T + (1 - (p - y0) / (y1 - y0)) * (H - T - B), rows = Array.from({ length: Math.round((y1 - y0) / gap) + 1 }, (_, i) => y0 + i * gap), marks = [0, 1, 2, 3].map((k) => a + (b - a) * k / 3);
+    const near = (px: number) => have.reduce((m, i) => Math.abs(x(i) - px) < Math.abs(x(m) - px) ? i : m, have[0]), point = (e: React.PointerEvent<SVGSVGElement>) => { const box = e.currentTarget.getBoundingClientRect(); setOn(near((e.clientX - box.left) / box.width * W)); };
+    const key = (e: React.KeyboardEvent) => { const k = on === null ? have.length : have.indexOf(on), to = { ArrowLeft: k - 1, ArrowRight: on === null ? have.length - 1 : k + 1, Home: 0, End: have.length - 1 }[e.key]; if (to === undefined) return; e.preventDefault(); setOn(have[Math.min(have.length - 1, Math.max(0, to))]); };
+    return <div className="plot"><svg viewBox={`0 0 ${W} ${H}`} role="img" tabIndex={0} aria-label={`Players over ${r.name}: lowest ${num(low)}, highest ${num(high)}, last ${num(n.at(-1)!)}`} onPointerMove={point} onPointerDown={point} onPointerLeave={() => setOn(null)} onBlur={() => setOn(null)} onKeyDown={key}>
+      {rows.map((p) => <g key={p}><line className="grid" x1={L} x2={W - R} y1={y(p)} y2={y(p)} /><text x={L - 6} y={y(p) + 4} textAnchor="end">{short(p)}</text></g>)}
+      {marks.map((m, k) => <text key={k} x={L + (W - L - R) * k / 3} y={H - 6} textAnchor={k === 0 ? 'start' : k === 3 ? 'end' : 'middle'}>{at(Math.round(m))}</text>)}
+      {pieces(h!.hours, v, r.step).map((s) => s.length > 1 ? <polyline key={s[0]} points={s.map((i) => `${x(i).toFixed(1)},${y(v[i]!).toFixed(1)}`).join(' ')} /> : <circle key={s[0]} cx={x(s[0])} cy={y(v[s[0]]!)} r={3} />)}
+      {on !== null && v[on] != null && <><line className="cross" x1={x(on)} x2={x(on)} y1={T} y2={H - B} /><circle className="spot" cx={x(on)} cy={y(v[on]!)} r={4.5} /></>}</svg>
+      <p className="read" role="status">{on !== null && v[on] != null ? <><strong>{num(v[on]!)}</strong> playing, {at(h!.hours[on], true)}</> : <span className="muted">Highest {num(high)}, lowest {num(low)}</span>}</p>
+      <details><summary>Show as a table</summary><div className="plot-table"><table><thead><tr><th scope="col">Time</th><th scope="col" className="n">Playing</th></tr></thead><tbody>{have.toReversed().map((i) => <tr key={i}><td>{at(h!.hours[i], true)}</td><td className="n">{num(v[i]!)}</td></tr>)}</tbody></table></div></details></div>;
+  };
+  return <section className="players"><div className="players-head"><h3>Players over time</h3><div className="seg" role="group" aria-label="How far back">{RANGES.map((x, i) => <button key={x.name} aria-pressed={i === range} onClick={() => setRange(i)}>{x.name}</button>)}</div></div>
+    {d.error ? <p className="error small">{d.error}</p> : !h ? <p className="muted small">Loading…</p> : have.length > 1 ? graph() : <p className="muted small">There are not enough numbers for this game yet. They are noted while it is in Roblox's charts{h.since ? `, since ${at(h.since, true)}` : ''}.</p>}
+    {h && !h.online && have.length > 1 && <p className="muted small">These are only the times this app looked at the charts, so there can be gaps.</p>}</section>;
+}
 function TrendsPage({ onUse }: { onUse: (text: string) => void }) {
   const [force, setForce] = useState(0), t = useLoad<Trends>(() => api(`/trends${force ? '?refresh' : ''}`), 'trends');
   const [chart, setChart] = useState('top-trending'), [genre, setGenre] = useState(''), [find, setFind] = useState(''), [open, setOpen] = useState<TrendGame | null>(null), [picks, setPicks] = useState<TrendGame[]>([]);
   useEffect(() => { if (force) t.reload(); }, [force]);
   const c = t.data?.charts.find((x) => x.id === chart) ?? t.data?.charts[0];
+  const past = useLoad<History>(c ? () => api(`/trends/history?ids=${c.games.slice(0, 100).map((g) => g.universeId).join(',')}&hours=168&step=4`) : null, `${c?.id} ${t.data?.fetched}`), week = past.data && past.data.hours.length > 1 ? past.data : null;
   const genres = useMemo(() => { const m = new Map<string, number>(); c?.games.forEach((g) => m.set(g.genre, (m.get(g.genre) ?? 0) + 1)); return [...m].sort((a, b) => b[1] - a[1]); }, [c]);
   const list = c?.games.map((g, i) => ({ g, rank: i + 1 })).filter(({ g }) => (!genre || g.genre === genre) && g.name.toLowerCase().includes(find.toLowerCase())) ?? [];
   const has = (g: TrendGame) => picks.some((p) => p.universeId === g.universeId), toggle = (g: TrendGame) => setPicks(has(g) ? picks.filter((p) => p.universeId !== g.universeId) : [...picks, g].slice(-6));
@@ -907,16 +948,16 @@ function TrendsPage({ onUse }: { onUse: (text: string) => void }) {
     {t.data && c && <><div className="seg" role="group" aria-label="Chart">{t.data.charts.map((x) => <button key={x.id} aria-pressed={x.id === c.id} onClick={() => { setChart(x.id); setGenre(''); }}>{x.name}</button>)}</div>
       <div className="filters"><input type="search" aria-label="Find a game" placeholder="Find a game" value={find} onChange={(e) => setFind(e.target.value)} /><select aria-label="Genre" value={genre} onChange={(e) => setGenre(e.target.value)}><option value="">All genres</option>{genres.map(([g, n]) => <option key={g} value={g}>{g} ({n})</option>)}</select>
         <span className="muted">Updated {new Date(t.data.fetched).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span><button className="quiet" onClick={() => setForce(force + 1)}>Refresh</button></div>
-      <table className="trend"><thead><tr><th scope="col"><span className="sr">Pick</span></th><th scope="col" className="n">#</th><th scope="col">Game</th><th scope="col">Genre</th><th scope="col" className="n">Playing now</th>{t.data.comparedTo && <th scope="col" className="n">Since {new Date(t.data.comparedTo).toLocaleDateString([], { weekday: 'short' })}</th>}<th scope="col" className="n">Liked</th></tr></thead>
+      <table className="trend"><thead><tr><th scope="col"><span className="sr">Pick</span></th><th scope="col" className="n">#</th><th scope="col">Game</th><th scope="col">Genre</th><th scope="col" className="n">Playing now</th>{t.data.comparedTo && <th scope="col" className="n">Since {new Date(t.data.comparedTo).toLocaleDateString([], { weekday: 'short' })}</th>}{week && !open && <th scope="col">Last 7 days</th>}<th scope="col" className="n">Liked</th></tr></thead>
         <tbody>{list.map(({ g, rank }) => { const d = g.before ? g.players / g.before - 1 : null; return <tr key={g.universeId} className={open?.universeId === g.universeId ? 'on' : ''}><td><input type="checkbox" aria-label={`Use ${g.name} for ideas`} checked={has(g)} onChange={() => toggle(g)} /></td><td className="n rank">{rank}</td>
-          <th scope="row"><button onClick={() => setOpen(g)}>{g.icon ? <img src={g.icon} alt="" loading="lazy" referrerPolicy="no-referrer" /> : <span className="noicon" />}<span>{g.name}</span></button></th><td>{g.genre}</td><td className="n">{num(g.players)}</td>{t.data!.comparedTo && <td className={`n ${d === null ? '' : d >= 0 ? 'up' : 'down'}`}>{d === null ? 'New' : `${d >= 0 ? '+' : '−'}${Math.abs(d * 100).toFixed(0)}%`}</td>}<td className="n">{g.likes === null ? '' : `${Math.round(g.likes * 100)}%`}</td></tr>; })}</tbody></table>
-      {!list.length && <p className="muted">No games match.</p>}{!t.data.comparedTo && <p className="muted small">Change over time shows up here once the app has a day of its own numbers to compare with.</p>}</>}
+          <th scope="row"><button onClick={() => setOpen(g)}>{g.icon ? <img src={g.icon} alt="" loading="lazy" referrerPolicy="no-referrer" /> : <span className="noicon" />}<span>{g.name}</span></button></th><td>{g.genre}</td><td className="n">{num(g.players)}</td>{t.data!.comparedTo && <td className={`n ${d === null ? '' : d >= 0 ? 'up' : 'down'}`}>{d === null ? 'New' : `${d >= 0 ? '+' : '−'}${Math.abs(d * 100).toFixed(0)}%`}</td>}{week && !open && <td><Spark h={week} id={g.universeId} /></td>}<td className="n">{g.likes === null ? '' : `${Math.round(g.likes * 100)}%`}</td></tr>; })}</tbody></table>
+      {!list.length && <p className="muted">No games match.</p>}{!t.data.comparedTo && <p className="muted small">Change over time shows up here once there are numbers from a day ago to compare with.</p>}</>}
   </div>{open && <TrendDetail key={open.universeId} g={open} picked={has(open)} toggle={() => toggle(open)} close={() => setOpen(null)} />}</div>;
 }
 function TrendDetail({ g, picked, toggle, close }: { g: TrendGame; picked: boolean; toggle: () => void; close: () => void }) {
   const d = useLoad<any>(() => api(`/trends/${g.universeId}`), g.universeId), day = (x: string) => new Date(x).toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' });
   return <aside className="drawer" aria-label={g.name}><header><div><p className="status">{d.data?.genre || g.genre}</p><h2>{g.name}</h2></div><button onClick={close}>Close</button></header>
-    <div className="log">{d.error && <p className="error">{d.error}</p>}{!d.data && !d.error && <p className="muted">Loading…</p>}{d.data && <><dl><div><dt>Playing now</dt><dd>{num(d.data.players)}</dd></div><div><dt>Visits</dt><dd>{num(d.data.visits)}</dd></div><div><dt>Favorites</dt><dd>{num(d.data.favorites)}</dd></div><div><dt>Server size</dt><dd>{d.data.maxPlayers}</dd></div><div><dt>Made</dt><dd>{day(d.data.created)}</dd></div><div><dt>Last update</dt><dd>{day(d.data.updated)}</dd></div></dl><p className="muted">By {d.data.creator}</p><p className="desc">{d.data.description}</p></>}</div>
+    <div className="log"><PlayersGraph id={g.universeId} />{d.error && <p className="error">{d.error}</p>}{!d.data && !d.error && <p className="muted">Loading…</p>}{d.data && <><dl><div><dt>Playing now</dt><dd>{num(d.data.players)}</dd></div><div><dt>Visits</dt><dd>{num(d.data.visits)}</dd></div><div><dt>Favorites</dt><dd>{num(d.data.favorites)}</dd></div><div><dt>Server size</dt><dd>{d.data.maxPlayers}</dd></div><div><dt>Made</dt><dd>{day(d.data.created)}</dd></div><div><dt>Last update</dt><dd>{day(d.data.updated)}</dd></div></dl><p className="muted">By {d.data.creator}</p><p className="desc">{d.data.description}</p></>}</div>
     <footer className="row"><button className="primary" onClick={toggle}>{picked ? 'Remove from ideas' : 'Use for ideas'}</button><a className="btn" href={`https://www.roblox.com/games/${g.placeId}`} target="_blank" rel="noreferrer">Open on Roblox</a></footer></aside>;
 }
 createRoot(document.getElementById('root')!).render(<StrictMode><App /></StrictMode>);

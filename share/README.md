@@ -6,6 +6,8 @@ It keeps an account number and a name for each person. It does not ask for e-mai
 
 Tests: `npm install` here, then `node --test test/share.test.ts` in the project folder. They run this service on your PC, with stand-ins for GitHub and Discord.
 
+It also notes the player counts in Roblox's public charts every hour, for the graphs on the Trending page: hourly for five weeks, then one a day for two years. Anyone may read those; they say nothing about people.
+
 ## Going online
 
 Run these in this folder.

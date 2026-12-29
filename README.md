@@ -16,7 +16,7 @@ A Windows app for making Roblox games with a team of AI agents. You talk to an o
 - **Import a game** you already have, from its folder or from a Claude Code session. The folder is backed up and the backup is checked first.
 - **Library:** keep models, and ways of making things, to use in any game. Share them if you like; an admin approves what others get to see.
 - **Roblox page:** title, description, icon and images, and a button that publishes to your account or a group.
-- **Trending:** live Roblox charts, to help you come up with an idea.
+- **Trending:** live Roblox charts with graphs of how many people play each game, to help you come up with an idea.
 - **Usage:** what each agent and game used of your plan.
 
 ## What you need

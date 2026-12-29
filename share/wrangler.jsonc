@@ -5,6 +5,8 @@
   "compatibility_date": "2026-12-01",
   "workers_dev": true,
   "preview_urls": false,
+  // Notes the player counts for the Trending page once an hour; the second time is for when the first one fails.
+  "triggers": { "crons": ["7 * * * *", "37 * * * *"] },
   // The id is not a secret, but belongs to one Cloudflare account: your own comes from npx wrangler d1 create brick-foreman
   "d1_databases": [{ "binding": "DB", "database_name": "brick-foreman", "database_id": "6e4c0086-03c9-4c36-ae55-590e9ac61a8a", "migrations_dir": "migrations" }],
   "r2_buckets": [

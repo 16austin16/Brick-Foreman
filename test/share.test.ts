@@ -10,16 +10,20 @@ import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { openModels } from '../server/models.ts';
 import { shareAccount, type Way } from '../server/share.ts';
+import { openDb } from '../server/db.ts';
 import { openStyles } from '../server/styles.ts';
+import { trends } from '../server/trends.ts';
 import { uploads } from '../server/uploads.ts';
 
 const share = join(import.meta.dirname, '..', 'share'), wrangler = join(share, 'node_modules', 'wrangler', 'bin', 'wrangler.js'), skip = !existsSync(wrangler) && 'run npm install in share/ first';
 const root = mkdtempSync(join(tmpdir(), 'share-')), env = { ...process.env, WRANGLER_SEND_METRICS: 'false', CI: '1' };
 let at = '', out = '', worker: ReturnType<typeof spawn>, person = { id: 42 as unknown, name: 'Ada' }; const challenges = new Map<string, string>(), tokenCalls: any[] = [];
 const sha = (s: string) => createHash('sha256').update(s).digest('base64url');
+const charts = { asked: 0, fail: false, games: [] as { universeId: number; playerCount: number }[] };
 /** GitHub and Discord in one: says yes to everybody, but checks what the service sends. */
 const site = createServer(async (q, r) => {
   const u = new URL(q.url!, 'http://x'); let body = ''; for await (const c of q) body += c; const send = (o: object, code = 200) => { r.writeHead(code, { 'Content-Type': 'application/json' }); r.end(JSON.stringify(o)); };
+  if (/get-sorts$/.test(u.pathname)) { charts.asked++; return charts.fail ? send({}, 503) : send({ sorts: [{ contentType: 'Filters' }, { contentType: 'Games', games: charts.games }, { contentType: 'Games', games: [...charts.games.slice(0, 1), { universeId: 'x', playerCount: 5 }] }] }); }
   if (/access_token$|\/token$/.test(u.pathname)) { const f = Object.fromEntries(new URLSearchParams(body)); tokenCalls.push(f); return send(f.client_secret === 'shh' && sha(f.code_verifier) === challenges.get(f.code) ? { access_token: `for-${f.code}` } : { error: 'bad' }); }
   if (/\/user$|@me$/.test(u.pathname)) return q.headers.authorization?.startsWith('Bearer for-') && q.headers['user-agent'] ? send({ id: person.id, login: person.name, username: 'plain', global_name: person.name, email: 'private@example.com' }) : send({}, 401);
   send({}, 404);
@@ -27,7 +31,7 @@ const site = createServer(async (q, r) => {
 before(async () => {
   if (skip) return; await new Promise<void>((ok) => site.listen(0, '127.0.0.1', ok)); const s = `http://127.0.0.1:${(site.address() as AddressInfo).port}`;
   const free = createServer(); await new Promise<void>((ok) => free.listen(0, '127.0.0.1', ok)); const port = (free.address() as AddressInfo).port; await new Promise((ok) => free.close(ok));
-  const run = ['--config', join(share, 'wrangler.jsonc')], keep = ['--persist-to', join(root, 'state')]; writeFileSync(join(root, 'vars'), `GITHUB_CLIENT_ID=gh\nGITHUB_CLIENT_SECRET=shh\nDISCORD_CLIENT_ID=dc\nDISCORD_CLIENT_SECRET=shh\nGITHUB_SITE=${s}\nGITHUB_API=${s}\nDISCORD_SITE=${s}\nADMINS="github:7, discord:42"\n`);
+  const run = ['--config', join(share, 'wrangler.jsonc')], keep = ['--persist-to', join(root, 'state')]; writeFileSync(join(root, 'vars'), `GITHUB_CLIENT_ID=gh\nGITHUB_CLIENT_SECRET=shh\nDISCORD_CLIENT_ID=dc\nDISCORD_CLIENT_SECRET=shh\nGITHUB_SITE=${s}\nGITHUB_API=${s}\nDISCORD_SITE=${s}\nROBLOX=${s}\nADMINS="github:7, discord:42"\n`);
   execFileSync(process.execPath, [wrangler, 'd1', 'migrations', 'apply', 'brick-foreman', '--local', ...run, ...keep], { env, stdio: 'pipe' });
   worker = spawn(process.execPath, [wrangler, 'dev', '--local', '--ip', '127.0.0.1', '--port', String(port), '--env-file', join(root, 'vars'), '--show-interactive-dev-session=false', ...run, ...keep], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   for (const p of [worker.stdout!, worker.stderr!]) p.on('data', (d) => { out += d; }); at = `http://127.0.0.1:${port}`;
@@ -119,6 +123,18 @@ test('files that are not what they say, or too much of them, are refused', { ski
   assert.equal(await put(id, 'model.glb', G), 200); assert.equal(await put(id, 'source.vforge', V), 200); assert.equal((await post(`/shares/${id}/done`, {})).status, 200); const zip = Buffer.from('PK not a project'); id = await start(G, zip, 'z'); assert.equal(await put(id, 'source.vforge', zip), 400);
   for (const n of [1, 2, 3]) assert.ok(await start(G, V, `n${n}`)); const many = await post('/shares', { ...base, ref: 'n9', files: [f('model.glb', G), f('source.vforge', V)] }); assert.equal(many.status, 429); assert.match(((await many.json()) as any).error, /waiting for approval/);
   writeFileSync(join(x.m, 'files', 'Crate.glb'), glb('https://example.com/track.png')); assert.throws(() => x.up.parcel('model-crate'), /not next to it/);
+});
+
+test('player counts are noted every hour, kept for graphs, and the app adds what it saw itself', { skip, timeout: 60_000 }, async () => {
+  const H = 3_600_000, now = Math.floor(Date.now() / H), run = async (hour: number, players: Record<number, number>) => { charts.games = Object.entries(players).map(([id, n]) => ({ universeId: Number(id), playerCount: n })); return (await fetch(`${at}/cdn-cgi/handler/scheduled?cron=7+*+*+*+*&time=${hour * H + 420_000}`)).status; }, get = async (path: string) => { const r = await fetch(at + path); return { status: r.status, v: await r.json() as any }; };
+  await run(now - 800, { 1: 5 }); await run(now - 24, { 1: 100, 2: 50 }); await run(now - 5, { 1: 110 }); await run(now - 4, { 1: 120, 2: 70 }); await run(now, { 1: 200, 2: 80 });
+  const n = charts.asked; await run(now, { 1: 999 }); assert.equal(charts.asked, n, 'an hour that is there is not asked for again'); charts.fail = true; await run(now - 2, { 1: 1 }); charts.fail = false;
+  assert.deepEqual((await get('/trends/history?ids=1,2,3&hours=48&step=1')).v, { since: now - 800, hours: [now - 24, now - 5, now - 4, now], players: { 1: [100, 110, 120, 200], 2: [50, null, 70, 80], 3: [null, null, null, null] } });
+  assert.ok((await get('/trends/history?ids=1&hours=168&step=24')).v.hours.length < 4, 'one of each step'); assert.deepEqual((await get('/trends/day')).v, { hour: now - 24, players: { 1: 100, 2: 50 } });
+  for (const bad of ["ids=1&hours=9999&step=1", "ids=1'&hours=5", 'ids=&hours=5', 'ids=1&hours=0', 'ids=1&step=x', `ids=${Array.from({ length: 101 }, (_, i) => i + 1)}`]) assert.equal((await get(`/trends/history?${bad}`)).status, 400, bad); assert.equal((await get('/trends/other')).status, 404);
+  const old = now - 900 - ((now - 900) % 24) + 18; await run(old, { 1: 7 }); await run(old + 1, { 1: 8 }); await run(now + 1, { 1: 300 }); const long = (await get('/trends/history?ids=1&hours=1200&step=6')).v; assert.ok(long.players[1].includes(7) && !long.players[1].includes(8), 'one a day of the old ones');
+  const db = openDb(join(root, 'trends.db')), here = trends(db, at), alone = trends(db, 'http://127.0.0.1:9'); db.run('INSERT INTO trend_snaps(created, players) VALUES(?,?)', (now - 3) * H + 5, '{"1":130}'); db.run('INSERT INTO trend_snaps(created, players) VALUES(?,?)', (now - 4) * H + 5, '{"1":1}');
+  const both = await here.history([1, 2], 12, 1); assert.deepEqual([both.online, both.players[1].slice(0, 4), both.players[2].slice(0, 4)], [true, [110, 120, 130, 200], [null, 70, null, 80]]); const own = await alone.history([1], 12, 1); assert.deepEqual([own.online, own.players[1]], [false, [1, 130]]); assert.throws(() => here.history([], 5, 1)); db.close();
 });
 
 test('a short hiccup of the sharing service is not noticed when looking, and an answer is never sent twice', async () => {

@@ -3,7 +3,7 @@ import type { DeskState } from '../../server/desk.ts';
 import type { ShareInfo } from '../../server/share.ts';
 import type { Game, Question, Review, Task } from '../../server/db.ts';
 export type { Game, Question, Review, Task };
-export type { Trends, TrendGame, Chart } from '../../server/trends.ts';
+export type { Trends, TrendGame, Chart, History } from '../../server/trends.ts';
 export type LiveTask = Task & { /** What the one doing it is called. */ agent: string; busy: boolean; since: number | null };
 export interface Message { id: number; role: 'user' | 'assistant' | 'app'; text: string; /** JSON list of the names of pasted pictures. */ pictures: string; created: number }
 export interface State { game: Game; leadBusy: boolean; /** Messages of the owner the orchestrator did not get to read, while it is not working. */ unread: number; leadSince: number | null; leadText: string; maxAgents: number; idle: { key: string; name: string; about: string; runsOn: string }[]; now: number; studio: DeskState; messages: Message[]; tasks: LiveTask[]; reviews: Review[]; questions: Question[]; decisions: { id: number; text: string }[] }
