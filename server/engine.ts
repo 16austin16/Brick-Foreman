@@ -11,7 +11,7 @@ import { newGameId, type Db, type Game, type Question, type Review, type Role, t
 import { hiddenVfTools, inside, makeGate, VF_LOOK } from './gate.ts';
 import type { Content } from './filetools.ts';
 import * as g from './git.ts';
-import { drawing, IMAGES, type Drawing } from './images.ts';
+import { drawing, IMAGES, imageSize, type Drawing } from './images.ts';
 import { bigFiles, LEFT_OUT, leftOut, lostWork } from './leftout.ts';
 import { PLAYERS, PLAYER_NAME, openPlayer, playerNames, readPlayer } from './testplayers.ts';
 import { deskFile, type Desk } from './desk.ts';
@@ -683,7 +683,10 @@ export class Engine extends EventEmitter {
     if (last?.sha === sha) throw new Error('Nothing changed since the last version you submitted.');
     const checks: string[] = [];
     for (const f of files.filter((x) => x.status !== 'D' && /\.glb$/i.test(x.path))) checks.push(`${f.path.split('/').pop()}: ${glbInfo(join(dir, f.path))}`);
-    if (t.role === 'modeler' && !checks.length) throw new Error('No .glb file was exported into the project folder.');
+    if (t.role === 'modeler' && !checks.length) { // sometimes pictures of models are the whole job
+      const made = files.filter((x) => x.status !== 'D' && x.path.startsWith(`${IMAGES}/`)).flatMap((x) => { const size = imageSize(readFileSync(join(dir, x.path))); return size ? [`${basename(x.path)}: ${size[0]} by ${size[1]}`] : []; });
+      if (!made.length) throw new Error(`No .glb file was exported into the project folder. If the brief asks only for pictures, put them in ${IMAGES} as .png or .jpg.`); checks.push('Pictures only, no 3D model', ...made);
+    }
     if (t.role === 'modeler') for (const f of (last ? await g.changes(dir, last.sha, sha) : files).filter((x) => x.status !== 'D' && /\.glb$/i.test(x.path))) { // a .glb alone can hardly be worked on again
       const name = f.path.split('/').pop()!.replace(/\.glb$/i, ''), times = SOURCES.map((type) => statSync(join(dir, 'Assets', 'Source', `${name}.${type}`), { throwIfNoEntry: false })).filter((x) => x?.size).map((x) => x!.mtimeMs);
       if (!times.length || (last && Math.max(...times) < last.created)) throw new Error(`The editable file of ${name} is ${times.length ? 'from before your last changes' : 'missing'}. ${this.settings.get().modeling === 'blender' ? `Call blender_export with the name ${name}` : `Call save_project {path: "Assets/Source/${name}.vforge"}`}, then hand it in again.`);

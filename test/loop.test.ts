@@ -381,6 +381,12 @@ test('the owner is told when a conversation was summarized', async () => {
   const id = x.add(game.id, 'A'); await x.until(id, 'review'); assert.ok(x.db.all<any>('SELECT text FROM events WHERE task_id=?', id).some((m) => /summary of the older part/.test(m.text)));
 });
 
+test('a modeler asked for pictures hands in just those', async () => {
+  const x = setup(async (o, use) => { write(o, 'Assets/Images/Broken.png', 'no picture'); await assert.rejects(use('submit_for_review', SUB), /No \.glb file[^]*only for pictures/); const b = Buffer.alloc(33); b.writeUInt32BE(0x89504e47); b.writeUInt32BE(1920, 16); b.writeUInt32BE(1080, 20); write(o, 'Assets/Images/Hero.png', b as any); await use('submit_for_review', SUB); }, { blender: () => ({ call: async () => 'fine', close: async () => {} }) }); x.engine.setSettings({ modeling: 'blender' });
+  const game = await x.engine.createGame('Pics', undefined, ''), id = x.add(game.id, 'Page pictures', [], 'modeler'); await x.until(id, 'review'); assert.deepEqual(JSON.parse(x.pending(id).checks), ['Pictures only, no 3D model', 'Hero.png: 1920 by 1080']);
+  await x.engine.decide(x.pending(id).id, 'approve', ''); assert.ok(existsSync(join(game.path, 'Assets/Images/Hero.png')));
+});
+
 test('a model is only handed in with its editable file, and the library keeps that file', async () => {
   let n = 0; const x = setup(async (o, use) => {
     n++; write(o, 'Assets/Models/Cup/Cup.glb', n === 1 ? GLB : `${GLB}    `); await assert.rejects(use('submit_for_review', SUB), n === 1 ? /editable file of Cup is missing[^]*blender_export/ : /from before your last changes/);
