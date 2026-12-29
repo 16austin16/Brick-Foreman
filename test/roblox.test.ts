@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { openDb } from '../server/db.ts';
 import { imageSize } from '../server/images.ts';
-import { roblox } from '../server/roblox.ts';
+import { editOnline } from '../server/desk.ts';
+import { onlinePlace, roblox } from '../server/roblox.ts';
 
 const cleanup: (() => void)[] = []; after(() => cleanup.reverse().forEach((f) => f()));
 const KEY = 'made-up-roblox-key-1234567890', png = (w: number, h: number) => { const b = Buffer.alloc(33); b.writeUInt32BE(0x89504e47); b.writeUInt32BE(w, 16); b.writeUInt32BE(h, 20); return b; };
@@ -50,6 +51,14 @@ test('a new game: prepared here, made once on Roblox, uploaded, then its page is
   assert.deepEqual(await again(null), [icon.url, true]); assert.deepEqual(await again(done), [icon.url, false]); assert.deepEqual(await again(done, 700_000), [done, false]); assert.deepEqual(await r.icons(), { [id]: done }); assert.deepEqual(await again(null, 4 * 86_400_000), [null, false]);
   x.live.hidden = true; await r.use(KEY); p = await r.page(id); assert.deepEqual([p.info, p.title, p.visibility], [null, 'Sky Obby', 'private'], 'the filler Roblox gives for private games is not shown');
   assert.ok(x.calls.every((c) => /apis\.roblox\.com/.test(c.url) || !c.key), 'the key only goes to the Open Cloud address'); assert.ok(!JSON.stringify([p, x.db.all('SELECT * FROM games')]).includes(KEY));
+});
+
+test('a linked game is edited in its place on Roblox, one this app made there stays a file here', async () => {
+  const x = setup(), { r, id } = x, g = () => x.db.get<any>('SELECT * FROM games WHERE id=?', id); assert.equal(onlinePlace(g()), null); assert.equal((await r.page(id)).online, null);
+  await r.link(id, 'https://www.roblox.com/games/200/Old-Game'); assert.deepEqual(onlinePlace(g()), { universe: 100, place: 200 }); assert.deepEqual((await r.page(id)).online, { possible: true });
+  assert.deepEqual(editOnline(onlinePlace(g())!), ['--task', 'EditPlace', '--placeId', '200', '--universeId', '100']);
+  x.db.update('games', id, { imported: '{"at":1}' }); assert.deepEqual((await r.page(id)).online, { possible: false }, 'there is no map here to publish'); writeFileSync(join(x.path, 'obby.rbxl'), 'a copy'); assert.deepEqual((await r.page(id)).online, { possible: true });
+  r.unlink(id); assert.equal(onlinePlace(g()), null); x.db.update('games', id, { roblox: JSON.stringify({ universe: 100, place: 200, made: true }) }); assert.equal(onlinePlace(g()), null); assert.equal((await r.page(id)).online, null);
 });
 
 test('a game that is already on Roblox is connected, shown without a key, and only replaced after a yes', async () => {

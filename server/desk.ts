@@ -109,4 +109,10 @@ export function studioDesk(d: DeskDeps) {
   };
 }
 export type Desk = ReturnType<typeof studioDesk>;
+/** Opens a place from Roblox for editing, the way Roblox documents it (create.roblox.com/docs/studio/cli). */
+export const editOnline = (p: { universe: number; place: number }) => ['--task', 'EditPlace', '--placeId', String(p.place), '--universeId', String(p.universe)];
+export const openOnline = (p: { universe: number; place: number }) => new Promise<void>((ok, no) => {
+  const folder = studioFolder(); if (!folder) return no(new Error('Roblox Studio was not found on this PC. Open the place from Roblox instead.'));
+  const s = spawn(join(folder, 'RobloxStudioBeta.exe'), editOnline(p), { detached: true, stdio: 'ignore', env: cleanEnv() as NodeJS.ProcessEnv }); s.once('error', () => no(new Error('Studio could not be started'))); s.once('spawn', () => { s.unref(); ok(); });
+});
 export const deskFile = (dataDir: string, task: number) => join(dataDir, 'builds', `agent-test-${task}-${Math.random().toString(36).slice(2, 8)}.rbxl`);

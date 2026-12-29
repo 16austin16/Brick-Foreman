@@ -10,12 +10,12 @@ import { claudeAccount } from './claude.ts';
 import { codexEnv, codexModels, codexProgram, codexRunner, installCodex } from './codex.ts';
 import { loadConfig, ROOT } from './config.ts';
 import { openDb, removedGames } from './db.ts';
-import { studioDesk } from './desk.ts';
+import { openOnline, studioDesk } from './desk.ts';
 import { Engine, UserError } from './engine.ts';
 import { gameImages, type Drawing } from './images.ts';
 import { importing } from './importing.ts';
 import { gameModels } from './models.ts';
-import { roblox } from './roblox.ts';
+import { onlinePlace, roblox } from './roblox.ts';
 import { findRojo } from './rojo.ts';
 import { claudeLimits, claudeModels, claudeRunner } from './runner.ts';
 import { CLAUDE_MODELS, MAX_AGENTS, type Model, type Provider } from './settings.ts';
@@ -60,6 +60,8 @@ const send = (kind: string, v: unknown) => { for (const r of listeners) r.write(
 for (const kind of ['change', 'event', 'delta', 'settings', 'library', 'usage']) engine.on(kind, (v) => send(kind, v));
 const made3d = programs({ dataDir: cfg.dataDir, mcpServer: cfg.vertexForge.mcpServer, chosen: () => engine.getSettings().folders, changed: () => send('programs', {}) });
 const studioSync = studio({ cfg, db, rojo, port: Number(process.env.GAME_MAKER_STUDIO_PORT) || undefined, onChange: () => send('studio', {}) });
+/** When Studio was last told to open a game's online place, so a second click does not open it twice. */
+const opening = new Map<number, number>();
 const onRoblox = roblox({ db, dataDir: cfg.dataDir, build: (id) => engine.testPlace(id), untouched: (g) => studioSync.untouched(g), changed: () => send('roblox', {}) });
 /** An older Claude Code runs the newest models but does not list them. */
 const withCurrent = (l: Model[]) => [...CLAUDE_MODELS.map((m) => l.find((x) => x.id === m.id) ?? m), ...l.filter((x) => !CLAUDE_MODELS.some((m) => m.id === x.id))];
@@ -183,7 +185,14 @@ const routes: [string, RegExp, Handler][] = [
   }],
   ['POST', /^\/api\/games\/(\d+)\/chat\/unread$/, async (q, _r, id) => { await body(q); engine.sendUnread(id); return {}; }],
   ['POST', /^\/api\/games\/(\d+)\/chat\/stop$/, async (q, _r, id) => { await body(q); engine.stopLead(id); return {}; }],
-  ['POST', /^\/api\/games\/(\d+)\/place$/, async (q, _r, id) => { const b = await body(q); const p = b.reviewId === undefined && studioSync.installed() ? await studioSync.place(engine.game(id)).catch((e) => { throw new UserError(e.message); }) : await engine.testPlace(id, b.reviewId); execFile('explorer.exe', [p]); return { path: p }; }],
+  ['POST', /^\/api\/games\/(\d+)\/place$/, async (q, _r, id) => {
+    const b = await body(q), there = b.reviewId === undefined && b.file !== true && onlinePlace(engine.game(id));
+    if (there) {
+      if (studioSync.state().connected.some((c) => c.game === id)) throw new UserError('A place of this game is already open in Studio.');
+      if (Date.now() - (opening.get(id) ?? 0) < 20_000) throw new UserError('Studio is already opening it.');
+      opening.set(id, Date.now()); await openOnline(there).catch((e) => { opening.delete(id); throw new UserError(e.message); }); return { online: true };
+    }
+    const p = b.reviewId === undefined && studioSync.installed() ? await studioSync.place(engine.game(id)).catch((e) => { throw new UserError(e.message); }) : await engine.testPlace(id, b.reviewId); execFile('explorer.exe', [p]); return { path: p }; }],
   ['POST', /^\/api\/questions\/(\d+)\/close$/, async (q, _r, id) => { await body(q); engine.dismiss(id); return {}; }],
   ['POST', /^\/api\/questions\/(\d+)$/, async (q, _r, id) => { engine.answer(id, text((await body(q)).answer)); return {}; }],
   ['GET', /^\/api\/tasks\/(\d+)\/events$/, (_q, _r, id) => db.all('SELECT * FROM (SELECT * FROM events WHERE task_id=? ORDER BY id DESC LIMIT 500) ORDER BY id', id)],
