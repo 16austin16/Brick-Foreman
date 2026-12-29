@@ -96,7 +96,7 @@ function App() {
       {!creating && route.page === 'trends' ? <TrendsPage onUse={(t) => { setDraft(t); go('chat'); }} />
         : !creating && route.page === 'library' ? <LibraryPage page={route.name} item={route.item} s={s} />
         : !creating && route.page === 'usage' ? <UsagePage games={games.data ?? []} accounts={auth.data} />
-        : !creating && route.page === 'settings' ? <SettingsPage set={set.data} accounts={auth.data} studio={studio.data} />
+        : !creating && route.page === 'settings' ? <SettingsPage page={route.name} set={set.data} accounts={auth.data} studio={studio.data} />
         : creating || (games.data && !games.data.length) ? <StartGame first={!games.data?.length} start={games.data?.length ? '' : draft} onDone={(g) => { setCreating(false); if (g) { setDraft(''); games.reload(); pick(g.id); go('chat'); } }} />
         : !s ? null
         : route.page === 'chat' ? <Chat key={id} s={s} stream={stream} asks={asks} draft={draft} setDraft={setDraft} pics={pics[id!] ?? []} setPics={(f) => setPics((p) => ({ ...p, [id!]: f(p[id!] ?? []) }))} />
@@ -167,7 +167,7 @@ const claudeTrouble: Partial<Record<ClaudeInfo['state'], string>> = { missing: '
 function SignInBar({ accounts, set }: { accounts: Accounts; set: SettingsData }) {
   const out = (['claude', 'codex'] as Provider[]).filter((p) => (Object.keys(set.ai) as Who[]).some((w) => set.ai[w].provider === p && (w !== 'reviewer' || set.review)) && !['in', 'checking'].includes(accounts[p].state));
   return <>{out.map((p) => <section key={p} className="signin" role="status" aria-label={`${PLAN[p]} sign-in`}><p><strong>{p === 'claude' ? claudeTrouble[accounts.claude.state] : 'You are not signed in to ChatGPT.'}</strong> The orchestrator and agents need it to work.</p>
-    {p === 'codex' ? <AccountAction p={p} a={accounts.codex} main /> : accounts.claude.mode === 'key' ? <a className="button primary" href="#settings">Open Settings</a> : <ClaudeAction a={accounts.claude} main />}</section>)}</>;
+    {p === 'codex' ? <AccountAction p={p} a={accounts.codex} main /> : accounts.claude.mode === 'key' ? <a className="button primary" href="#settings/accounts">Open Settings</a> : <ClaudeAction a={accounts.claude} main />}</section>)}</>;
 }
 /** The plan is used up: says when everything goes on. */
 function PausedBar({ p }: { p: State['paused'][number] }) {
@@ -259,7 +259,7 @@ function Needed({ id, c, close }: { id: number; c: StudioState['connected'][numb
 function StudioLine({ id, s, there, online }: { id: number; s?: StudioState | null; there: boolean; online: () => void }) {
   const c = s?.connected.find((x) => x.game === id), [choose, setChoose] = useState(false);
   if (there && !c) return <><p>Opens your online place from Roblox.{s?.installed && ' Work you approve goes into it once it is connected.'}</p><p><button className="link" onClick={online}>{s?.installed ? 'How to connect it' : 'Put approved work into it by itself'}</button></p></>;
-  if (!s?.installed) return <><p>Everything you have approved so far, as a place file.</p><p><a href="#settings">Keep Studio up to date by itself</a></p><p><button className="link" onClick={online}>Connect an online place instead</button></p></>;
+  if (!s?.installed) return <><p>Everything you have approved so far, as a place file.</p><p><a href="#settings/studio">Keep Studio up to date by itself</a></p><p><button className="link" onClick={online}>Connect an online place instead</button></p></>;
   if (!c) return <><p>Opens this game's place. Work you approve goes into it by itself.</p><p><button className="link" onClick={online}>Connect an online place instead</button></p></>;
   return <><p className="status"><span className="dot approved" />Studio is connected</p>
     {c.note && <p>{c.note}</p>}
@@ -285,15 +285,16 @@ function OnlinePlace({ game, s, close }: { game: Game; s?: StudioState | null; c
 }
 function StudioSection({ s, set }: { s?: StudioState | null; set: SettingsData }) {
   const a = useAct(); if (!s) return null;
-  return <section id="studio"><h2>Roblox Studio</h2><p className="muted">A small Studio plugin puts the work you approve into your open place by itself. It leaves scripts you changed in Studio alone, and does nothing in places that are not connected to a game here.</p>
+  return <><section><h2>Your open place</h2><p className="muted">A small Studio plugin puts the work you approve into your open place by itself. It leaves scripts you changed in Studio alone, and does nothing in places that are not connected to a game here.</p>
     <div className="set-row"><div><strong>Syncing</strong><p className="muted">{s.problem || (s.installed ? s.connected.length ? 'On, and a place is connected' : 'On. Open a game with "Open game in Studio", or connect an online place with the link below that button.' : 'Off. Turning it on adds the plugin to Studio.')}</p></div>
       <div>{s.installed ? <button disabled={a.busy} onClick={() => a.act(() => api('/studio/remove', {}))}>Turn off</button> : <button className="primary" disabled={a.busy} onClick={() => a.act(() => api('/studio/install', {}))}>Turn on</button>}</div></div>
-    {s.installed && !s.connected.length && <p className="muted small">The first time, restart Studio if it was already open. Studio then asks to let the plugin connect to localhost and change scripts. Allow both.</p>}
+    {s.installed && !s.connected.length && <p className="muted small">The first time, restart Studio if it was already open. Studio then asks to let the plugin connect to localhost and change scripts. Allow both.</p>}</section>
+    <section><h2>What agents may do</h2>
     <div className="set-row"><div><strong>Agents test in Studio</strong><p className="muted">{set.studio ? 'On. Agents that write code play their version in a Studio window of their own, several at the same time. Each window takes about 3 GB of memory; when that runs short, agents wait for each other. The Reviewer only reads the code.' : 'Off. Agents hand in code without having played it.'}</p></div>
       <div><button className={set.studio ? '' : 'primary'} disabled={a.busy} onClick={() => a.act(() => api('/settings', { studio: !set.studio }))}>{set.studio ? 'Turn off' : 'Turn on'}</button></div></div>
     {set.studio && <p className="muted small">Windows open and close by themselves while they test, and stay behind your other windows. Click one in the taskbar to look at it. It needs "Enable Studio as MCP server", which is in Studio under Assistant, ..., Manage MCP Servers. That setting also lets other AI programs on this PC use Studio.</p>}
     <div className="set-row"><div><strong>Free models and sounds from the Creator Store</strong><p className="muted">{!set.studio ? 'Needs "Agents test in Studio".' : set.store ? 'On. Agents that write code may take free models and sounds for small things. Scripts in a found model are always taken out, and Review says what was taken and whose it is.' : 'Off. Everything in your game is made by your agents or by you.'}</p></div>
-      <div><button className={set.store || !set.studio ? '' : 'primary'} disabled={a.busy || !set.studio} onClick={() => a.act(() => api('/settings', { store: !set.store }))}>{set.store ? 'Turn off' : 'Turn on'}</button></div></div>{a.note}</section>;
+      <div><button className={set.store || !set.studio ? '' : 'primary'} disabled={a.busy || !set.studio} onClick={() => a.act(() => api('/settings', { store: !set.store }))}>{set.store ? 'Turn off' : 'Turn on'}</button></div></div>{a.note}</section></>;
 }
 const MAKERS: { id: Modeling; name: string; about: string; get: string; site: string }[] = [
   { id: 'vertex-forge', name: 'Vertex Forge', about: 'Made for AI modeling, with its own tools for car bodies. It starts by itself, without a window, when a modeler needs it. Beta 7 and older have to be open.', get: 'From its GitHub page, about 205 MB. It is a beta.', site: 'https://github.com/16austin16/Vertex-Forge/releases' },
@@ -313,17 +314,23 @@ function ModelingSection({ set }: { set: SettingsData }) {
         {i?.error && <p className="error small" role="alert">{i.error} You can also get it from <a href={m.site} target="_blank" rel="noreferrer">its website</a> and choose its folder.</p>}
         {i && !busy && <div className="row">{i.state === 'missing' && <button className={on ? 'primary' : ''} disabled={a.busy} onClick={() => a.act(() => api('/programs/install', { which: m.id }))}>Download</button>}{i.opens && <button disabled={a.busy} onClick={() => a.act(() => api('/programs/open', { which: m.id }))}>Open</button>}{window.desktop && <button className="quiet" disabled={a.busy} onClick={() => choose(m.id)}>{i.state === 'ready' ? 'Use another folder…' : 'I have it, choose its folder…'}</button>}</div>}</div>; })}</div>{a.note}{p.error && <p className="error">{p.error}</p>}</section>;
 }
-function SettingsPage({ set, accounts, studio }: { set: SettingsData; accounts: Accounts; studio?: StudioState | null }) {
-  const a = useAct(), save = (p: object) => a.act(() => api('/settings', p));
-  return <div className="scroll"><div className="settings"><h1>Settings</h1>{a.note}
-    <section><h2 id="n">Agents at the same time</h2><p className="muted">You can have more agents than this. The others wait their turn. A higher number finishes sooner and uses up your plan faster.</p>
-      <div className="seg num" role="group" aria-labelledby="n">{Array.from({ length: set.max }, (_, i) => i + 1).map((n) => <button key={n} aria-pressed={set.maxAgents === n} disabled={a.busy} onClick={() => save({ maxAgents: n })}>{n}</button>)}</div></section>
-    <section><h2>Accounts</h2><ClaudeAccount a={accounts.claude} /><div className="set-row"><div><strong>Codex</strong><p className="muted">{accounts.codex.state === 'missing' ? 'Uses your ChatGPT plan. Not downloaded yet, takes about 500 MB.' : 'Uses your ChatGPT plan'}</p></div><AccountAction p="codex" a={accounts.codex} /></div><ShareAccount a={accounts.share} /></section>
-    <ModelingSection set={set} />
-    <StudioSection s={studio} set={set} />
-    <section><h2>Who does what</h2><p className="muted">Stronger models and more thinking give better work and use up your plan faster. A change counts from the next time that one starts working.</p>{JOBS.map(([who, name, about]) => <Job key={who} {...{ who, name, about, set, accounts, save }} busy={a.busy} />)}
-      <div className="set-row"><div><strong>Brief summaries</strong><p className="muted">{set.brief ? 'On. Agents that write code tell you in a few short sentences what you get. Anything longer is folded under More detail.' : 'Off. Agents that write code explain their work at length.'}</p></div><div><button className={set.brief ? '' : 'primary'} disabled={a.busy} onClick={() => save({ brief: !set.brief })}>{set.brief ? 'Turn off' : 'Turn on'}</button></div></div></section>
-    <Crew set={set} accounts={accounts} />
+const SETS = [['agents', 'Agents'], ['accounts', 'Accounts'], ['studio', 'Roblox Studio'], ['modeling', '3D modeling']] as const;
+/** All categories stay on the page, only hidden, so that a half filled in form is still there after a look at another one. */
+function SettingsPage({ page, set, accounts, studio }: { page: string | null; set: SettingsData; accounts: Accounts; studio?: StudioState | null }) {
+  const a = useAct(), save = (p: object) => a.act(() => api('/settings', p)), at = SETS.find(([x]) => x === page)?.[0] ?? 'agents', box = useRef<HTMLDivElement>(null); useEffect(() => { box.current?.scrollTo(0, 0); }, [at]);
+  return <div className="scroll" ref={box}><div className="settings"><header><h1>Settings</h1><nav className="tabs" aria-label="Settings pages">{SETS.map(([x, l]) => <a key={x} href={`#settings/${x}`} aria-current={x === at ? 'page' : undefined}>{l}</a>)}</nav></header>{a.note}
+    <div className="set-page" hidden={at !== 'agents'}>
+      <section><h2 id="n">Agents at the same time</h2><p className="muted">You can have more agents than this. The others wait their turn. A higher number finishes sooner and uses up your plan faster.</p>
+        <div className="seg num" role="group" aria-labelledby="n">{Array.from({ length: set.max }, (_, i) => i + 1).map((n) => <button key={n} aria-pressed={set.maxAgents === n} disabled={a.busy} onClick={() => save({ maxAgents: n })}>{n}</button>)}</div></section>
+      <section><h2>Who does what</h2><p className="muted">Stronger models and more thinking give better work and use up your plan faster. A change counts from the next time that one starts working.</p>{JOBS.map(([who, name, about]) => <Job key={who} {...{ who, name, about, set, accounts, save }} busy={a.busy} />)}</section>
+      <Crew set={set} accounts={accounts} />
+      <section><h2>How they report</h2><div className="set-row"><div><strong>Brief summaries</strong><p className="muted">{set.brief ? 'On. Agents that write code tell you in a few short sentences what you get. Anything longer is folded under More detail.' : 'Off. Agents that write code explain their work at length.'}</p></div><div><button className={set.brief ? '' : 'primary'} disabled={a.busy} onClick={() => save({ brief: !set.brief })}>{set.brief ? 'Turn off' : 'Turn on'}</button></div></div></section></div>
+    <div className="set-page" hidden={at !== 'accounts'}>
+      <section><h2>Who runs your agents</h2><ClaudeAccount a={accounts.claude} /><div className="set-row"><div><strong>Codex</strong><p className="muted">{accounts.codex.state === 'missing' ? 'Uses your ChatGPT plan. Not downloaded yet, takes about 500 MB.' : 'Uses your ChatGPT plan'}</p></div><AccountAction p="codex" a={accounts.codex} /></div></section>
+      {accounts.share.ready && <section><h2>Sharing with others</h2><ShareAccount a={accounts.share} /></section>}
+      <section><h2>Roblox</h2><p className="muted">Your Roblox API key is on the <a href="#roblox">Roblox page</a>.</p></section></div>
+    <div className="set-page" hidden={at !== 'studio'}><StudioSection s={studio} set={set} /></div>
+    <div className="set-page" hidden={at !== 'modeling'}><ModelingSection set={set} /></div>
   </div></div>;
 }
 
@@ -619,7 +626,7 @@ function SharePanel({ x: it, wait, close }: { /** Its picture is still being mad
   if (l.error || parcel.error) return <div className="share-box"><p className="error">{parcel.error || l.error}</p><button onClick={close}>Close</button></div>; if (!l.data || !parcel.data) return null;
   const { sending, mine, signedIn } = l.data, p = parcel.data, last = mine.find((x) => x.ref?.replace(/@\d+$/, '') === item), now = sending?.item === item ? sending : null;
   const body = () => {
-    if (!signedIn) return <><p>Sign in with GitHub or Discord first, so people can see who made it.</p><div className="row"><a className="btn primary" href="#settings">Open Settings</a><button onClick={close}>Cancel</button></div></>;
+    if (!signedIn) return <><p>Sign in with GitHub or Discord first, so people can see who made it.</p><div className="row"><a className="btn primary" href="#settings/accounts">Open Settings</a><button onClick={close}>Cancel</button></div></>;
     if (now?.error) return <><p className="error" role="alert">It was not shared. {now.error}</p><div className="row"><button onClick={() => a.act(() => api('/shares/clear', {}))}>OK</button></div></>;
     if (now) return <><p role="status">Sending {mb(now.sent)} of {mb(now.total)}</p><progress max={now.total} value={now.sent} aria-label="Sent" /></>;
     if (last && !again) return <><ShareStatus x={last} /><Reason x={last} />{last.status === 'denied' || last.status === 'removed' ? <div className="row"><button className="primary" onClick={() => setAgain(true)}>Share again</button><button onClick={close}>Close</button></div> : <><p className="muted">{last.status === 'pending' ? 'Only you and the admins can see it.' : 'An admin approved it.'}</p><TakeBack x={last} /><button onClick={close}>Close</button></>}</>;
@@ -649,7 +656,7 @@ function PublicLibrary({ open }: { open: string | null }) {
   return <>{failed}{admin && <Fold id="public-waiting" title="Waiting for you" count={waiting.length}>{waiting.length ? cards(waiting, (x) => <p className="line">Shared by {x.by}</p>) : <p className="muted">Nothing to approve.</p>}</Fold>}
     {admin && approved.length > 0 && <Fold id="public-approved" title="Approved" count={approved.length}>{cards(approved, (x) => <p className="line">Shared by {x.by}</p>)}</Fold>}
     {signedIn && <Fold id="public-mine" title="Shared by you" count={mine.length}>{mine.length ? cards(mine, (x) => <><ShareStatus x={x} />{x.note && <p className="line">{x.note}</p>}</>) : <p className="muted">Open something under Saved and choose Share.</p>}</Fold>}
-    <Fold id="public-everyone" title="From everyone"><p className="muted">Approved things from other people will show up here. Browsing them is not built yet.</p>{!signedIn && <p className="muted">To share something of yours, <a href="#settings">sign in under Settings</a>.</p>}</Fold></>;
+    <Fold id="public-everyone" title="From everyone"><p className="muted">Approved things from other people will show up here. Browsing them is not built yet.</p>{!signedIn && <p className="muted">To share something of yours, <a href="#settings/accounts">sign in under Settings</a>.</p>}</Fold></>;
 }
 function LearnForm({ done }: { done: () => void }) {
   const [folder, setFolder] = useState(''), [about, setAbout] = useState(''), a = useAct();
@@ -845,7 +852,7 @@ function Agents({ s, asks, openId }: { s: State; asks: Question[]; openId: numbe
     <h1>Agents</h1>
     <a className="lead-row" href="#chat"><span className={`dot ${s.leadBusy ? 'running' : asks.some((q) => q.task_id === null) ? 'waiting' : ''}`} /><strong>Orchestrator</strong><span className="line">{s.leadBusy ? <>Thinking and planning, <Clock since={s.leadSince} /></> : asks.some((q) => q.task_id === null) ? 'Waiting for your answer' : lead ? `Last said: ${lead.text}` : 'Waiting for you to say what to make'}</span></a>
     <StudioBar s={s} />
-    {!active.length && <p className="muted">No agents at work in this game. Ask the orchestrator for something to build. Up to {s.maxAgents} work at the same time. <a href="#settings">Change</a></p>}
+    {!active.length && <p className="muted">No agents at work in this game. Ask the orchestrator for something to build. Up to {s.maxAgents} work at the same time. <a href="#settings/agents">Change</a></p>}
     <div className="cards">{active.map((t) => { const w = waitsFor(t); return <a key={t.id} href={`#agents/${t.id}`} className={`card ${t.id === openId ? 'on' : ''}`} aria-current={t.id === openId || undefined}>
       {(t.role === 'modeler' || t.shot) && (t.shot ? <img src={`/shots/${t.shot}`} alt={`Latest view of ${t.title}`} /> : <div className="noshot">No picture yet</div>)}
       <div className="card-body"><p className="status"><span className={`dot ${deskOf(s, t.id)?.dot ?? t.status}`} />{deskOf(s, t.id)?.text ?? statusOf(t)}</p><h3>{t.title}</h3>
