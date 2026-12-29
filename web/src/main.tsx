@@ -946,7 +946,7 @@ function Drawer({ s, t, asks }: { s: State; t: LiveTask; asks: Question[] }) {
     <div className="log" ref={log} onScroll={(e) => { const x = e.currentTarget; stick.current = x.scrollHeight - x.scrollTop - x.clientHeight < 60; }}>
       <details><summary>The brief</summary><Rich text={t.brief} /></details>
       {(JSON.parse(t.styles) as string[]).map((x) => <p key={x} className="muted small">Following the design choice <a href={`#library/saved/style-${x}`}>{x}</a></p>)}
-      {ev.data?.map((e) => <div key={e.id} className={`ev ${e.kind}`}><time>{new Date(e.created).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time><div>{e.image ? <a href={`/shots/${e.image}`} target="_blank" rel="noreferrer"><img src={`/shots/${e.image}`} alt={e.text} loading="lazy" /></a> : ['text', 'owner', 'orchestrator', 'reviewer'].includes(e.kind) ? <Rich text={e.text} /> : e.text}</div></div>)}
+      {ev.data?.map((e) => <div key={e.id} className={`ev ${e.kind}`}><time>{new Date(e.created).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time><div>{e.image ? <a href={`/shots/${e.image}`} target="_blank" rel="noreferrer"><img src={`/shots/${e.image}`} alt={e.text} loading="lazy" /></a> : ['text', 'owner', 'orchestrator', 'reviewer', 'mate'].includes(e.kind) ? <Rich text={e.text} /> : e.text}</div></div>)}
       {asks.map((q) => <QuestionCard key={q.id} q={q} from={asker(s, q)} />)}
     </div>
     <footer>{a.note}

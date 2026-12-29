@@ -48,7 +48,7 @@ export class UserError extends Error {}
 export interface SellRow { send: Sell; icon: string | null; was: { name: string; about: string; price: number | null; onSale: boolean } | null }
 /** How long a brief summary may be, in letters. */
 const SHORT = 350;
-export interface Deps { /** This account is signed in with a plan, so it can go on when the other one is used up. */ standby?: (p: Provider) => boolean; /** One entry the published game saved. Undefined when there is none. */ saved?: (gameId: number, what: { store: string; key: string; scope: string }) => Promise<unknown>; cfg: Config; db: Db; runner: Runner; codex?: Runner; trends: TrendsApi; vf: VertexForge; /** Where agents' connection to Vertex Forge is, or null when it is not installed. */ vfServer?: () => string | null; /** A hidden Blender whose scene stays in this file, or nowhere. */ blender?: (keep: string | null) => Blender; rojo?: string; /** How full the plans are, for when a refusal does not say when it ends. */ plan?: (p: Provider) => Promise<PlanLimit[] | null>; /** Stands in for datastores when the owner tries a version. */ tests?: { url: string; saves: TestSaves }; /** Roblox Studio, for agents to try their work in. */ desk?: Desk; /** What players can buy in a game with Robux. */ store?: (gameId: number, fresh?: boolean) => Promise<Store>; /** Makes or changes one of those. Only used for what the owner agreed to on a card. */ sell?: (gameId: number, x: Sell) => Promise<{ id: number }>; /** How the published game is doing. */ numbers?: (gameId: number) => Promise<NumbersPage>; /** Keeps a picture of the game as an icon for one of those. */ sellIcon?: (gameId: number, picture: string) => { id: string; url: string | null }; /** Photos of real things. Left out in tests that must not go online. */ photos?: PhotoSearch; /** Turns a drawing into a PNG. */ draw?: (d: Drawing) => Promise<Buffer>; /** The models of every account that is ready. */ models?: () => Record<Provider, Model[]> }
+export interface Deps { /** How long an agent waits for a teammate's answer, in ms. Only tests change it. */ patience?: number; /** This account is signed in with a plan, so it can go on when the other one is used up. */ standby?: (p: Provider) => boolean; /** One entry the published game saved. Undefined when there is none. */ saved?: (gameId: number, what: { store: string; key: string; scope: string }) => Promise<unknown>; cfg: Config; db: Db; runner: Runner; codex?: Runner; trends: TrendsApi; vf: VertexForge; /** Where agents' connection to Vertex Forge is, or null when it is not installed. */ vfServer?: () => string | null; /** A hidden Blender whose scene stays in this file, or nowhere. */ blender?: (keep: string | null) => Blender; rojo?: string; /** How full the plans are, for when a refusal does not say when it ends. */ plan?: (p: Provider) => Promise<PlanLimit[] | null>; /** Stands in for datastores when the owner tries a version. */ tests?: { url: string; saves: TestSaves }; /** Roblox Studio, for agents to try their work in. */ desk?: Desk; /** What players can buy in a game with Robux. */ store?: (gameId: number, fresh?: boolean) => Promise<Store>; /** Makes or changes one of those. Only used for what the owner agreed to on a card. */ sell?: (gameId: number, x: Sell) => Promise<{ id: number }>; /** How the published game is doing. */ numbers?: (gameId: number) => Promise<NumbersPage>; /** Keeps a picture of the game as an icon for one of those. */ sellIcon?: (gameId: number, picture: string) => { id: string; url: string | null }; /** Photos of real things. Left out in tests that must not go online. */ photos?: PhotoSearch; /** Turns a drawing into a PNG. */ draw?: (d: Drawing) => Promise<Buffer>; /** The models of every account that is ready. */ models?: () => Record<Provider, Model[]> }
 /** Something in one game that can be kept: a model, or how a piece was made. "saved" is its place in the library, once it is there. */
 export interface GameItem { id: string; kind: 'model' | 'style'; name: string; about: string; guide: string; pictures: string[]; roles: Role[]; careful: boolean; saved: string | null; /** Tells which model it is, whatever it is called. */ key?: string }
 export interface Study { id: number; folder: string; about: string; line: string; error: string | null; style: string | null }
@@ -583,6 +583,32 @@ export class Engine extends EventEmitter {
     ];
   }
   private modelList() { return Object.entries(this.d.models?.() ?? {}).flatMap(([provider, l]) => l.filter((m) => m.id).map((m) => ({ ...m, provider: provider as Provider }))); }
+  /** Agents that wait for a teammate's answer, and for whom: a task, or the orchestrator (0). */
+  private waits = new Map<number, { from: number; done: (answer: string) => void }>();
+  /** Agents ask each other, whichever AI each one runs on. The owner sees it with both of them. */
+  private talkTools(t: Task, patience = this.d.patience ?? 180_000): AppTool[] {
+    const others = () => this.d.db.all<Task>('SELECT * FROM tasks WHERE game_id=? AND id<>? ORDER BY id DESC LIMIT 40', t.game_id, t.id).filter((x) => ['queued', 'running', 'waiting', 'checking', 'review', 'stopped'].includes(x.status)); let sent = 0;
+    return [{
+      name: 'teammates', description: 'The other agents of this game whose work is not in the game yet: what each one makes, how far it is and which AI it runs on.', schema: {},
+      run: () => { const l = others(); return l.length ? JSON.stringify(l.map((x) => ({ id: x.id, task: x.title, agent: this.maker(x).name, runs_on: this.runsOn(this.maker(x).ai), status: x.status, now: x.line }))) : 'Nobody else is working on this game now.'; },
+    }, {
+      name: 'message_teammate', description: 'Writes to another agent of this game while you both work, or to the orchestrator. For what your two pieces must agree on, such as names, sizes or how one piece of code calls the other, when neither the brief nor the files say it. Also the way to answer when one of them writes to you. It cannot change anybody\'s task.',
+      schema: { to: z.number().int().min(0).describe('The number of the task from teammates, or 0 for the orchestrator'), text: z.string().min(1).max(2000).describe('Short and complete: the other one does not know your work'), wait: z.boolean().default(false).describe('true: you cannot go on without the answer, so wait for it here, up to 3 minutes') },
+      run: async ({ to, text, wait }) => {
+        if (to === t.id) throw new Error('That is you.'); const m = to ? others().find((x) => x.id === to) : null; if (to && !m) throw new Error(`There is no teammate ${to} at work. See teammates; what is finished is in the game's files.`);
+        const asked = this.waits.get(to); const answers = !!m && asked?.from === t.id;
+        if (m && !answers && !['running', 'queued', 'waiting'].includes(m.status)) { const r = this.d.db.get<Review>('SELECT * FROM reviews WHERE task_id=? ORDER BY id DESC LIMIT 1', to); throw new Error(m.status === 'stopped' ? 'That agent is stopped and reads nothing now. Decide it yourself, or ask the orchestrator (0).' : `That agent has handed its work in and is not disturbed any more. It said: ${r?.summary ?? 'nothing'}`); }
+        if (++sent > 12) throw new Error('You have written enough messages for one task. Decide the rest yourself and say in your summary what you chose.');
+        this.event(t, 'mate', `To ${m ? `"${m.title}"` : 'the orchestrator'}: ${text}`); if (m) this.event(m, 'mate', `From "${t.title}": ${text}`);
+        // Waiting starts before the message is on its way, so that a quick answer is not missed.
+        const answer = wait && !answers ? new Promise<string>((ok) => { const done = (a: string) => { clearTimeout(late); if (this.waits.get(t.id)?.done === done) this.waits.delete(t.id); ok(a); }, late = setTimeout(() => done('No answer yet. Go on with what does not depend on it; the answer still arrives as a message while you work. If it does not, decide it yourself and say so in your summary.'), patience); this.waits.set(t.id, { from: to, done }); }) : null;
+        if (answers) asked!.done(`The answer: ${text}`);
+        else if (m) this.deliver(to, `Message from the agent of task ${t.id} ("${t.title}"), a teammate and not the owner: ${text}\nIf it needs an answer, give a short one with message_teammate (to: ${t.id}) and go on with your own task.`);
+        else this.tellLead(t.game_id, `[App] The agent of task ${t.id} (${t.title}) writes to you: ${text}\nAnswer it shortly with message_agent. The owner need not hear about it unless it is their decision.`);
+        return answer ?? 'Sent. Go on with your work; an answer arrives by itself.';
+      },
+    }];
+  }
   private askTool(gameId: number, taskId: number | null): AppTool {
     return {
       name: 'ask_owner', description: 'Ask the owner of the game one question. Shown as a card with your options as buttons and a box for another answer.',
@@ -701,7 +727,7 @@ export class Engine extends EventEmitter {
       cwd: dir, prompt: prompt + moved, resume: resume ?? undefined, system: `${WORKER[t.role]}${t.role === 'modeler' ? MODELING[inBlender ? 'blender' : 'vertex-forge'] : ''}${who.kind ? `\n\nIn this studio you are the ${who.name}.${who.about ? ` What you are for:\n${who.about}` : ''}` : ''}${t.role === 'scripter' ? `${studio.length ? `${WITH_STUDIO}${ANIMATING}${this.settings.get().store ? WITH_STORE : ''}` : NO_STUDIO}${LUAU}${brief ? BRIEFLY : ''}` : ''}${this.d.draw ? IMAGE_MAKER(t.role, inBlender) : ''}`, model, maxTurns: cfg.maxTurns, effort,
       files: ['Read', 'Write', 'Edit', 'Glob', 'Grep'], gate: makeGate(dir, { write: true, vfTab: tab, read: this.lookable(t) }), hidden: tab ? hiddenVfTools(this.vfPath()) : undefined,
       mcp: tab ? this.vfServer() : undefined,
-      tools: [this.askTool(game.id, t.id), ...studio, ...(blender ? blenderTools(blender, dir, join(cfg.dataDir, 'work'), true) : []), ...this.imageTools(t, dir), ...bigFiles(game, dir), {
+      tools: [this.askTool(game.id, t.id), ...this.talkTools(t), ...studio, ...(blender ? blenderTools(blender, dir, join(cfg.dataDir, 'work'), true) : []), ...this.imageTools(t, dir), ...bigFiles(game, dir), {
         name: 'copy_file', description: 'Copy one file inside your project folder, also a 3D model or picture. An older file of that name is replaced.', schema: { from: z.string(), to: z.string() },
         run: ({ from, to }) => {
           const [a, b] = [from, to].map((p) => inside(dir, isAbsolute(p) ? p : join(dir, p))); if (!a || !statSync(a, { throwIfNoEntry: false })?.isFile()) throw new Error(`There is no file ${from} in your project folder.`);
@@ -755,6 +781,7 @@ export class Engine extends EventEmitter {
       if (r.error === OUT_OF_STEPS) r.error = run.submitted || run.already || run.cannot || waiting ? undefined : 'It used up the steps of one run before handing anything in. Its files and conversation are kept, and it goes on when you resume it';
       const unread = !!r.error && !run.didAnything; // it failed before reading anything, so it gets the same messages again
       const box = [...(unread ? inbox : []), ...r.undelivered.filter((x) => !x.startsWith(RULES)), ...JSON.parse(now.inbox)], late = r.undelivered.filter((x) => x.startsWith(RULES));
+      this.waits.get(t.id)?.done('');
       const f: Partial<Task> = { inbox: JSON.stringify(box), ...(late.length ? { notes: JSON.stringify([...late, ...JSON.parse(now.notes || '[]')]) } : {}), run_ms: now.run_ms + Date.now() - run.startedAt, cost: now.cost + this.used({ who: 'agent', name: who.name, session: now.session_id, game: game.id, task: t.id }, who.ai, run.startedAt, r.used), ...(unread ? { session_id: t.session_id, provider: t.provider } : {}) };
       this.live.delete(t.id);
       if (now.status === 'running') {
@@ -1097,7 +1124,7 @@ export class Engine extends EventEmitter {
 
   /** Hand a message to a task's agent, now if it is running or by starting it again. */
   private deliver(taskId: number, text: string) {
-    const l = this.live.get(taskId); if (l && !l.checking && l.handle.push(text)) return;
+    const l = this.live.get(taskId), pushed = !!l && !l.checking && l.handle.push(text); this.waits.get(taskId)?.done('No answer yet, but another message for you came in. Read that first.'); if (pushed) return;
     const t = this.task(taskId);
     const open = this.d.db.get('SELECT id FROM questions WHERE task_id=? AND answer IS NULL', taskId);
     this.setTask(taskId, { inbox: JSON.stringify([...JSON.parse(t.inbox), text]), ...(this.live.has(taskId) || t.status === 'checking' || open ? {} : { status: 'queued', line: 'Waiting for a free agent' }) });
@@ -1109,7 +1136,8 @@ export class Engine extends EventEmitter {
     if (t.status === 'review' && !this.live.has(taskId)) throw new UserError('This is waiting for your review. Use "Request change" there.');
     // Writing to an agent that is waiting on a question counts as the answer.
     this.d.db.run(`UPDATE questions SET answer='(answered in a message)' WHERE task_id=? AND answer IS NULL`, taskId);
-    this.event(t, from, text); this.deliver(taskId, `Message from the ${from}: ${text}`);
+    this.event(t, from, text); const w = this.waits.get(taskId); if (from === 'orchestrator' && w?.from === 0) return w.done(`The orchestrator answers: ${text}`);
+    this.deliver(taskId, `Message from the ${from}: ${text}`);
   }
   stop(taskId: number, by: 'owner' | 'orchestrator' = 'owner') {
     const t = this.task(taskId), l = this.live.get(taskId);
@@ -1425,6 +1453,7 @@ export function describe(tool: string, i: any, dir: string): string {
     case 'Glob': case 'Grep': return String(i.pattern).length <= 40 && !/[\\()[\]|]/.test(i.pattern) ? `Searching for ${i.pattern}` : 'Searching the files';
     case 'delete_file': return `Deleting ${file(i.path)}`;
     case 'ask_owner': return `Asking you: ${i.question}`;
+    case 'teammates': return 'Looking at who else is working'; case 'message_teammate': return i.to ? 'Writing to a teammate' : 'Writing to the orchestrator'; case 'cannot_do': return 'Reporting that it cannot do this';
     case 'submit_for_review': return 'Handing the work in';
     case 'check_map_changes': return 'Checking the map change';
     case 'run_luau': return 'Running a calculation';
