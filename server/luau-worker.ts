@@ -1,9 +1,13 @@
-// Runs one Luau program in a thread of its own. Nothing of JavaScript is handed to it: only text goes in, and only text comes out.
-import { parentPort, workerData } from 'node:worker_threads';
+// Runs one Luau program in a process of its own. Nothing of JavaScript is handed to it: only text goes in, and only text comes out.
+import { Worker } from 'node:worker_threads';
 // @ts-ignore: the copy of luau-web in the app (MIT, see its LICENSE)
 import { LuauState } from './vendor/luau/index.js';
 
-const { code, files } = workerData as { code: string; files: { path: string; text: string }[] };
+const [parent, seconds] = process.argv.slice(2).map(Number);
+// A program that never ends would go on after the app is gone. This looks from outside, because the program itself never gets to it.
+new Worker(`const until = Date.now() + ${seconds * 1000 + 10_000}; setInterval(() => { let there = Date.now() < until; try { process.kill(${parent}, 0); } catch { there = false; } if (!there) process.kill(process.pid, 'SIGKILL'); }, 2000);`, { eval: true }).unref();
+const { code, files } = await new Promise<{ code: string; files: { path: string; text: string }[] }>((r) => process.once('message', (m) => r(m as any)));
+const answer = (s: string) => process.send!(s, () => process.exit());
 const START = `local texts, parts, out, size, mods, loaded, busy = {}, {}, {}, 0, {}, {}, {}
 	print = function(...)
 		local t = table.pack(...)
@@ -62,5 +66,5 @@ try {
     for (let i = 0; i < Math.max(1, f.text.length); i += 60_000) await kit.part(f.path, f.text.slice(i, i + 60_000));
     if (/\.luau?$/i.test(f.path)) await add(f.path, load(f.text, f.path));
   }
-  const main = load(code, 'code'); await kit.ready(); parentPort!.postMessage(String((await kit.run(main))[0]));
-} catch (e: any) { parentPort!.postMessage(`!Error: ${String(e?.message ?? e)}`); }
+  const main = load(code, 'code'); await kit.ready(); answer(String((await kit.run(main))[0]));
+} catch (e: any) { answer(`!Error: ${String(e?.message ?? e)}`); }

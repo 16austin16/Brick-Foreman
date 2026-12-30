@@ -1,6 +1,6 @@
 // Before and after pictures, and waiting until the map is there, with a Studio that answers like the real one.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { after, test } from 'node:test';
@@ -44,10 +44,11 @@ test('the after picture is taken from the spot of the before picture', () => {
 test('placing something needs both pictures, taken in the owner\'s own map with the real model', { timeout: 60_000 }, async () => {
   const root = mkdtempSync(join(tmpdir(), 'rgm-')), cfg = loadConfig({ dataDir: join(root, 'data'), libraryDir: join(root, 'library'), gamesDir: join(root, 'games') }), db = openDb(join(cfg.dataDir, 't.db'));
   const s = studio({ cfg, db, rojo: findRojo(), port: 47_898, pluginsDir: join(root, 'plugins'), onChange: () => {} }); await s.start();
-  const open = new Map<string, string>(), shots: any[] = [], scripts: string[] = []; let n = 0, dead = false;
-  const desk = studioDesk({ found: () => true, changed: () => {}, free: () => 100, openMs: 2000,
+  const open = new Map<string, string>(), shots: any[] = [], scripts: string[] = [], passed: string[] = []; let n = 0, dead = false; mkdirSync(join(root, 'Studio/content'), { recursive: true });
+  const work = (s: string) => JSON.parse(s[0] === '{' ? s : /JSONDecode\(\[(=+)\[([\s\S]*?)\]\1\]/.exec(s)![2]);
+  const desk = studioDesk({ found: () => true, changed: () => {}, free: () => 100, openMs: 2000, folder: join(root, 'Studio'),
     start: (file, script) => { if (dead) return { alive: () => false, close: async () => {} }; const id = `w${++n}`; assert.ok(existsSync(file)); if (script) scripts.push(readFileSync(script, 'utf8')); open.set(id, file); return { alive: () => open.has(id), close: async () => { open.delete(id); } }; },
-    connect: async () => ({ close: () => {}, call: async (name, a: any) => name === 'list_roblox_studios' ? [{ type: 'text', text: JSON.stringify({ studios: [...open].map(([id, f]) => ({ id, file: basename(f) })) }) }] : name === 'screen_capture' ? (shots.push(a), [{ type: 'image', data: 'aGk=', mime: 'image/jpeg' }]) : [{ type: 'text', text: '{"ready":"ok","queue":0,"parts":12,"cover":""}' }] }) });
+    connect: async () => ({ close: () => {}, call: async (name, a: any) => { const next = /BrickForemanNext", "(\w+)"/.exec(a?.code ?? '')?.[1]; if (next) { const { home } = work(scripts[0]); scripts.push(await (await fetch(`${home.url}?next=${next}`, { headers: { 'X-Test-Data': home.key } })).text()); passed.push(next); } return name === 'list_roblox_studios' ? [{ type: 'text', text: JSON.stringify({ studios: [...open].map(([id, f]) => ({ id, file: basename(f) })) }) }] : name === 'screen_capture' ? (shots.push(a), [{ type: 'image', data: 'aGk=', mime: 'image/jpeg' }]) : [{ type: 'text', text: a?.code?.includes('local SIDE = ask.side') ? '{"done":300,"found":[]}' : '{"ready":"ok","queue":0,"parts":12,"cover":""}' }]; } }) });
   let act: (use: (n: string, a?: any) => Promise<any>, cwd: string) => Promise<void> = async () => {};
   const runner = ((o: any) => ({ push: () => false, stop() {}, done: act(async (n, a = {}) => o.tools.find((t: any) => t.name === n).run(a), o.cwd).then(() => ({ ok: true, stopped: false, undelivered: [] }), (e) => ({ ok: false, error: e.stack, stopped: false, undelivered: [] })) })) as any;
   const engine = new Engine({ cfg, db, runner, desk, trends: {} as any, vf: {} as any, rojo: findRojo(), tests: s.tests }), game = await engine.createGame('Map'); engine.settings.set({ review: false });
@@ -59,14 +60,16 @@ test('placing something needs both pictures, taken in the owner\'s own map with 
   const r = await run(async (use, cwd) => {
     assert.match(await use('open_studio', { before: true }), /as it is now is open, without your work, and everything is loaded \(12 things[\s\S]*copy of the owner's real place/); await assert.rejects(use('studio_picture', { name: 'Lamp', side: 'Edit' }), /from and at/);
     await use('studio_picture', { name: 'Lamp', side: 'Edit', from: [1, 2, 3], at: [0, 0, 0] }); place(cwd, 5);
-    await assert.rejects(use('submit_for_review', { ...hand, no_pictures: 'no' }), /needs a before and an after picture/); await use('open_studio'); await use('studio_picture', { name: 'Lamp', side: 'Client' });
+    await assert.rejects(use('submit_for_review', { ...hand, no_pictures: 'no' }), /nobody has looked for faults/); await use('open_studio'); assert.equal(await use('studio_find_faults'), 'No faults found.'); await assert.rejects(use('submit_for_review', { ...hand, no_pictures: 'no' }), /needs a before and an after picture/); await use('studio_picture', { name: 'Lamp', side: 'Client' });
     assert.deepEqual(shots.at(-1).camera_position, [1, 2, 3]); assert.match(await use('studio_play', { on: true }), /running and loaded/);
-    await new Promise((r) => setTimeout(r, 30)); place(cwd, 6); await assert.rejects(use('submit_for_review', hand), /changed after your after pictures/); await use('open_studio'); await use('studio_picture', { name: 'Lamp', side: 'Edit' }); await use('submit_for_review', hand);
+    await new Promise((r) => setTimeout(r, 30)); place(cwd, 6); await assert.rejects(use('submit_for_review', hand), /has changed since you last looked for faults/); await use('open_studio'); await use('studio_find_faults'); await assert.rejects(use('submit_for_review', hand), /changed after your after pictures/); await use('studio_picture', { name: 'Lamp', side: 'Edit' }); await use('submit_for_review', hand);
   });
   const [p] = JSON.parse(r.pictures!); assert.ok(p.before !== p.after && [p.before, p.after].every((f) => existsSync(join(cfg.dataDir, 'shots', f)))); assert.equal(open.size, 0);
   // Studio gets the real model from this app, and only with the key of that test.
-  assert.ok(!scripts[0].includes('"placed":[{')); const { stands } = JSON.parse(/JSONDecode\(\[(=+)\[([\s\S]*?)\]\1\]/.exec(scripts.at(-1)!)![2]); assert.deepEqual([stands.placed[0].name, stands.placed[0].cf[0]], ['Lamp1', 6]);
-  const get = async (q: string, key = stands.key) => fetch(`${stands.url}?${q}`, { headers: { 'X-Test-Data': key } }), { pieces } = await (await get(`model=${stands.placed[0].key}&part=`)).json() as any; assert.ok((await (await get(`model=${stands.placed[0].key}&part=${pieces[0].key}`)).json() as any).tris.length);
+  assert.ok(!scripts[0].includes('"placed":[{')); const { stands } = work(scripts.at(-1)!); assert.deepEqual([n, passed.length], [1, 2], 'one window went on to each next version'); assert.deepEqual([stands.placed[0].name, stands.placed[0].cf[0]], ['Lamp1', 6]);
+  const get = async (q: string, key = stands.key) => fetch(`${stands.url}?${q}`, { headers: { 'X-Test-Data': key } }), { pieces, folder } = stands.models[stands.placed[0].key]; assert.equal(folder, 'brick-foreman');
+  const shapes = join(root, 'Studio/content', folder), mesh = readFileSync(join(shapes, `${pieces[0].key}.mesh`)); assert.deepEqual([mesh.subarray(0, 13).toString(), mesh.readUInt32LE(17), mesh.readUInt32LE(21), mesh.length], ['version 2.00\n', 3, 1, 25 + 3 * 36 + 12]); assert.equal(readdirSync(shapes).length, 2);
+  assert.equal(stands.shelf[0]?.name, undefined, 'one that stands in the world needs no second copy'); assert.ok((await (await get(`model=${stands.placed[0].key}&part=${pieces[0].key}`)).json() as any).tris.length);
   assert.equal((await get('model=nope&part=')).status, 404); assert.equal((await get(`model=${stands.placed[0].key}&part=`, 'x')).status, 403);
   // Work nobody can see needs a word about it; a Studio that does not start does not hold anything up.
   const code = await run(async (use, cwd) => { mkdirSync(join(cwd, 'src/server'), { recursive: true }); writeFileSync(join(cwd, 'src/server/A.luau'), 'return 1'); await assert.rejects(use('submit_for_review', hand), /no before and after picture/); await use('submit_for_review', { ...hand, no_pictures: 'Nothing you can see changed' }); }); assert.match(code.checks, /No before and after pictures: Nothing you can see/);

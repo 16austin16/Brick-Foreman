@@ -36,15 +36,17 @@ A game is a Rojo project with git history. Each task gets its own git worktree i
 
 - Agents get the sizes of the models, the space each placed one takes up, and overlaps from the tool `world_models`. A version that names a model the game does not have cannot be handed in.
 - The plugin copies them from ReplicatedStorage.Models to Workspace.PlacedModels. It moves one again only when the game has a new place for it. One the owner deleted stays away, and one the owner changed is left to them when the game no longer has it.
-- Places for trying a version have grey blocks instead, since the meshes only exist in the owner's Roblox account. The approved place never has those blocks.
+- Places for trying a version show the real models when the owner's place is beside the game, otherwise grey blocks. The approved place never has those blocks.
 
 ## Models that go in as parts
+
+Test copies: `server/shapes.ts` writes the shapes and textures of a game's models into `content/brick-foreman` of the installed Studio, so they show in Edit and while playing without being on Roblox (unused ones go after two weeks). `server/test-place.luau` puts a version into the copy and keeps a list of how to take it back, so an agent's open window goes on to the next version by itself; if that fails, a new window opens. `server/find-faults.luau` looks for map mistakes, `server/drive-route.luau` drives a car along a route.
 
 `Assets/Models/<Name>/<Name>.parts.json` beside a .glb says which models it becomes: names, folders in ReplicatedStorage or ServerStorage, attributes, Roblox materials and collisions. The format is in the Modeler's instructions in `server/prompts.ts`. Code: `server/arrange.ts` reads and checks it, `server/arrange.luau` builds it, for the plugin and for test copies; tests: `test/studio.test.ts`, `test/studio-scenario.luau`.
 
 - Handing in fails with a list of every mistake, such as an object that is in no model.
 - Clicking Add replaces models with the same name in those folders, also ones that did not come from the app. It is one step in Undo.
-- The plugin tells the app which shapes are on Roblox (`data/uploaded.json`). Test copies use those, so they also show while playing. Shapes that were not added yet only show in Edit.
+- The plugin tells the app which shapes are on Roblox (`data/uploaded.json`). Test copies take their shapes from files (above) and use those numbers only when the files cannot be written.
 - `create_task` refuses a complicated model without `references`, pictures of the real thing, unless the orchestrator says why none are needed.
 
 ## When an agent runs out of steps

@@ -49,16 +49,24 @@ local function folderOf(path: { string }, make: boolean): any
 	end
 	return at
 end
-local function put(g: any, model: any, key: string)
+-- Gives back how to take it out again.
+local function put(g: any, model: any, key: string): () -> ()
 	local folder = folderOf(g.path, true)
-	local old = folder:FindFirstChild(g.name)
+	local old, moved = folder:FindFirstChild(g.name), {}
 	if old then
 		-- things the owner added to a version from here move along; a model that was never from here is replaced as a whole
-		if old:GetAttribute(MODEL) then for _, c in old:GetChildren() do if not c:GetAttribute(PIECE) then c.Parent = model end end end
+		if old:GetAttribute(MODEL) then for _, c in old:GetChildren() do if not c:GetAttribute(PIECE) then c.Parent = model table.insert(moved, c) end end end
 		old.Parent = nil -- not Destroy, which Undo could not bring back
 	end
 	model:SetAttribute(MODEL, key)
 	model.Parent = folder
+	return function()
+		model.Parent = nil
+		if old then
+			for _, c in moved do c.Parent = old end
+			old.Parent = folder
+		end
+	end
 end
 -- `to` is a list of paths that end in the model's name: how many are there in this version, and how many are there from somewhere else
 local function look(to: { { string } }, key: string): (number, number)

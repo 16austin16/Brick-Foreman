@@ -17,7 +17,7 @@ import { roblox } from '../server/roblox.ts';
 import { findRojo } from '../server/rojo.ts';
 import type { Runner, RunResult } from '../server/runner.ts';
 import { turned } from '../server/studio.ts';
-import { placeScript } from '../server/testplace.ts';
+import { placeScript, placeWork } from '../server/testplace.ts';
 
 const root = mkdtempSync(join(tmpdir(), 'rgm-anim-')); after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
 const near = (a: number[], b: number[]) => a.forEach((n, i) => assert.ok(Math.abs(n - b[i]) < 1e-3, `${a} is not ${b}`));
@@ -37,7 +37,7 @@ test('turns mean the same in Studio, in the file for Roblox and here', async () 
   const mul = (a: number[], b: number[]) => [0, 1, 2].flatMap((i) => [0, 1, 2].map((j) => [0, 1, 2].reduce((s, k) => s + a[i * 3 + k] * b[k * 3 + j], 0))), t = [30, 50, 70], want = mul(mul(turned([t[0], 0, 0]), turned([0, t[1], 0])), turned([0, 0, t[2]])), [x, y, z, w] = quaternion(t);
   near([1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w), 2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w), 2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)], want);
   const a = { name: 'A', key: 'k', ...readAnimation('f', { about: 'x', loop: true, keys: [{ time: 0, pose: { Head: [0, 0, 0] } }, { time: 0.7, pose: { Head: [0, 0, 360] } }] }) }; assert.deepEqual(moments(a), [0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6]);
-  const r = await runLuau(`if 1 < 2 then return "reads fine" end\n${placeScript('T', [], [], false, undefined, [], true, [a])}`, []); assert.ok(r.ok, r.text); assert.match(r.text, /reads fine/); assert.ok(!placeScript('T', [], [], false, undefined, [], true, [a]).includes('__'), 'everything is filled in');
+  const r = await runLuau(`if 1 < 2 then return "reads fine" end\n${placeScript(placeWork('T', [], [], false, undefined, [], true, [a]))}`, []); assert.ok(r.ok, r.text); assert.match(r.text, /reads fine/); assert.ok(!placeScript(placeWork('T', [], [], false, undefined, [], true, [a])).includes('__'), 'everything is filled in');
 });
 test('from an agent to the owner to Roblox, and from there into the game', async () => {
   const cfg = loadConfig({ dataDir: join(root, 'data'), libraryDir: join(root, 'library'), gamesDir: join(root, 'games'), review: false }), db = openDb(join(cfg.dataDir, 't.db')), open: string[] = [], scripts: string[] = [], ran: string[] = []; let said: any[] = [], system = '', refused = '';

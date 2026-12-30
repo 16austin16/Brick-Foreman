@@ -32,7 +32,7 @@ end
 `, MARK = '@@map@@';
 
 /** The file and everything it asks for by name, wherever in the project that is. */
-function needs(dir: string, first: string) {
+export function needs(dir: string, first: string) {
   const out = new Map<string, string>(), add = (p: string, from: string) => {
     const full = [p, `${p}.luau`, `${p}.lua`].map((x) => inside(dir, join(dir, x))).find((f) => f && statSync(f, { throwIfNoEntry: false })?.isFile()); if (!full) throw new Error(`${from} needs ${p}, which is not in the project. Give paths from the project folder.`);
     const path = relative(dir, full).replaceAll('\\', '/'); if (out.has(path)) return; if (out.size >= 60) throw new Error(`${first} needs too many files`);
@@ -100,7 +100,7 @@ function keep(id: string, text: string) {
 }
 /** Runs a file of the project and gives what it returned. Nothing is run again when `known` has the id, which stands for the file and all it uses. */
 export async function returned(dir: string, path: string, known: { has: (id: string) => boolean }): Promise<{ id: string; value?: any }> {
-  const files = needs(dir, path), id = createHash('sha1').update(JSON.stringify([JSON_OUT, files])).digest('hex'); if (known.has(id)) return { id }; const old = kept(id); if (old !== undefined) return { id, value: old };
+  const files = needs(dir, path).map((f) => ({ ...f, text: f.text.replaceAll('\r\n', '\n') })), id = createHash('sha1').update(JSON.stringify([JSON_OUT, files])).digest('hex'); if (known.has(id)) return { id }; const old = kept(id); if (old !== undefined) return { id, value: old };
   let work = running.get(id); if (!work) { work = run(path, files, id).finally(() => running.delete(id)); running.set(id, work); } return { id, value: await work }; // several can ask at the same time
 }
 async function run(path: string, files: { path: string; text: string }[], id: string): Promise<any> {

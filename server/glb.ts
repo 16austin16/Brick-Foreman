@@ -25,19 +25,21 @@ export function decodePng(b: Buffer): Image {
   const raw = inflateSync(Buffer.concat(data), { maxOutputLength: (row + 1) * h }), px = Buffer.alloc(row * h);
   if (raw.length < (row + 1) * h) throw new Error('a picture in it is cut off');
   for (let y = 0; y < h; y++) {
-    const f = raw[y * (row + 1)];
-    for (let x = 0; x < row; x++) {
-      const o = y * row + x, l = x >= ch ? px[o - ch] : 0, u = y ? px[o - row] : 0, c = y && x >= ch ? px[o - row - ch] : 0;
-      const p = l + u - c, a = Math.abs(p - l), bb = Math.abs(p - u), cc = Math.abs(p - c);
-      px[o] = raw[y * (row + 1) + 1 + x] + (f === 1 ? l : f === 2 ? u : f === 3 ? (l + u) >> 1 : f === 4 ? (a <= bb && a <= cc ? l : bb <= cc ? u : c) : 0);
+    const from = y * (row + 1) + 1, f = raw[from - 1], o = y * row;
+    if (f === 0) raw.copy(px, o, from, from + row);
+    else if (f === 1) for (let x = 0; x < row; x++) px[o + x] = raw[from + x] + (x >= ch ? px[o + x - ch] : 0);
+    else if (f === 2) for (let x = 0; x < row; x++) px[o + x] = raw[from + x] + (y ? px[o + x - row] : 0);
+    else for (let x = 0; x < row; x++) {
+      const l = x >= ch ? px[o + x - ch] : 0, u = y ? px[o + x - row] : 0; if (f === 3) { px[o + x] = raw[from + x] + ((l + u) >> 1); continue; }
+      const c = y && x >= ch ? px[o + x - row - ch] : 0, a = Math.abs(u - c), bb = Math.abs(l - c), cc = Math.abs(l + u - c - c); px[o + x] = raw[from + x] + (a <= bb && a <= cc ? l : bb <= cc ? u : c);
     }
   }
   const rgba = Buffer.alloc(w * h * 4, 255);
   for (let k = 0; k < w * h; k++) {
     const s = k * ch, o = k * 4;
-    if (type === 3) { rgba.set(palette!.subarray(px[s] * 3, px[s] * 3 + 3), o); rgba[o + 3] = clear?.[px[s]] ?? 255; }
-    else if (ch < 3) { rgba.fill(px[s], o, o + 3); if (ch === 2) rgba[o + 3] = px[s + 1]; }
-    else rgba.set(px.subarray(s, s + ch), o);
+    if (type === 3) { const q = px[s] * 3; rgba[o] = palette![q]; rgba[o + 1] = palette![q + 1]; rgba[o + 2] = palette![q + 2]; rgba[o + 3] = clear?.[px[s]] ?? 255; }
+    else if (ch < 3) { rgba[o] = rgba[o + 1] = rgba[o + 2] = px[s]; if (ch === 2) rgba[o + 3] = px[s + 1]; }
+    else { rgba[o] = px[s]; rgba[o + 1] = px[s + 1]; rgba[o + 2] = px[s + 2]; if (ch === 4) rgba[o + 3] = px[s + 3]; }
   }
   return { w, h, rgba };
 }
@@ -45,15 +47,18 @@ function shrink(im: Image, max: number): Image {
   if (im.w <= max && im.h <= max) return im;
   const k = Math.max(im.w, im.h) / max, w = Math.max(1, Math.round(im.w / k)), h = Math.max(1, Math.round(im.h / k)), rgba = Buffer.alloc(w * h * 4);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    const x0 = Math.floor(x * im.w / w), x1 = Math.max(x0 + 1, Math.floor((x + 1) * im.w / w)), y0 = Math.floor(y * im.h / h), y1 = Math.max(y0 + 1, Math.floor((y + 1) * im.h / h)), sum = [0, 0, 0, 0];
-    for (let v = y0; v < y1; v++) for (let u = x0; u < x1; u++) for (let c = 0; c < 4; c++) sum[c] += im.rgba[(v * im.w + u) * 4 + c];
-    for (let c = 0; c < 4; c++) rgba[(y * w + x) * 4 + c] = Math.round(sum[c] / ((x1 - x0) * (y1 - y0)));
+    const x0 = Math.floor(x * im.w / w), x1 = Math.max(x0 + 1, Math.floor((x + 1) * im.w / w)), y0 = Math.floor(y * im.h / h), y1 = Math.max(y0 + 1, Math.floor((y + 1) * im.h / h)), n = (x1 - x0) * (y1 - y0), o = (y * w + x) * 4; let r = 0, g = 0, b = 0, a = 0;
+    for (let v = y0; v < y1; v++) for (let q = (v * im.w + x0) * 4, end = q + (x1 - x0) * 4; q < end; q += 4) { r += im.rgba[q]; g += im.rgba[q + 1]; b += im.rgba[q + 2]; a += im.rgba[q + 3]; }
+    rgba[o] = Math.round(r / n); rgba[o + 1] = Math.round(g / n); rgba[o + 2] = Math.round(b / n); rgba[o + 3] = Math.round(a / n);
   }
   return { w, h, rgba };
 }
 /** A picture of one colour needs no size. */
 const small = (im: Image): Image => { for (let i = 4; i < im.rgba.length; i++) if (Math.abs(im.rgba[i] - im.rgba[i % 4]) > 3) return im; return { w: 8, h: 8, rgba: Buffer.concat(Array(64).fill(im.rgba.subarray(0, 4))) }; };
-const map = (im: Image, f: (r: number, g: number, b: number, a: number) => number[]): Image => { const rgba = Buffer.alloc(im.rgba.length); for (let i = 0; i < rgba.length; i += 4) rgba.set(f(im.rgba[i], im.rgba[i + 1], im.rgba[i + 2], im.rgba[i + 3]).map((v) => Math.max(0, Math.min(255, Math.round(v)))), i); return { ...im, rgba }; };
+type Table = [/** which channel */ number, (v: number) => number];
+/** Each channel comes from one channel of the picture, so 256 answers are enough for all its pixels. */
+const map = (im: Image, ...f: Table[]): Image => { const rgba = Buffer.alloc(im.rgba.length); f.forEach(([from, g], c) => { const t = Uint8Array.from({ length: 256 }, (_, v) => Math.max(0, Math.min(255, Math.round(g(v))))); for (let i = 0; i < rgba.length; i += 4) rgba[i + c] = t[im.rgba[i + from]]; }); return { ...im, rgba }; };
+const grey = (from: number, by: number): Table[] => [...Array<Table>(3).fill([from, (v) => v * by]), [from, () => 255]];
 const toSrgb = (v: number) => v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055, toLinear = (v: number) => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
 
 type M4 = number[]; // column by column, as in the file
@@ -107,10 +112,10 @@ export function readGlb(b: Buffer): Model {
     if (only) paint = [r, g, bl].map((f, c) => toSrgb(toLinear(base.rgba[c] / 255) * f));
     if ((base || nor) && !only) {
       const lin = [r, g, bl], tint = (v: number, f: number) => f === 1 ? v : toSrgb(toLinear(v / 255) * f) * 255;
-      maps.color = keep(map(base ?? { w: 8, h: 8, rgba: Buffer.alloc(256, 255) }, (x, y, z, w) => [tint(x, lin[0]), tint(y, lin[1]), tint(z, lin[2]), alpha ? w * a : 255]));
+      maps.color = keep(map(base ?? { w: 8, h: 8, rgba: Buffer.alloc(256, 255) }, [0, (v) => tint(v, lin[0])], [1, (v) => tint(v, lin[1])], [2, (v) => tint(v, lin[2])], [3, (v) => alpha ? v * a : 255]));
       if (nor) maps.normal = keep(nor);
       const src = mr ?? { w: 8, h: 8, rgba: Buffer.alloc(256, 255) };
-      maps.roughness = keep(small(map(src, (_, y) => [y * rough, y * rough, y * rough, 255]))); maps.metalness = keep(small(map(src, (_, _y, z) => [z * metal, z * metal, z * metal, 255])));
+      maps.roughness = keep(small(map(src, ...grey(1, rough)))); maps.metalness = keep(small(map(src, ...grey(2, metal))));
     }
     let shine = metal; if (mr) { let sum = 0; for (let k = 2; k < mr.rgba.length; k += 4) sum += mr.rgba[k]; shine *= sum / (mr.rgba.length / 4) / 255; }
     const v = { color: paint.map(r5), metal: shine > 0.5, transparency: alpha && !maps.color ? r5(1 - a) : 0, doubleSided: !!m.doubleSided, alpha, maps };

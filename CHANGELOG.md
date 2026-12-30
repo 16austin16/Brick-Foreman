@@ -2,6 +2,12 @@
 
 ## Next version
 
+- Models you approved look real in every test, also while playing, before you click Add in Studio.
+- Map tests are much faster: a window that is still open only takes over what changed, in seconds, and large map plans are worked out in about half the time.
+- Agents check their map work for holes, steps, floating or stuck things and flickering faces before you see it.
+- Agents can let a car drive a whole route by itself, also with a trailer, and get a list of every bump, jump and place where it gets stuck.
+- Up to 20 screenshots and 12 before and after spots for each version, and whole test files can run in Studio.
+- Photos you paste, and photos the orchestrator saves, are put into the task's folder, so modelers can line their work up with them and show you both side by side.
 - After a merge, the Reviewer only checks the files the merge touched, not the whole work again.
 - Modelers give every new model tags, and the library search looks through them. You can change the tags of a saved model under Edit.
 - Older models can get tags too: ask the orchestrator to tag them.

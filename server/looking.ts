@@ -56,13 +56,13 @@ export const pairs = (t: { pictures?: string | null }): Pair[] => { try { return
 export const complete = (l: Pair[]) => l.filter((p) => p.before && p.after);
 /** What goes with a version: every finished pair, and the single pictures taken since the version before it, because older ones show older work. */
 export const handed = (l: Pair[], since: number) => [...complete(l), ...l.filter((p) => p.shot && p.taken! > since)];
-export const MAX_SHOTS = 8;
+export const MAX_SHOTS = 20, MAX_SPOTS = 12;
 /** Where the next picture of this name is taken from. The after picture always uses the view of the one before. */
 export function viewOf(l: Pair[], name: string, before: boolean, given: { side: Pair['side']; from?: number[]; at?: number[]; on?: string }): Pair {
   l = l.filter((p) => !p.shot); const have = l.find((p) => p.name === name); if (!given.from !== !given.at) throw new Error('Give both from and at, or neither.');
   if (!before) { if (!have?.before) throw new Error(`There is no before picture called "${name}"${l.length ? `; there are: ${l.map((p) => p.name).join(', ')}` : ''}. Call open_studio with before: true and take that one first.`); return have; }
   if (given.side === 'Edit' && !given.from) throw new Error('Say where the camera is and what it looks at: from and at.');
-  if (!have && l.length >= 6) throw new Error('Six spots are enough. Use a name you already have.');
+  if (!have && l.length >= MAX_SPOTS) throw new Error(`${MAX_SPOTS} spots are enough. Use a name you already have.`);
   const same = have && JSON.stringify([have.side, have.from, have.at, have.on]) === JSON.stringify([given.side, given.from, given.at, given.on]);
   return { name, ...given, ...(same ? { after: have.after, opened: have.opened } : {}) };
 }

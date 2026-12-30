@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
 import { checkMap, keepWork, mapChanges, MAPS, returned } from '../server/mapchange.ts';
 import { runLuau } from '../server/luau.ts';
-import { placeScript } from '../server/testplace.ts';
+import { placeScript, placeWork } from '../server/testplace.ts';
 
 const root = mkdtempSync(join(tmpdir(), 'rgm-')); after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
 const game = (files: Record<string, string>) => { const d = mkdtempSync(join(root, 'g')); for (const [f, t] of Object.entries(files)) { mkdirSync(dirname(join(d, f)), { recursive: true }); writeFileSync(join(d, f), t); } return d; };
@@ -18,7 +18,7 @@ test('a file computes its map change from other files of the project', async () 
     'tools/hills/shape.luau': 'return function(x, z) return math.sin(x) * 10 + 20 end', 'tools/hills/ground.csv': 'a\nb\n', [`${MAPS}/02-Paint.luau`]: 'return { about = "Sand.", changes = { { op = "repaint", from_corner = { 10, 0, 0 }, to_corner = { 0, 50, 90 }, from = "Grass", material = "Sand" } } }' });
   const [a, b] = await mapChanges(d); assert.deepEqual([a.name, a.about, a.says], ['01-Hills', 'Hills "west"\nof the city.', 'changes the ground in 1 step, removes 1 thing']);
   assert.equal(a.changes[0].rows[8][0], false); assert.ok(Math.abs(a.changes[0].rows[8][1] - (Math.sin(2) * 10 + 22)) < 1e-4); assert.deepEqual(a.changes[1], { op: 'remove', path: ['Shop v1.2'], near: [1, 2, 3] }); assert.deepEqual(b.changes[0].lo, [0, 0, 0]);
-  const s = placeScript('Hills', [], [], false, undefined, [a]); assert.ok(!s.includes('__MAPS__') && s.includes('"name":"01-Hills"') && s.includes('ReadVoxels'));
+  const s = placeScript(placeWork('Hills', [], [], false, undefined, [a])); assert.ok(!s.includes('__MAPS__') && s.includes('"name":"01-Hills"') && s.includes('ReadVoxels'));
 });
 test('a plan is worked out once, also after a new start, and again when a file it uses changed', async () => {
   const shelf = join(root, 'worked'), f = `${MAPS}/01-A.luau`, d = game({ [f]: 'return { n = require("tools/n") }', 'tools/n.luau': 'return 5' }), none = { has: () => false }; keepWork(shelf);

@@ -14,7 +14,7 @@ export interface Seat { task: number; title: string; who: string; game: number; 
 export interface DeskState { using: (Seat & { since: number })[]; waiting: (Seat & { since: number })[] }
 export interface Link { call(name: string, args: object, ms?: number): Promise<Content[]>; close(): void }
 export interface Window { alive(): boolean; close(force?: boolean): Promise<void>; /** Process numbers of the Studio windows this one opened, for a test with several players. */ kids?(): Promise<number[]>; /** Waits for those to close, and closes what is left of them. */ end?(pids: number[]): Promise<void> }
-export interface DeskDeps { changed: () => void; found?: () => boolean; connect?: () => Promise<Link>; start?: (file: string, script?: string) => Window; /** Without a call for this long, Studio goes back. */ idleMs?: number; /** The longest one agent keeps it while others wait. */ turnMs?: number; openMs?: number; /** How many windows at the same time. */ limit?: () => number; /** The most windows the owner allows, those of tests with several players included; 0: no such limit. */ windows?: () => number; /** Which Studio would be started now. */ version?: () => string | null; /** Free memory of the PC in GB. */ free?: () => number }
+export interface DeskDeps { changed: () => void; /** Where Studio is installed, for tests. */ folder?: string; found?: () => boolean; connect?: () => Promise<Link>; start?: (file: string, script?: string) => Window; /** Without a call for this long, Studio goes back. */ idleMs?: number; /** The longest one agent keeps it while others wait. */ turnMs?: number; openMs?: number; /** How many windows at the same time. */ limit?: () => number; /** The most windows the owner allows, those of tests with several players included; 0: no such limit. */ windows?: () => number; /** Which Studio would be started now. */ version?: () => string | null; /** Free memory of the PC in GB. */ free?: () => number }
 
 const ROBLOX = join(process.env.LOCALAPPDATA ?? '', 'Roblox'), wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const HELP = 'Studio opened but does not let agents in. The owner can allow it: in Studio open Assistant, click ..., Manage MCP Servers, and turn on "Enable Studio as MCP server". If Studio says that it is out of date, they close every Studio window and start Studio once from the Start menu, which updates it.';
@@ -140,6 +140,10 @@ export function studioDesk(d: DeskDeps) {
       const still = () => { if (mine(task) !== t || t.many !== m) throw new Error(why.get(task) ?? 'Studio was closed.'); }; t.calls++; t.starting = true;
       try { if (!back) { await goAway(t.link!, m, n - 1, d.connect ? 1000 : undefined, d.connect ? 5 : undefined); return null; } const got = await comeBack(t.link!, t.window!, m, n - 1, still, (pid) => { if (!d.start) keepBehind(pid); }, d.connect ? 1000 : undefined, d.connect ? 5 : undefined); m.at = n - 1; return got; } finally { t.starting = false; t.calls--; t.last = Date.now(); }
     },
+    /** Where the Studio that opens the copies is installed. */
+    folder: () => d.folder ?? (d.start ? null : studioFolder()),
+    /** Tells an agent's open window apart from every other, or null when there is none. */
+    window: (task: number) => { const t = mine(task); return t?.id && t.window?.alive() && (!t.version || t.version === version()) ? `${t.id} ${t.file}` : null; },
     /** GB of memory that are free on this PC, and that a test with so many players takes. */
     memory: (players: number) => ({ free: Math.floor(free()), needs: (players + 1) * WINDOW_GB + SPARE_GB }),
     /** Whose window is used: 1 for the first player. */

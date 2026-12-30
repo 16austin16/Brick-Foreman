@@ -7,9 +7,29 @@ local FIELDS = { Color = true, Material = true, Transparency = true, Reflectance
 
 local function v3(v: any): Vector3 return Vector3.new(v[1], v[2], v[3]) end
 local function frame(v: any): CFrame return CFrame.new(table.unpack(v)) end
+-- How to take a change back, for test copies; the plugin leaves that to Studio's own Undo.
+local log = nil :: ((() -> ()) -> ())?
+local function later(f: () -> ()) if log then log(f) end end
+local function fresh(inst: any, parent: any)
+	inst.Parent = parent
+	later(function() inst:Destroy() end)
+end
+-- keeps the ground as it is now between two corners
+local function ground(lo: Vector3, hi: Vector3)
+	if not log then return end
+	local terrain = world.Terrain
+	local a = Vector3int16.new(math.floor(lo.X / 4) - 1, math.floor(lo.Y / 4) - 1, math.floor(lo.Z / 4) - 1)
+	local kept = terrain:CopyRegion(Region3int16.new(a, Vector3int16.new(math.ceil(hi.X / 4) + 1, math.ceil(hi.Y / 4) + 1, math.ceil(hi.Z / 4) + 1)))
+	later(function() terrain:PasteRegion(kept, a, true) end)
+end
+
 local function setAll(inst: any, props: any)
 	for k, v in pairs(props) do
-		if FIELDS[k] then inst[k] = if k == "Color" then Color3.new(v[1], v[2], v[3]) elseif k == "Size" then v3(v) elseif k == "Material" then (Enum.Material :: any)[v] else v end
+		if FIELDS[k] then
+			local old = inst[k]
+			later(function() inst[k] = old end)
+			inst[k] = if k == "Color" then Color3.new(v[1], v[2], v[3]) elseif k == "Size" then v3(v) elseif k == "Material" then (Enum.Material :: any)[v] else v
+		end
 	end
 end
 local function spot(inst: any): Vector3?
@@ -71,7 +91,8 @@ local function heights(op: any)
 	local top, low = op.clear or op.base, op.base
 	for _, r in rows do for _, h in r do if h then top = math.max(top, h) end end end
 	local y0, y1 = math.floor((low - 2) / 4), math.ceil(top / 4) + 1
-	local ground, under, air = (Enum.Material :: any)[op.material], (Enum.Material :: any)[op.under or op.material], Enum.Material.Air
+	ground(Vector3.new(x0 * 4, y0 * 4, z0 * 4), Vector3.new(x1 * 4, y1 * 4, z1 * 4))
+	local over, under, air = (Enum.Material :: any)[op.material], (Enum.Material :: any)[op.under or op.material], Enum.Material.Air
 	-- the height in the middle of a column, between the four points around it; false outside, or where one of them is left alone
 	local function at(x: number, z: number): any
 		local fx, fz = (x * 4 + 2 - cx) / step, (z * 4 + 2 - cz) / step
@@ -94,10 +115,10 @@ local function heights(op: any)
 						for y = 1, y1 - y0 do
 							local full = math.clamp((h - (y0 + y - 1) * 4) / 4, 0, 1)
 							if op.mode ~= "raise" then
-								mats[x][y][z] = if full > 0 then (if h - (y0 + y) * 4 > 8 then under else ground) else air
+								mats[x][y][z] = if full > 0 then (if h - (y0 + y) * 4 > 8 then under else over) else air
 								occs[x][y][z] = full
 							elseif full > 0 and (mats[x][y][z] == air or mats[x][y][z] == Enum.Material.Water or occs[x][y][z] < full) then
-								mats[x][y][z] = if h - (y0 + y) * 4 > 8 then under else ground
+								mats[x][y][z] = if h - (y0 + y) * 4 > 8 then under else over
 								occs[x][y][z] = full
 							end
 						end
@@ -111,7 +132,8 @@ local function heights(op: any)
 end
 
 -- Everything it needs is looked up first, so a change that does not fit this place changes nothing.
-return function(change: any, tell: ((number) -> ())?)
+return function(change: any, tell: ((number) -> ())?, undo: ((() -> ()) -> ())?)
+	log = undo
 	local wrong, found, models, at = {}, {}, {}, 0
 	rested, step = os.clock(), function() if tell then tell(at / #change.changes) end end
 	for i, op in change.changes do
@@ -134,11 +156,11 @@ return function(change: any, tell: ((number) -> ())?)
 		if not all then
 			all = Instance.new("Folder")
 			all.Name = "MapChanges"
-			all.Parent = world
+			fresh(all, world)
 		end
 		folder = Instance.new("Folder")
 		folder.Name = change.name
-		folder.Parent = all
+		fresh(folder, all)
 		return folder
 	end
 	local terrain = world.Terrain
@@ -147,20 +169,32 @@ return function(change: any, tell: ((number) -> ())?)
 		at = i
 		if op.op == "fill" then
 			local m = (Enum.Material :: any)[op.material]
+			if log then
+				local reach = Vector3.one * (v3(op.size).Magnitude / 2)
+				if op.shape == "block" and frame(op.cf).Rotation == CFrame.identity then reach = v3(op.size) / 2 end
+				ground(frame(op.cf).Position - reach, frame(op.cf).Position + reach)
+			end
 			if op.shape == "ball" then terrain:FillBall(v3(op.cf), op.size[1] / 2, m)
 			elseif op.shape == "cylinder" then terrain:FillCylinder(frame(op.cf), op.size[2], op.size[1] / 2, m)
 			elseif op.shape == "wedge" then terrain:FillWedge(frame(op.cf), v3(op.size), m)
 			else terrain:FillBlock(frame(op.cf), v3(op.size), m) end
 		elseif op.op == "heights" then heights(op)
 		elseif op.op == "repaint" then
+			ground(v3(op.lo), v3(op.hi))
 			terrain:ReplaceMaterial(Region3.new(v3(op.lo), v3(op.hi)):ExpandToGrid(4), 4, (Enum.Material :: any)[op.from], (Enum.Material :: any)[op.material])
-		elseif op.op == "remove" then inst.Parent = nil -- not Destroy, which Undo could not bring back
-		elseif op.op == "move" then inst:PivotTo(if op.cf then frame(op.cf) else inst:GetPivot() + v3(op.by))
+		elseif op.op == "remove" then
+			local parent = inst.Parent
+			inst.Parent = nil -- not Destroy, which Undo could not bring back
+			later(function() inst.Parent = parent end)
+		elseif op.op == "move" then
+			local old = inst:GetPivot()
+			later(function() inst:PivotTo(old) end)
+			inst:PivotTo(if op.cf then frame(op.cf) else inst:GetPivot() + v3(op.by))
 		elseif op.op == "copy" then
 			local new = inst:Clone()
 			if op.name then new.Name = op.name end
 			new:PivotTo(frame(op.cf))
-			new.Parent = into()
+			fresh(new, into())
 		elseif op.op == "store" then
 			local new = models[op.id]:Clone()
 			new.Name = op.name
@@ -171,12 +205,12 @@ return function(change: any, tell: ((number) -> ())?)
 				if not shelf then
 					shelf = Instance.new("Folder")
 					shelf.Name = "StoreModels"
-					shelf.Parent = storage
+					fresh(shelf, storage)
 				end
-				new.Parent = shelf
+				fresh(new, shelf)
 			else
 				new:PivotTo(frame(op.cf))
-				new.Parent = into()
+				fresh(new, into())
 			end
 		elseif op.op == "set" then
 			if op.inside then for _, p in inst:GetDescendants() do if p:IsA("BasePart") then setAll(p, op.properties) end end else setAll(inst, op.properties) end
@@ -188,7 +222,7 @@ return function(change: any, tell: ((number) -> ())?)
 			new.TopSurface, new.BottomSurface = Enum.SurfaceType.Smooth, Enum.SurfaceType.Smooth
 			setAll(new, op.properties)
 			new.CFrame = frame(op.cf)
-			new.Parent = into()
+			fresh(new, into())
 		end
 		rest()
 	end
@@ -196,5 +230,7 @@ return function(change: any, tell: ((number) -> ())?)
 	local storage, done = game:GetService("ServerStorage"), {}
 	pcall(function() done = HttpService:JSONDecode(storage:GetAttribute("GameMakerMaps") or "{}") end)
 	done[change.name] = change.key
+	local old = storage:GetAttribute("GameMakerMaps")
+	later(function() storage:SetAttribute("GameMakerMaps", old) end)
 	storage:SetAttribute("GameMakerMaps", HttpService:JSONEncode(done))
 end
