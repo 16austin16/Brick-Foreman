@@ -1,5 +1,10 @@
 # What's new
 
+## Next version
+
+- After a merge, the Reviewer only checks the files the merge touched, not the whole work again.
+- Modelers give every new model tags, and the library search looks through them. You can change the tags of a saved model under Edit.
+
 ## 0.1.0 beta 2, 29 December 2026
 
 **Sharing**

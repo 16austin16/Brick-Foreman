@@ -14,6 +14,8 @@ const NAME = /^(?:model\.glb|source\.(?:vforge|blend)|picture-[1-8]\.(?:png|jpg)
 const TYPES: Record<string, string> = { glb: 'model/gltf-binary', png: 'image/png', jpg: 'image/jpeg' };
 const ext = (n: string) => n.split('.').pop()!, sort = (n: string) => n === 'model.glb' ? 'glb' : n.split(/[.-]/)[0] as 'source' | 'picture' | 'texture';
 const words = (v: unknown, max: number, what: string, need = false) => { if (typeof v !== 'string') throw new Refused(`${what} is missing`); const t = v.trim(); if (need && !t) throw new Refused(`${what} is missing`); if (t.length > max) throw new Refused(`${what} is too long (at most ${max} characters)`); return t; };
+/** Words to find a model by. */
+const tags = (v: unknown) => [...new Set((Array.isArray(v) ? v.slice(0, 50) : []).filter((x) => typeof x === 'string').map((x: string) => x.slice(0, 100).toLowerCase().replace(/[^\p{L}\p{N} -]+/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 30).trim()).filter(Boolean))].slice(0, 12);
 const bucket = (env: Env, s: Share) => s.status === 'approved' ? env.MODELS : env.PENDING;
 const some = (n: number) => Array.from({ length: n }, () => '?').join(',');
 const get = (env: Env, id: string) => env.DB.prepare('SELECT * FROM shares WHERE id=?').bind(id).first<Share>();
@@ -61,7 +63,7 @@ const shown = (s: Share & { by?: string; by_way?: string }, mine = false) => ({ 
 async function create(env: Env, user: User, req: Request) {
   const b: any = await req.json().catch(() => null), { kind, files, bytes } = announced(b), direct = b.direct === true ? 1 : 0, now = Date.now(), id = [...crypto.getRandomValues(new Uint8Array(12))].map((x) => x.toString(16).padStart(2, '0')).join('');
   const roles = kind === 'style' ? ['modeler', 'scripter'].filter((r) => Array.isArray(b.roles) && b.roles.includes(r)) : [];
-  const row = [id, user.id, words(b.ref, 200, 'The item', true), kind, words(b.name, 80, 'The name', true), words(b.about, 2000, 'The description'), words(b.guide, 20_000, 'How it is made', kind === 'style'), JSON.stringify(kind === 'style' ? { roles: roles.length ? roles : ['modeler'], careful: b.careful === true } : { file: words(b.file, 80, 'The name of the model', true).replace(/[^\w .-]/g, '_') }), JSON.stringify(files), bytes, now, direct];
+  const row = [id, user.id, words(b.ref, 200, 'The item', true), kind, words(b.name, 80, 'The name', true), words(b.about, 2000, 'The description'), words(b.guide, 20_000, 'How it is made', kind === 'style'), JSON.stringify(kind === 'style' ? { roles: roles.length ? roles : ['modeler'], careful: b.careful === true } : { file: words(b.file, 80, 'The name of the model', true).replace(/[^\w .-]/g, '_'), tags: tags(b.tags) }), JSON.stringify(files), bytes, now, direct];
   // Uploads that were never finished make room again.
   for (const old of (await env.DB.prepare(`SELECT * FROM shares WHERE status='uploading' AND (created<? OR (user_id=? AND ref=?)) LIMIT 20`).bind(now - DAY, user.id, row[2]).all<Share>()).results) { await clear(env.PENDING, old); await env.DB.prepare(`DELETE FROM shares WHERE id=? AND status='uploading'`).bind(old.id).run(); }
   // Counted and added in one step, so many at once cannot get past the limits.
@@ -134,8 +136,9 @@ const PAGE = 48;
 /** What everybody may see, newest first. No account needed. */
 export async function browse(env: Env, url: URL) {
   const find = (url.searchParams.get('find') ?? '').trim().slice(0, 60), kind = url.searchParams.get('kind') ?? '', before = url.searchParams.get('before') ?? '', [, at, id] = before.match(/^(\d{1,15})-([a-f0-9]{24})$/) ?? []; if (before && !id) throw new Refused('That cannot be shown');
-  const rows = (await env.DB.prepare(`SELECT s.*, u.name by, u.provider by_way FROM shares s JOIN users u ON u.id=s.user_id WHERE s.status='approved' AND u.banned=0 AND (?1='' OR s.kind=?1) AND (?2='' OR instr(lower(s.name || ' ' || s.about || ' ' || u.name), lower(?2))>0) AND (?3=0 OR s.decided<?3 OR (s.decided=?3 AND s.id<?4)) ORDER BY s.decided DESC, s.id DESC LIMIT ?5`)
-    .bind(kind, find, Number(at) || 0, id ?? '', PAGE + 1).all<Share & { by: string; by_way: string }>()).results, page = rows.slice(0, PAGE), last = page.at(-1); return { items: page.map((s) => ({ ...shown(s), note: '' })), next: rows.length > PAGE && last ? `${last.decided}-${last.id}` : null };
+  const looked = find.toLowerCase().split(/\s+/).filter(Boolean).slice(0, 8); // every word has to be there, in any order
+  const rows = (await env.DB.prepare(`SELECT s.*, u.name by, u.provider by_way FROM shares s JOIN users u ON u.id=s.user_id WHERE s.status='approved' AND u.banned=0 AND (?1='' OR s.kind=?1) AND (?2=0 OR s.decided<?2 OR (s.decided=?2 AND s.id<?3))${looked.map((_, i) => ` AND instr(lower(s.name || ' ' || s.about || ' ' || u.name || ' ' || coalesce(json_extract(s.extra, '$.tags'), '')), ?${i + 5})>0`).join('')} ORDER BY s.decided DESC, s.id DESC LIMIT ?4`)
+    .bind(kind, Number(at) || 0, id ?? '', PAGE + 1, ...looked).all<Share & { by: string; by_way: string }>()).results, page = rows.slice(0, PAGE), last = page.at(-1); return { items: page.map((s) => ({ ...shown(s), note: '' })), next: rows.length > PAGE && last ? `${last.decided}-${last.id}` : null };
 }
 /** Finding somebody by the exact name they sign in with, and who may not send anything. */
 export async function people(env: Env, req: Request, url: URL, user: User): Promise<unknown> {

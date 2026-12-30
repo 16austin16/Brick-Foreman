@@ -7,7 +7,7 @@ import type { ShareUser } from './share.ts';
 import type { Styles } from './styles.ts';
 
 export interface SharedFile { name: string; size: number; sha256: string; as?: string }
-export interface Shared { id: string; kind: 'model' | 'style'; name: string; about: string; guide: string; roles?: ('modeler' | 'scripter')[]; careful?: boolean; file?: string; files: SharedFile[]; bytes: number; status: 'pending' | 'approved' | 'direct' | 'denied' | 'removed'; /** Why an admin said no. */ note: string; created: number; ref?: string; by?: string; way?: string; /** Only for the people in to. */ direct?: boolean; to?: Person[]; reports?: { note: string; by: string }[]; /** It is in the owner's library already, under this name. */ saved?: string }
+export interface Shared { id: string; kind: 'model' | 'style'; name: string; about: string; guide: string; tags?: string[]; roles?: ('modeler' | 'scripter')[]; careful?: boolean; file?: string; files: SharedFile[]; bytes: number; status: 'pending' | 'approved' | 'direct' | 'denied' | 'removed'; /** Why an admin said no. */ note: string; created: number; ref?: string; by?: string; way?: string; /** Only for the people in to. */ direct?: boolean; to?: Person[]; reports?: { note: string; by: string }[]; /** It is in the owner's library already, under this name. */ saved?: string }
 export interface Person { id: number; name: string; handle: string | null; way: 'github' | 'discord' }
 export interface PublicPage { items: Shared[]; next: string | null }
 export interface Shares { signedIn: boolean; admin: boolean; /** Null: signed in before names were kept. */ handle: string | null; sending: Sending | null; mine: Shared[]; waiting: Shared[]; /** For admins: everything that is public now. */ approved: Shared[]; reported: Shared[]; withMe: Shared[]; blocked: Person[]; /** The service can share with friends. */ friends: boolean }
@@ -45,7 +45,7 @@ export function uploads(d: { ask: Ask; user: () => ShareUser | null; models: Mod
     const glb = add('model.glb', path, LABEL.glb);
     textures(glb).forEach((as, i) => { const at = join(dirname(path), as); if (basename(as) !== as || !existsSync(at)) throw new Error(`The model needs a picture that is not next to it (${as}), so it cannot be shared`); const type = picture(readFileSync(at)); if (!type) throw new Error(`${as} is not a PNG or JPEG picture, so the model cannot be shared`); add(`texture-${i + 1}.${type}`, at, `Texture ${as}`, as); });
     for (const type of m.editable) add(`source.${type}`, join(d.models.dir(id), `source.${type}`), LABEL[type]);
-    pictures(m.pictures, (n) => d.models.picture(id, n)); return { files, about: { kind, ref: `${item}@${m.created}`, name: m.name, about: m.about, guide: m.how, file: m.file } };
+    pictures(m.pictures, (n) => d.models.picture(id, n)); return { files, about: { kind, ref: `${item}@${m.created}`, name: m.name, about: m.about, guide: m.how, file: m.file, tags: m.tags ?? [] } };
   }
   const signedIn = () => { if (!d.user()) throw new Error('Sign in under Settings first'); }, find = (id: string) => { const s = known.get(id) ?? open.get(id); if (!s) throw new Error('This is not here any more'); return s; };
   const forget = (id: string) => { known.delete(id); open.delete(id); rmSync(join(d.dir, id), { recursive: true, force: true }); };
@@ -83,10 +83,10 @@ export function uploads(d: { ask: Ask; user: () => ShareUser | null; models: Mod
       const s = find(id), there = kept([s])[0].saved; if (there) return there; const by = `${s.by ?? 'somebody'}${s.way ? ` (${s.way === 'github' ? 'GitHub' : 'Discord'})` : ''}`, pics = s.files.filter((f) => /^picture-\d\.(png|jpg)$/.test(f.name)); const get = async (l: SharedFile[]) => { const out: string[] = []; for (const f of l) out.push(await fetched(id, f)); return out; };
       if (s.kind === 'style') return `style-${d.styles.save(null, { name: s.name, about: s.about, guide: s.guide, roles: s.roles, careful: s.careful, by, share: id }, await get(pics)).id}`;
       const glb = s.files.find((f) => f.name === 'model.glb'), tex = s.files.filter((f) => /^texture-/.test(f.name)), src = s.files.filter((f) => /^source\.(vforge|blend)$/.test(f.name)); if (!glb) throw new Error('This has no model in it'); const [main, textures, sources, pictures] = [await get([glb]), await get(tex), await get(src), await get(pics)];
-      return `model-${d.models.add({ name: s.name, about: s.about, how: s.guide, file: s.file ?? s.name, by, share: id }, { glb: main[0], textures: tex.map((f, i) => ({ as: f.as ?? f.name, path: textures[i] })), sources: src.map((f, i) => ({ type: f.name.split('.').pop()!, path: sources[i] })), pictures }).id}`;
+      return `model-${d.models.add({ name: s.name, about: s.about, how: s.guide, tags: s.tags, file: s.file ?? s.name, by, share: id }, { glb: main[0], textures: tex.map((f, i) => ({ as: f.as ?? f.name, path: textures[i] })), sources: src.map((f, i) => ({ type: f.name.split('.').pop()!, path: sources[i] })), pictures }).id}`;
     },
     parcel(item: string): Parcel {
-      const p = pack(item), words = [p.about.name, p.about.about, p.about.guide].join('\n');
+      const p = pack(item), words = [p.about.name, p.about.about, p.about.guide, ...('tags' in p.about ? p.about.tags! : [])].join('\n');
       return { files: p.files.map(({ label, size }) => ({ label, size })), bytes: p.files.reduce((n, f) => n + f.size, 0), personal: [...new Set(words.match(/[A-Za-z]:\\(?:[^\\"'`<>|\n]+\\)*[^\\\s"'`<>|]+|[\w.+-]+@[\w-]+\.[\w.]+/g) ?? [])].slice(0, 6) };
     },
     /** Starts sending; how far it is shows in list(). With a friend it goes to them only, and nobody looks at it first. */

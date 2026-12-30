@@ -39,7 +39,7 @@ async function modeler(o: RunOptions) {
     await vf('render_view', {});
     await vf('export', { path: 'Assets/Models/Crate/Crate.glb', preset: 'roblox' });
     await vf('save_project', { path: 'Assets/Source/Crate.vforge' });
-    await app(o, 'submit_for_review', { summary: v2 ? 'The crate is now a warm gold.' : 'A wooden crate 4 studs wide, with dark posts and rails. It has no texture, only flat colours.', how_to_check: 'Turn it around and compare its size with the player next to it.' });
+    await app(o, 'submit_for_review', { summary: v2 ? 'The crate is now a warm gold.' : 'A wooden crate 4 studs wide, with dark posts and rails. It has no texture, only flat colours.', how_to_check: 'Turn it around and compare its size with the player next to it.', tags: [{ model: 'Crate', tags: ['crate', 'wooden box', 'storage', 'prop', 'brown'] }] });
   } finally { await c.close(); }
 }
 async function scripter(o: RunOptions) {

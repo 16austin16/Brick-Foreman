@@ -11,7 +11,7 @@ export interface Task {
   kind: string | null; /** Starts before the others that wait. */ urgent: number;
   /** Spots pictured before and after the work, as JSON (server/looking.ts). */ pictures: string | null;
 }
-export interface Review { /** Set when approved work that changed the same files was brought in: Joined as JSON. */ joined?: string | null;
+export interface Review { /** What the Reviewer passed last, as JSON: Passed in engine.ts. */ checked?: string | null; /** Set when approved work that changed the same files was brought in: Joined as JSON. */ joined?: string | null;
   id: number; task_id: number; version: number; sha: string; base: string; summary: string; how_to_check: string;
   checks: string; status: 'pending' | 'approved' | 'undone' | 'denied' | 'changes' | 'replaced'; note: string | null; created: number; method: string | null; /** What a short summary leaves out. */ details: string | null;
   /** What the Reviewer said, and whether it was the Reviewer who sent this version back. */
@@ -38,6 +38,7 @@ export function openDb(file: string) {
   CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, game_id INT, task_id INT, kind TEXT, text TEXT, image TEXT, created INT);
   CREATE INDEX IF NOT EXISTS events_task ON events(task_id, id);
   CREATE TABLE IF NOT EXISTS decisions(id INTEGER PRIMARY KEY, game_id INT, text TEXT, created INT);
+  CREATE TABLE IF NOT EXISTS model_tags(game_id INT, name TEXT, tags TEXT, PRIMARY KEY(game_id, name));
   CREATE TABLE IF NOT EXISTS saved_changes(id INTEGER PRIMARY KEY, game_id INT, store TEXT, key TEXT, scope TEXT, old TEXT, revision TEXT, created INT);
   CREATE TABLE IF NOT EXISTS releases(game_id INTEGER PRIMARY KEY, plan TEXT, last TEXT);
   CREATE TABLE IF NOT EXISTS rule_changes(id INTEGER PRIMARY KEY, game_id INT, kind TEXT, changes TEXT, created INT, undone INT DEFAULT 0);
@@ -48,7 +49,7 @@ export function openDb(file: string) {
   CREATE TABLE IF NOT EXISTS store_finds(id TEXT PRIMARY KEY, kind TEXT, name TEXT, creator TEXT, mark TEXT, parts INT, scripts INT, found INT);
   CREATE TABLE IF NOT EXISTS trend_snaps(id INTEGER PRIMARY KEY, created INT, players TEXT);`);
   // Columns that came later, for databases made by an earlier version.
-  for (const [table, name, type] of [['messages', 'pictures', `TEXT DEFAULT '[]'`], ['messages', 'page', 'INT'], ['games', 'provider', 'TEXT'], ['games', 'imported', 'TEXT'], ['tasks', 'provider', 'TEXT'], ['tasks', 'styles', `TEXT DEFAULT '[]'`], ['tasks', 'notes', `TEXT DEFAULT '[]'`], ['tasks', 'careful', 'INT DEFAULT 0'], ['tasks', 'urgent', 'INT DEFAULT 0'], ['reviews', 'large', 'TEXT'], ['reviews', 'method', 'TEXT'], ['reviews', 'details', 'TEXT'], ['questions', 'action', 'TEXT'], ['tasks', 'check_cost', 'REAL DEFAULT 0'], ['reviews', 'report', 'TEXT'], ['reviews', 'sent_back', 'INT DEFAULT 0'], ['tasks', 'kind', 'TEXT'], ['games', 'roblox', 'TEXT'], ['games', 'unread', 'TEXT'], ['tasks', 'pictures', 'TEXT'], ['reviews', 'pictures', 'TEXT'], ['reviews', 'note_pics', 'TEXT'], ['reviews', 'joined', 'TEXT']])
+  for (const [table, name, type] of [['messages', 'pictures', `TEXT DEFAULT '[]'`], ['messages', 'page', 'INT'], ['games', 'provider', 'TEXT'], ['games', 'imported', 'TEXT'], ['tasks', 'provider', 'TEXT'], ['tasks', 'styles', `TEXT DEFAULT '[]'`], ['tasks', 'notes', `TEXT DEFAULT '[]'`], ['tasks', 'careful', 'INT DEFAULT 0'], ['tasks', 'urgent', 'INT DEFAULT 0'], ['reviews', 'large', 'TEXT'], ['reviews', 'method', 'TEXT'], ['reviews', 'details', 'TEXT'], ['questions', 'action', 'TEXT'], ['tasks', 'check_cost', 'REAL DEFAULT 0'], ['reviews', 'report', 'TEXT'], ['reviews', 'sent_back', 'INT DEFAULT 0'], ['tasks', 'kind', 'TEXT'], ['games', 'roblox', 'TEXT'], ['games', 'unread', 'TEXT'], ['tasks', 'pictures', 'TEXT'], ['reviews', 'pictures', 'TEXT'], ['reviews', 'note_pics', 'TEXT'], ['reviews', 'joined', 'TEXT'], ['reviews', 'checked', 'TEXT']])
     if (!db.prepare(`SELECT 1 FROM pragma_table_info('${table}') WHERE name='${name}'`).get()) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
   // Work from before usage was written down: only its price is known.
   if (fresh) db.exec(`INSERT INTO usage(game_id, task_id, who, name, provider, model, session, cost, ms, created) SELECT game_id, id, 'agent', CASE role WHEN 'modeler' THEN 'Modeler' ELSE 'Scripter' END, COALESCE(provider,'claude'), '', session_id, cost, run_ms, updated FROM tasks WHERE cost>0;
