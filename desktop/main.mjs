@@ -98,10 +98,11 @@ async function start() {
   });
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith(`${origin}/`)) e.preventDefault(); });
   const spelling = session.defaultSession; if (!spelling.getSpellCheckerLanguages().length) spelling.setSpellCheckerLanguages(['en-US']); for (const w of WORDS) spelling.addWordToSpellCheckerDictionary(w);
-  win.webContents.on('context-menu', (_e, p) => {
-    const t = rightClick(p, { fix: (w) => win.webContents.replaceMisspelling(w), learn: (w) => spelling.addWordToSpellCheckerDictionary(w) });
-    if (t.length) Menu.buildFromTemplate(t).popup({ window: win });
+  const withMenu = (w) => w.webContents.on('context-menu', (_e, p) => {
+    const t = rightClick(p, { fix: (x) => w.webContents.replaceMisspelling(x), learn: (x) => spelling.addWordToSpellCheckerDictionary(x), picture: () => w.webContents.copyImageAt(p.x, p.y) });
+    if (t.length) Menu.buildFromTemplate(t).popup({ window: w });
   });
+  withMenu(win); win.webContents.on('did-create-window', withMenu); // also in the small windows that show one picture
   win.webContents.on('before-input-event', (_e, i) => { if (i.type === 'keyDown' && i.key === 'F12') win.webContents.toggleDevTools(); });
 
   // The page puts the number of things waiting for you in its title: "(2) Game".

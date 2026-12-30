@@ -217,6 +217,12 @@ export function roblox({ db, dataDir, build, changed, animations: motions, untou
     },
     addMade(id: number, name: string, square: boolean) { const g = game(id), m = gameImages(g.path).find((x) => x.name === name), path = m ? join(g.path, m.path) : drawnInChat(id).find((x) => x.name === name)?.file; if (!path) throw new Error('That image is no longer there'); return this.addArt(id, path, square); },
     art: file,
+    /** What is in a picture of the page, by the address the page gives for it. */
+    async picture(id: number, url: string): Promise<Buffer> {
+      const own = /^\/art\/\d+\/([\w.-]+)$/.exec(url); if (own) return readFileSync(file(id, own[1]));
+      const u = new URL(url); if (u.protocol !== 'https:' || !/\.rbxcdn\.com$/.test(u.hostname)) throw new Error('That is not a picture of the page');
+      const r = await ask(url, { signal: AbortSignal.timeout(15_000) }); if (!r.ok) throw new Error(`Roblox answered ${r.status}`); const b = Buffer.from(await r.arrayBuffer()); if (b.length > 10e6) throw new Error('That picture is too large'); return b;
+    },
     /** For a game that is not on Roblox this only saves; otherwise it goes to Roblox. */
     save(id: number, edit: PageEdit) {
       const e = clean(id, edit), s = saved(game(id)); if (!s.universe) { keep(id, { ...s, title: e.title, about: e.about, icon: e.icon ?? s.icon, images: e.images ?? s.images }); return; }

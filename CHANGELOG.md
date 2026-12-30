@@ -4,6 +4,8 @@
 
 - Fixed: large models, such as detailed engines, could freeze the app for many seconds while Studio windows loaded them. They are now read outside the app itself, and about three times as fast.
 - Fixed: building a new version while the app was open could stop agents from testing until the app was opened again.
+- Right-click any picture to copy it, for example from the Roblox page into the chat.
+- The orchestrator can read the game's whole Roblox page: title, description, icon, images, numbers, what is for sale and planned updates.
 - Models you approved look real in every test, also while playing, before you click Add in Studio.
 - Map tests are much faster: a window that is still open only takes over what changed, in seconds, and large map plans are worked out in about half the time.
 - Agents check their map work for holes, steps, floating or stuck things and flickering faces before you see it.
