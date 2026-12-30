@@ -45,6 +45,7 @@ import { openStyles, type Style, type Styles } from './styles.ts';
 import type { TrendsApi } from './trends.ts';
 import type { VertexForge } from './vforge.ts';
 import { blenderTools, type Blender } from './blender.ts';
+import { NO_ROJO } from './rojo.ts';
 
 export class UserError extends Error {}
 /** One line of a card with things to sell: what is sent to Roblox, and what it was before. */
@@ -1485,7 +1486,7 @@ export class Engine extends EventEmitter {
   reviewBlob(id: number, path: string) { const r = this.review(id); if (this.largeOf(r).some((x) => x.path === path)) { const s = createReadStream(join(this.largeDir(id), 'new', path)); return { stdout: s, stderr: s, on: (_: 'error', f: () => void) => s.on('error', f) }; } return g.gitFile(this.game(this.task(r.task_id).game_id).path, r.sha, path); }
   /** Build a place file of the game as approved. */
   async testPlace(gameId: number) {
-    if (!this.d.rojo) throw new UserError('Rojo is not installed, so a place file cannot be built');
+    if (!this.d.rojo) throw new UserError(NO_ROJO);
     const game = this.game(gameId);
     try { return await this.buildLit(game.path, join(this.d.cfg.dataDir, 'builds', `${basename(game.path)}.rbxl`)); } catch (e: any) { throw this.stillOpen(e); }
   }
@@ -1517,7 +1518,7 @@ export class Engine extends EventEmitter {
   }
   /** One approved animation as the file Roblox takes. */
   async animationFile(gameId: number, name: string): Promise<{ file: string; key: string; about: string }> {
-    if (!this.d.rojo) throw new Error('Rojo is not installed, so the file for Roblox cannot be made'); const a = (await animations(this.game(gameId).path)).find((x) => x.name === name); if (!a) throw new Error('That animation is not in the game any more');
+    if (!this.d.rojo) throw new Error(NO_ROJO); const a = (await animations(this.game(gameId).path)).find((x) => x.name === name); if (!a) throw new Error('That animation is not in the game any more');
     const base = join(this.d.cfg.dataDir, 'builds', `animation-${gameId}-${name}`), project = `${base}.project.json`; mkdirSync(join(this.d.cfg.dataDir, 'builds'), { recursive: true }); writeFileSync(project, JSON.stringify(animationProject(a)));
     try { return { file: await this.buildPlace(this.game(gameId).path, `${base}.rbxm`, project), key: a.key, about: a.about }; } finally { rmSync(project, { force: true }); }
   }
@@ -1530,7 +1531,7 @@ export class Engine extends EventEmitter {
   }
   /** One version to try in Studio, with test data where the game uses datastores. A game whose map is not in its files is tried in a copy of the place saved next to them, which `script` turns into this version. */
   async tryVersion(reviewId: number, player?: string): Promise<{ path: string; script?: string; saves: boolean; map: 'files' | 'copy' | 'none'; saved?: number; file: string }> {
-    if (!this.d.rojo) throw new UserError('Rojo is not installed, so a place file cannot be built');
+    if (!this.d.rojo) throw new UserError(NO_ROJO);
     const { t, r, game } = this.reviewable(reviewId), out = join(this.d.cfg.dataDir, 'builds', `${basename(game.path)}-task${t.id}-v${r.version}`), { tests } = this.d, slot = slotOf(game.id, player ? 'player' : undefined);
     try {
       for (const f of ['.rbxl', '.rbxlx']) if (openInStudio(`${out}${f}`)) throw new UserError('That version is still open in Studio. Close it there first.');
@@ -1542,7 +1543,7 @@ export class Engine extends EventEmitter {
   gamePlayers(gameId: number): { name: string; about: string }[] { const { path } = this.game(gameId); return playerNames(path).flatMap((name) => { try { return [{ name, about: openPlayer(path, name).about }]; } catch { return []; } }); }
   /** The approved game in a separate copy with test data, as a test player or with the owner's own test progress. */
   async tryGame(gameId: number, player?: string): Promise<Awaited<ReturnType<Engine['tryVersion']>>> {
-    if (!this.d.rojo) throw new UserError('Rojo is not installed, so a place file cannot be built');
+    if (!this.d.rojo) throw new UserError(NO_ROJO);
     const game = this.game(gameId), out = join(this.d.cfg.dataDir, 'builds', `${basename(game.path)}-test`), { tests } = this.d, slot = slotOf(game.id, player ? 'player' : undefined);
     return this.locked(gameId, async () => { try {
       for (const f of ['.rbxl', '.rbxlx']) if (openInStudio(`${out}${f}`)) throw new UserError('The last test is still open in Studio. Close it there first.');

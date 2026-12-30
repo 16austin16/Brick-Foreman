@@ -21,7 +21,7 @@ import { importing } from './importing.ts';
 import { git } from './git.ts';
 import { gameModels } from './models.ts';
 import { onlinePlace, roblox } from './roblox.ts';
-import { findRojo } from './rojo.ts';
+import { findRojo, rojoVersion } from './rojo.ts';
 import { claudeLimits, claudeModels, claudeRunner } from './runner.ts';
 import { CLAUDE_MODELS, MAX_AGENTS, type Model, type Provider } from './settings.ts';
 import { studio } from './studio.ts';
@@ -37,7 +37,6 @@ const cfg = loadConfig();
 // Set by the desktop app: only its window knows the key. Removed at once so no agent inherits it.
 const KEY = process.env.GAME_MAKER_KEY; delete process.env.GAME_MAKER_KEY;
 const db = openDb(join(cfg.dataDir, 'maker.db')); keepWork(join(cfg.dataDir, 'worked'));
-const rojo = findRojo();
 const charts = trends(db, cfg.shareUrl);
 // Everyone's page shows who has Studio, whatever game it is for.
 const desk = studioDesk({ limit: () => engine.settings.get().maxAgents, windows: () => engine.settings.get().maxStudios, changed: () => { for (const x of db.all<{ id: number }>('SELECT id FROM games')) send('change', { gameId: x.id }); } });
@@ -46,7 +45,7 @@ const drawings = new Map<number, (m: { data?: string; error?: string }) => void>
 const draw = process.send && ((job: Drawing) => new Promise<Buffer>((ok, no) => { const id = ++drawn, late = setTimeout(() => { drawings.delete(id); no(new Error('The drawing took too long. Try again.')); }, 60_000); drawings.set(id, (m) => { clearTimeout(late); drawings.delete(id); if (m.data) ok(Buffer.from(m.data, 'base64')); else no(new Error(m.error ?? 'It could not be drawn')); }); process.send!({ draw: id, job }); }));
 // A plan only: an API key costs money for every run, so nothing moves to one by itself.
 const standby = (p: Provider) => p === 'codex' ? accounts.codex.info().state === 'in' : accounts.claude.info().state === 'in' && !accounts.claude.info().payPerUse;
-const engine = new Engine({ standby, paint: codexPainter(() => codexProgram(cfg.dataDir), () => codexEnv(cfg.dataDir)), cfg, db, desk, draw, photos: photoSearch(), plan: async (p) => (await planLimits(p))?.list ?? null, store: (id, fresh) => onRoblox.store(id, fresh), sell: (id, x) => onRoblox.sell(id, x), numbers: (id) => onRoblox.numbers(id), saved: (id, what) => onRoblox.read(id, what), entry: (id, what) => onRoblox.entry(id, what, true), save: (id, what, was, value) => onRoblox.write(id, what, was, value), sellIcon: (id, name) => onRoblox.addMade(id, name, true), runner: claudeRunner(() => accounts.claude.program()), codex: codexRunner(() => codexProgram(cfg.dataDir), () => codexEnv(cfg.dataDir)), trends: charts, vf: vertexForge(cfg.vertexForge.port, () => made3d.mcpServer()), vfServer: () => made3d.mcpServer(), get tests() { return studioSync.tests; }, blender: (keep) => { const exe = made3d.blender(); if (!exe) throw new Error('Blender was not found. Get it or choose its folder in Settings, then press Resume.'); return openBlender(exe, join(cfg.dataDir, 'tools'), keep); }, rojo,
+const engine = new Engine({ standby, paint: codexPainter(() => codexProgram(cfg.dataDir), () => codexEnv(cfg.dataDir)), cfg, db, desk, draw, photos: photoSearch(), plan: async (p) => (await planLimits(p))?.list ?? null, store: (id, fresh) => onRoblox.store(id, fresh), sell: (id, x) => onRoblox.sell(id, x), numbers: (id) => onRoblox.numbers(id), saved: (id, what) => onRoblox.read(id, what), entry: (id, what) => onRoblox.entry(id, what, true), save: (id, what, was, value) => onRoblox.write(id, what, was, value), sellIcon: (id, name) => onRoblox.addMade(id, name, true), runner: claudeRunner(() => accounts.claude.program()), codex: codexRunner(() => codexProgram(cfg.dataDir), () => codexEnv(cfg.dataDir)), trends: charts, vf: vertexForge(cfg.vertexForge.port, () => made3d.mcpServer()), vfServer: () => made3d.mcpServer(), get tests() { return studioSync.tests; }, blender: (keep) => { const exe = made3d.blender(); if (!exe) throw new Error('Blender was not found. Get it or choose its folder in Settings, then press Resume.'); return openBlender(exe, join(cfg.dataDir, 'tools'), keep); }, get rojo() { return made3d.rojo(); },
   models: () => ({ claude: accounts.claude.info().state === 'in' ? claudeList : [], codex: accounts.codex.info().state === 'in' ? codexList : [] }) });
 
 const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.glb': 'model/gltf-binary', '.mp4': 'video/mp4' };
@@ -72,8 +71,9 @@ function file(res: ServerResponse, root: string, name: string, cache = 'no-cache
 const listeners = new Set<ServerResponse>();
 const send = (kind: string, v: unknown) => { for (const r of listeners) r.write(`event: ${kind}\ndata: ${JSON.stringify(v)}\n\n`); };
 for (const kind of ['change', 'event', 'delta', 'settings', 'library', 'usage']) engine.on(kind, (v) => send(kind, v));
-const made3d = programs({ dataDir: cfg.dataDir, mcpServer: cfg.vertexForge.mcpServer, chosen: () => engine.getSettings().folders, changed: () => send('programs', {}) });
-const studioSync = studio({ cfg, db, rojo, port: Number(process.env.GAME_MAKER_STUDIO_PORT) || undefined, onChange: () => send('studio', {}) });
+const made3d = programs({ dataDir: cfg.dataDir, mcpServer: cfg.vertexForge.mcpServer, chosen: () => engine.getSettings().folders, changed: () => send('programs', {}), rojo: { own: findRojo, version: rojoVersion } });
+if (!made3d.rojo()) void made3d.install('rojo'); // nothing can be built without it
+const studioSync = studio({ cfg, db, get rojo() { return made3d.rojo(); }, port: Number(process.env.GAME_MAKER_STUDIO_PORT) || undefined, onChange: () => send('studio', {}) });
 /** When Studio was last told to open a game's online place, so a second click does not open it twice. */
 const opening = new Map<number, number>();
 const onRoblox = roblox({ db, dataDir: cfg.dataDir, build: (id) => engine.testPlace(id), untouched: (g) => studioSync.untouched(g), animations: { list: (id) => engine.animationList(id), file: (id, name) => engine.animationFile(id, name), sent: (id, name, asset, key) => engine.animationSent(id, name, asset, key) }, changed: () => send('roblox', {}) });
@@ -112,7 +112,7 @@ const planned = releases({ db, hinders: (id, publish) => onRoblox.hinders(id, pu
 /** The desktop app closes itself first, so that nothing is cut off. */
 const power = powerOff({ can: process.platform === 'win32' && !!process.send, resting: () => engine.resting() && !shared.busy() && !imports.busy() && !onRoblox.busy() && !planned.busy() && !((planned.next() ?? Infinity) < Date.now() + 12 * 3_600_000), off: () => process.send!({ powerOff: true }), changed: () => send('poweroff', {}),
   ...(process.env.GAME_MAKER_OFF ? { quiet: 500, countdown: 2500, every: 250 } : {}) }); // for tests, where the PC stays on
-const imports = importing({ db, dataDir: cfg.dataDir, rojo, root: ROOT, changed: () => send('import', {}), added: (id) => engine.imported(id), said: async (id) => { const c = lastSaid(id); return c.length ? c : await codexSaid(id) ?? []; }, hide: tmpdir(),
+const imports = importing({ db, dataDir: cfg.dataDir, get rojo() { return made3d.rojo(); }, root: ROOT, changed: () => send('import', {}), added: (id) => engine.imported(id), said: async (id) => { const c = lastSaid(id); return c.length ? c : await codexSaid(id) ?? []; }, hide: tmpdir(),
   sessions: async () => { const [a, b] = await Promise.allSettled([import('@anthropic-ai/claude-agent-sdk').then((x) => x.listSessions()), codexSessions()]); if (a.status === 'rejected' && b.status === 'rejected') throw a.reason; return [...(a.status === 'fulfilled' ? a.value : []), ...(b.status === 'fulfilled' ? b.value : [])]; } });
 const limits: Partial<Record<Provider, { at: number; answer: Promise<PlanLimit[] | null> }>> = {};
 /** Asked at most once a minute, however often the page looks. An empty list: this account has no plan limits. */
@@ -178,7 +178,7 @@ const routes: [string, RegExp, Handler][] = [
   ['POST', /^\/api\/studio\/(install|remove)$/, async (q, _r, _i, url) => { await body(q); wrap(() => url.pathname.endsWith('install') ? studioSync.install() : studioSync.remove()); return studioSync.state(); }],
   ['GET', /^\/api\/programs$/, () => made3d.info()],
   ['POST', /^\/api\/programs\/(install|folder|open)$/, async (q, _r, _i, url) => {
-    const b = await body(q), which = b.which; if (which !== 'blender' && which !== 'vertex-forge') throw new UserError('Unknown program');
+    const b = await body(q), which = b.which; if (which === 'rojo' && url.pathname.endsWith('install')) { void made3d.install(which); return made3d.info(); } if (which !== 'blender' && which !== 'vertex-forge') throw new UserError('Unknown program');
     if (url.pathname.endsWith('install')) void made3d.install(which); else if (url.pathname.endsWith('open')) wrap(() => made3d.openForge());
     else { const folder = wrap(() => made3d.check(which, text(b.folder))); engine.setSettings({ folders: { ...engine.getSettings().folders, [which]: folder } }); }
     send('programs', {}); return made3d.info();

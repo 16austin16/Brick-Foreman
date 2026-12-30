@@ -12,6 +12,7 @@ import { newGameId, removedGames, type Db, type Game } from './db.ts';
 import { git, gitAddAll } from './git.ts';
 import { lastSaid, type Said, type SessionInfo } from './sessions.ts';
 import { slug } from './slug.ts';
+import { NO_ROJO } from './rojo.ts';
 
 export type { Said, SessionInfo };
 /** Written down with an imported game. */
@@ -74,7 +75,7 @@ export function importing(d: { db: Db; dataDir: string; rojo?: string; root: str
   d.db.run('UPDATE decisions SET text=? WHERE text=?', SETTLED, SETTLED_1); // games imported before the second sentence was written
   const said = d.said ?? lastSaid; let now: Progress | null = null, stop = false, told = 0;
   const tell = (p: Partial<Progress>, always = true) => { Object.assign(now!, p); if (always || Date.now() - told > 400) { told = Date.now(); d.changed(); } };
-  const rojo = (cwd: string, ...args: string[]) => new Promise<void>((ok, no) => { if (!d.rojo) return no(new Error('Rojo is not installed on this PC. The app needs it to build games.')); execFile(d.rojo, args, { cwd, windowsHide: true, timeout: 180_000, maxBuffer: 64 * MB }, (e, so, se) => e ? no(new Error((se || so || e.message).trim().slice(0, 1500))) : ok()); });
+  const rojo = (cwd: string, ...args: string[]) => new Promise<void>((ok, no) => { if (!d.rojo) return no(new Error(NO_ROJO)); execFile(d.rojo, args, { cwd, windowsHide: true, timeout: 180_000, maxBuffer: 64 * MB }, (e, so, se) => e ? no(new Error((se || so || e.message).trim().slice(0, 1500))) : ok()); });
 
   function refuse(folder: string): string {
     if (!isAbsolute(folder) || !/^([a-z]:|\\\\)/i.test(folder)) return 'Choose a full folder path, like D:\\Roblox Games\\My Game'; if (!isDir(folder)) return `The folder ${folder} does not exist`;
@@ -88,7 +89,7 @@ export function importing(d: { db: Db; dataDir: string; rojo?: string; root: str
     const all = await walk(folder, stopped), { files, links } = all, left = heavy(files), notes: string[] = [], adds: string[] = [], places = files.filter((f) => !f.rel.includes('/') && PLACE.test(f.rel)).map((f) => f.rel), kind = kindOf(folder, places), ownGit = existsSync(join(folder, '.git')); let problem = '';
     const bytes = files.reduce((n, f) => n + f.size, 0), free = statfsSync(d.dataDir), room = Number(free.bavail) * Number(free.bsize);
     if (!kind) problem = places.length ? 'There are several Roblox places in it and no script folders, so it is not clear which one is the game. Put one in a folder of its own.' : 'No Roblox game was found in it. It needs a Rojo project, folders named after Roblox services (like ServerScriptService), or one .rbxl place.';
-    else if (!d.rojo) problem = 'Rojo is not installed on this PC. The app needs it to build games.';
+    else if (!d.rojo) problem = NO_ROJO;
     else if (room < bytes * 1.05 + 1e9) problem = `The backup needs ${gb(bytes)}, but only ${gb(room)} are free where backups go.`;
     if (ownGit && !problem) {
       if (!isDir(join(folder, '.git'))) problem = 'This folder is a linked copy of another git project. Choose the main one.';

@@ -35,7 +35,7 @@ A Windows app for making Roblox games with a team of AI agents. You talk to an o
 
 - Windows 10 or 11
 - [Git](https://git-scm.com/download/win)
-- [Rojo](https://rojo.space) 7.7 or newer
+- [Rojo](https://rojo.space), which builds the games. The app downloads it from its GitHub page if you do not have version 7.7 or newer
 - One of these for the agents: [Claude Code](https://code.claude.com), signed in; an Anthropic API key, for which the app downloads Anthropic's Claude program; or Codex with a ChatGPT plan, which the app can download too
 - Optional: [Roblox Studio](https://create.roblox.com), and Vertex Forge or Blender for 3D models. The app can download the last two.
 

@@ -34,3 +34,15 @@ test('a download is checked against its checksum, unpacked and then used', async
   await p.install('vertex-forge'); assert.equal(p.info()['vertex-forge'].error, ''); assert.match(p.mcpServer()!, /vertex-forge-v0\.9\.0-beta\.7/, 'a beta counts, the helper tool does not'); assert.deepEqual(left(), []);
   rmSync(join(data, 'tools'), { recursive: true }); vf = empty; digest = `sha256:${sha(empty)}`; await p.install('vertex-forge'); assert.match(p.info()['vertex-forge'].error, /not in the download/); offline = true; await p.install('blender'); assert.match(p.info().blender.error, /could not be reached/);
 });
+
+test('Rojo is fetched when there is none: the newest version 7, checked, and only used when it starts', async () => {
+  const zip = zipped('r', (d) => put(join(d, 'rojo.exe'))), base = 'https://github.com/rojo-rbx/rojo/releases/download/', asked: string[] = []; let own: string | undefined, looks = 0, starts = true, from = base;
+  const rel = (v: string, more: object = {}) => ({ tag_name: `v${v}`, assets: ['linux-x86_64', 'windows-aarch64', 'windows-x86_64'].map((k) => ({ name: `rojo-${v}-${k}.zip`, digest: `sha256:${sha(zip)}`, browser_download_url: `${from}v${v}/rojo-${v}-${k}.zip` })), ...more });
+  const ask = (async (u: string) => { if (/api\.github/.test(u)) return Response.json([rel('8.0.0'), rel('7.9.0', { prerelease: true }), rel('7.8.1'), rel('7.10.0'), rel('7.7.0')]); asked.push(u); return new Response(new Uint8Array(zip)); }) as typeof fetch;
+  const data = join(root, 'rj'), make = () => programs({ dataDir: data, mcpServer: '', chosen: () => ({}), changed: () => {}, ask, places: [], rojo: { own: () => { looks++; return own; }, version: () => starts ? '7.10.0' : null } }), p = make();
+  assert.equal(p.rojo(), undefined); assert.equal(p.info().rojo.state, 'missing'); p.info(); assert.equal(looks, 1, 'it is not looked for again and again');
+  starts = false; await p.install('rojo'); assert.match(p.info().rojo.error, /does not start/); assert.equal(p.rojo(), undefined); starts = true;
+  from = 'https://example.com/'; await p.install('rojo'); assert.match(p.info().rojo.error, /address looks wrong/); from = base;
+  await Promise.all([p.install('rojo'), p.install('rojo')]); assert.equal(p.info().rojo.error, ''); assert.equal(p.rojo(), join(data, 'tools', 'rojo-7.10.0', 'rojo.exe')); assert.equal(p.info().rojo.state, 'ready'); assert.deepEqual(asked.map((u) => u.slice(base.length)), Array(2).fill('v7.10.0/rojo-7.10.0-windows-x86_64.zip'));
+  assert.equal(make().rojo(), p.rojo(), 'still there after a new start'); own = join(root, 'mine', 'rojo.exe'); put(own); assert.equal(make().rojo(), own, 'the owner\'s own comes first'); rmSync(join(data, 'tools'), { recursive: true }); await p.install('rojo'); assert.equal(p.rojo(), own, 'one that was installed in the meantime is taken'); assert.equal(asked.length, 2);
+});

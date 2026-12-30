@@ -29,7 +29,7 @@ export async function sendPicture(game: number, file: Blob): Promise<string> {
 }
 
 export type { Settings, Provider, Who, Ai, Kind, Model, Modeling } from '../../server/settings.ts';
-export type { ProgramInfo } from '../../server/programs.ts';
+export type { ProgramInfo, Tool } from '../../server/programs.ts';
 export type { RobloxPage, Art, Owners, Store, ForSale } from '../../server/roblox.ts';
 export type { Parcel, Person, PublicPage, Sending, Shared, Shares } from '../../server/uploads.ts';
 export type { Look, Progress, SessionInfo } from '../../server/importing.ts';

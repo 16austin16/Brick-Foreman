@@ -17,6 +17,7 @@ import { readPlace, type Item } from './place.ts';
 import { mapChanges, type MapChange } from './mapchange.ts';
 import { placementsIn, type Placement } from './placing.ts';
 import { withAnimations } from './animation.ts';
+import { NO_ROJO } from './rojo.ts';
 
 export const STUDIO_PORT = 4879;
 const FILE = 'BrickForeman.lua', OLD_FILE = 'RobloxGameMaker.lua'; // the app's name until 28 December 2026
@@ -90,7 +91,7 @@ async function earlier(x: Game): Promise<string[]> {
 /** Games that are tried before they are approved reach their test data here. */
 export const testUrl = (port: number) => `http://localhost:${port}/test-data`;
 export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; pluginsDir?: string; onChange: () => void }) {
-  const { cfg, db, rojo } = d, port = d.port ?? STUDIO_PORT, dir = d.pluginsDir ?? process.env.GAME_MAKER_PLUGINS ?? join(process.env.LOCALAPPDATA ?? '', 'Roblox', 'Plugins'), target = join(dir, FILE);
+  const { cfg, db } = d, port = d.port ?? STUDIO_PORT, dir = d.pluginsDir ?? process.env.GAME_MAKER_PLUGINS ?? join(process.env.LOCALAPPDATA ?? '', 'Roblox', 'Plugins'), target = join(dir, FILE);
   const saved = db.get<{ value: string }>(`SELECT value FROM settings WHERE key='studio'`);
   /** key: only our own plugin may read the games. id: tells games of different copies of this app apart. */
   const own: { key: string; id: string } = saved ? JSON.parse(saved.value) : { key: randomBytes(24).toString('hex'), id: randomBytes(5).toString('hex') };
@@ -102,7 +103,7 @@ export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; p
   const game = (m: string | null) => { const id = m?.startsWith(`${own.id}-`) ? Number(m.slice(own.id.length + 1)) : NaN; return Number.isInteger(id) ? db.get<Game>('SELECT * FROM games WHERE id=?', id) : undefined; };
 
   const build = (project: string, out: string) => new Promise<void>((ok, no) => {
-    if (!rojo) return no(new Error('Rojo is not installed on this PC'));
+    const { rojo } = d; if (!rojo) return no(new Error(NO_ROJO));
     execFile(rojo, ['build', project, '-o', out], { windowsHide: true, timeout: 60_000 }, (e, so, se) => e ? no(new Error(`The game does not build: ${(se || so || e.message).trim()}`)) : ok());
   });
   const note = (id: number) => join(cfg.dataDir, 'builds', `place-${id}.print`), print = (f: string) => createHash('sha1').update(readFileSync(f)).digest('hex');
@@ -216,7 +217,7 @@ export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; p
       const s = seen.get(x.id); if (s && !needed) { s.waiting = s.waiting.filter((n) => !names.includes(n)); s.models = s.waiting.length; } d.onChange();
     },
     install() {
-      if (!rojo) throw new Error('Syncing needs Rojo, which is not installed on this PC');
+      if (!d.rojo) throw new Error(NO_ROJO);
       if (!d.pluginsDir && !process.env.GAME_MAKER_PLUGINS && !existsSync(join(process.env.LOCALAPPDATA ?? '', 'Roblox'))) throw new Error('Roblox Studio is not installed for this Windows user');
       mkdirSync(dir, { recursive: true }); writeFileSync(target, source()); d.onChange();
     },

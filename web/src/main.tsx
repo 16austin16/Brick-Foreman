@@ -2,7 +2,7 @@ import { tableAt, type Table } from './table.ts';
 import type { Difference } from '../../server/savedata.ts';
 import { Fragment, lazy, StrictMode, Suspense, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { api, deskOf, type PowerOff, type Release, type Releases, sendPicture, num, ROLE, span, STATUS, statusOf, useLoad, useStream, type AgentEvent, type Account, type ClaudeInfo, type ShareInfo, type Game, type Kind, type LiveTask, type Model, type Modeling, type ProgramInfo, type Provider, type Settings, type Study, type Style, type SavedModel, type Look, type Progress, type SessionInfo, type Parcel, type Sending, type Shared, type Shares, type PublicPage, type Person, type GameItem, type RobloxPage, type Art, type Owners, type Who, type Ai, type Question, type Review, type ReviewFile, type State, type TrendGame, type Trends, type PlanLimit, type Usage, type UsageRow, type Store, type ForSale, type History, type RulePlan, type SellRow } from './api.ts';
+import { api, deskOf, type PowerOff, type Release, type Releases, sendPicture, num, ROLE, span, STATUS, statusOf, useLoad, useStream, type AgentEvent, type Account, type ClaudeInfo, type ShareInfo, type Game, type Kind, type LiveTask, type Model, type Modeling, type ProgramInfo, type Tool, type Provider, type Settings, type Study, type Style, type SavedModel, type Look, type Progress, type SessionInfo, type Parcel, type Sending, type Shared, type Shares, type PublicPage, type Person, type GameItem, type RobloxPage, type Art, type Owners, type Who, type Ai, type Question, type Review, type ReviewFile, type State, type TrendGame, type Trends, type PlanLimit, type Usage, type UsageRow, type Store, type ForSale, type History, type RulePlan, type SellRow } from './api.ts';
 import { slug } from '../../server/slug.ts';
 import type { LineId } from '../../server/numbers.ts';
 import type { NumbersPage } from '../../server/roblox.ts';
@@ -95,7 +95,7 @@ function App() {
       <div className="side-foot">{s && <><OpenGame key={id} id={id!} place={place} noMap={() => setOnline(true)}><StudioLine id={id!} s={studio.data} there={builtOnline(s.game)} online={() => setOnline(true)} /></OpenGame>{place.note}</>}<UsageRing accounts={auth.data} /></div>
     </header>
     <main>
-      <UpdateBar /><PowerBar /><SignInBar accounts={auth.data} set={set.data} />{st.data?.paused.map((p) => <PausedBar key={p.provider + p.only} p={p} />)}
+      <UpdateBar /><BuilderBar /><PowerBar /><SignInBar accounts={auth.data} set={set.data} />{st.data?.paused.map((p) => <PausedBar key={p.provider + p.only} p={p} />)}
       {lost && <p className="lost" role="status">The app is not responding. If this stays, close it and open it again.</p>}
       {(games.error || st.error) && <p className="error pad">{games.error || st.error}</p>}
       {!creating && route.page === 'trends' ? <TrendsPage onUse={(t) => { setDraft(t); go('chat'); }} />
@@ -187,11 +187,19 @@ function UpdateBar() {
   const u = useUpdate(), [later, setLater] = useState(''); if (u?.state !== 'ready' || later === u.next) return null;
   return <section className="signin" role="status" aria-label="Update"><p><strong>Brick Foreman {u.next} is ready.</strong> It is installed when you close the app.</p><div className="row"><button className="primary" onClick={() => void window.desktop!.installUpdate()}>Restart now</button><button onClick={() => setLater(u.next)}>Later</button></div></section>;
 }
+const useBuilder = () => { const l = useLoad<Record<Tool, ProgramInfo>>(() => api('/programs'), 'programs'); useStream((k) => { if (k === 'programs' || k === 'open') l.reload(); }); return l.data?.rojo; };
+/** Without Rojo no game can be built, so the app fetches it and says so until it is there. */
+function BuilderBar() {
+  const r = useBuilder(), a = useAct(); if (!r || r.state === 'ready') return null; const busy = r.state !== 'missing';
+  return <section className="signin" role="status" aria-label="Rojo"><p>{busy ? <><strong>Getting Rojo, which builds your games.</strong> {r.state === 'unpacking' ? 'Unpacking…' : `${r.percent ?? 0}% of about 5 MB. You can look around in the meantime.`}</> : <><strong>Rojo is missing, so games cannot be built yet.</strong> {r.error} You can also install it from <a href="https://rojo.space" target="_blank" rel="noreferrer">its website</a>.</>}</p>
+    {!busy && <div className="row"><button className="primary" disabled={a.busy} onClick={() => a.act(() => api('/programs/install', { which: 'rojo' }))}>Try again</button>{a.note}</div>}</section>;
+}
 const ISSUES = 'https://github.com/16austin16/Brick-Foreman/issues/new/choose';
 function AboutSection() {
-  const u = useUpdate(), says: Record<Update['state'], string> = { off: 'This copy was built from the source code, so it does not update itself.', idle: 'New versions are downloaded by themselves and installed when you close the app.', looking: 'Looking for a new version…', newest: 'This is the newest version.', loading: `Downloading ${u?.next}${u?.percent != null ? `, ${u.percent}%` : ''}…`, ready: `Version ${u?.next} is ready. It is installed when you close the app.`, failed: `Could not look for a new version: ${u?.error}.` };
+  const u = useUpdate(), rojo = useBuilder(), says: Record<Update['state'], string> = { off: 'This copy was built from the source code, so it does not update itself.', idle: 'New versions are downloaded by themselves and installed when you close the app.', looking: 'Looking for a new version…', newest: 'This is the newest version.', loading: `Downloading ${u?.next}${u?.percent != null ? `, ${u.percent}%` : ''}…`, ready: `Version ${u?.next} is ready. It is installed when you close the app.`, failed: `Could not look for a new version: ${u?.error}.` };
   return <><section><h2>Brick Foreman</h2>{u && <div className="set-row"><div><strong>Version {u.version}</strong><p className="muted" role="status">{says[u.state]}</p></div>
-    {u.state === 'ready' ? <button className="primary" onClick={() => void window.desktop!.installUpdate()}>Restart now</button> : u.state !== 'off' && <button disabled={['looking', 'loading'].includes(u.state)} onClick={() => void window.desktop!.checkUpdate()}>Check now</button>}</div>}</section>
+    {u.state === 'ready' ? <button className="primary" onClick={() => void window.desktop!.installUpdate()}>Restart now</button> : u.state !== 'off' && <button disabled={['looking', 'loading'].includes(u.state)} onClick={() => void window.desktop!.checkUpdate()}>Check now</button>}</div>}
+    {rojo && <div className="set-row"><div><strong>Rojo{rojo.version && ` ${rojo.version}`}</strong><p className="muted" title={rojo.folder}>{rojo.state === 'ready' ? 'Builds your games into Roblox places. If you have none of your own, the app downloads one.' : 'Builds your games into Roblox places. It is not here yet.'}</p></div></div>}</section>
     <section><h2>Problems and ideas</h2><div className="set-row"><div><strong>Tell us on GitHub</strong><p className="muted">Report something that does not work, or suggest something new. It needs a free GitHub account, and everybody can read it.</p></div><a className="button" href={ISSUES} target="_blank" rel="noreferrer">Open the Issues page</a></div></section></>;
 }
 const usePower = () => { const l = useLoad<PowerOff>(() => api('/poweroff'), 'off'); useStream((k) => { if (k === 'poweroff' || k === 'open') l.reload(); }); return l.data; };
@@ -603,11 +611,15 @@ const cover = (item: string, picture: string) => api('/library/cover', { item, p
 type Lib = { styles: Style[]; models: SavedModel[]; studies: Study[] };
 const LIBS = [['game', 'This game'], ['saved', 'Saved'], ['friends', 'Shared with me'], ['public', 'Public']] as const;
 const plain = (t: string) => t.replace(/[*`#]+/g, '').replace(/^\s*[-•]\s+/gm, '').replace(/\s+/g, ' ').trim();
+/** Every word has to be there, in any order. */
+const fits = (find: string, ...texts: (string | undefined)[]) => { const t = texts.join(' ').toLowerCase(); return find.toLowerCase().split(/\s+/).every((w) => t.includes(w)); };
+const fitsShared = (find: string) => (x: Shared) => fits(find, x.name, x.about, x.by, ...(x.to ?? []).map((p) => p.name));
 /** Three pages of the same kind of card: what is in this game, what the owner kept for every game, and what others shared. */
 function LibraryPage({ page, item, s, online }: { page: string | null; item: string | null; s: State | null; /** There is a sharing service. */ online: boolean }) {
-  const libs = LIBS.filter(([x]) => online || (x !== 'friends' && x !== 'public')), at = libs.find(([x]) => x === page)?.[0] ?? (s ? 'game' : 'saved');
-  return <div className="scroll library">{!item && <header><h1>Library</h1><nav className="tabs" aria-label="Library pages">{libs.map(([x, l]) => <a key={x} href={`#library/${x}`} aria-current={x === at ? 'page' : undefined}>{l}</a>)}</nav></header>}
-    {at === 'game' ? s ? <GameLibrary key={s.game.id} s={s} open={item} /> : <div className="empty"><p>Start a game first. Its models and design choices show up here.</p></div> : at === 'saved' ? <SavedLibrary s={s} open={item} /> : at === 'friends' ? <FriendsLibrary key={item} open={item} /> : <PublicLibrary open={item} />}</div>;
+  const libs = LIBS.filter(([x]) => online || (x !== 'friends' && x !== 'public')), at = libs.find(([x]) => x === page)?.[0] ?? (s ? 'game' : 'saved'), [find, setFind] = useState(''); // stays while going from page to page
+  const none = find.trim() && <p className="muted">Nothing here matches "{find.trim()}". Look in {libs.filter(([x]) => x !== at).map(([x, l], i) => <Fragment key={x}>{i > 0 && ', '}<a href={`#library/${x}`}>{l}</a></Fragment>)}.</p>;
+  return <div className="scroll library">{!item && <header><div className="lib-head"><h1>Library</h1><input className="find" type="search" aria-label="Search the library" placeholder="Search the library" value={find} onChange={(e) => setFind(e.target.value)} /></div><nav className="tabs" aria-label="Library pages">{libs.map(([x, l]) => <a key={x} href={`#library/${x}`} aria-current={x === at ? 'page' : undefined}>{l}</a>)}</nav></header>}
+    {at === 'game' ? s ? <GameLibrary key={s.game.id} s={s} open={item} find={find} none={none} /> : <div className="empty"><p>Start a game first. Its models and design choices show up here.</p></div> : at === 'saved' ? <SavedLibrary s={s} open={item} find={find} none={none} /> : at === 'friends' ? <FriendsLibrary key={item} open={item} find={find} none={none} /> : <PublicLibrary open={item} find={find} none={none} />}</div>;
 }
 /** A part of a library page under a heading that folds it away. It stays the way you left it. */
 function Fold({ id, title, count, show, children }: { id: string; title: string; count?: number; /** Open whatever was chosen, while searching. */ show?: boolean; children: ReactNode }) {
@@ -624,14 +636,14 @@ function Drawn({ x }: { x: LibItem }) {
   }, [key, glb]);
   return src ? <img src={src} alt="" /> : <div className="noshot" ref={box}>{!key || !glb ? 'No picture yet' : no ? 'No picture could be made' : 'Making a picture…'}</div>;
 }
-function Grid({ items, base, empty, act }: { items: LibItem[]; base: string; empty: ReactNode; act?: (x: LibItem) => ReactNode }) {
-  const [find, setFind] = useState(''), hit = items.filter((x) => `${x.name} ${x.about}`.toLowerCase().includes(find.trim().toLowerCase()));
-  if (!items.length) return <div className="empty">{empty}</div>;
-  return <>{items.length > 6 && <input className="find" type="search" aria-label="Find in the library" placeholder="Find" value={find} onChange={(e) => setFind(e.target.value)} />}
-    {([['model', 'Models'], ['style', 'Design choices']] as const).map(([kind, title]) => { const l = hit.filter((x) => x.kind === kind); return l.length > 0 && <Fold key={kind} id={`${base}-${kind}`} title={title} count={l.length} show={!!find.trim()}><div className="cards">{l.map((x) => <div key={x.id} className="card"><a href={`#library/${base}/${encodeURIComponent(x.id)}`}>
+type Search = { find: string; /** Shown when nothing matches. */ none: ReactNode };
+function Grid({ items, base, empty, act, find, none }: Search & { items: LibItem[]; base: string; empty: ReactNode; act?: (x: LibItem) => ReactNode }) {
+  const hit = items.filter((x) => fits(find, x.name, x.about, x.by));
+  if (!items.length) return none ? <>{none}</> : <div className="empty">{empty}</div>;
+  return <>{([['model', 'Models'], ['style', 'Design choices']] as const).map(([kind, title]) => { const l = hit.filter((x) => x.kind === kind); return l.length > 0 && <Fold key={kind} id={`${base}-${kind}`} title={title} count={l.length} show={!!find.trim()}><div className="cards">{l.map((x) => <div key={x.id} className="card"><a href={`#library/${base}/${encodeURIComponent(x.id)}`}>
       {x.pictures[0] ? <img src={x.pictures[0]} alt="" loading="lazy" /> : kind === 'model' ? <Drawn x={x} /> : <div className="excerpt" aria-hidden="true">{plain(x.guide.replace(/^#+ .*$/gm, '')).trim().slice(0, 260)}</div>}
       <div className="card-body"><h3>{x.name}</h3>{x.about && <p className="line">{plain(x.about)}</p>}</div></a>{act && <div className="card-act">{act(x)}</div>}</div>)}</div></Fold>; })}
-    {!hit.length && <p className="muted">Nothing matches "{find}".</p>}</>;
+    {!hit.length && none}</>;
 }
 /** One thing, opened from its card. */
 function LibraryItem({ x, base, children, how, choose }: { x: LibItem; base: string; children: ReactNode; how: string; /** Makes a picture the thumbnail. */ choose?: (picture: string) => Promise<unknown> }) {
@@ -645,7 +657,7 @@ function LibraryItem({ x, base, children, how, choose }: { x: LibItem; base: str
         {x.kind === 'style' && <p className="muted small">Followed by the {x.roles.map((r) => ROLE[r]).join(' and the ')}{x.careful ? ', who thinks much longer on this work' : ''}.</p>}</div></div>
     {x.guide && <section className="guide"><h2>{how}</h2><Rich text={x.guide} /></section>}</article>;
 }
-function GameLibrary({ s, open }: { s: State; open: string | null }) {
+function GameLibrary({ s, open, find, none }: Search & { s: State; open: string | null }) {
   const id = s.game.id, lib = useLoad<GameItem[]>(() => api(`/games/${id}/library`), id), a = useAct(), stamp = `${s.tasks.filter((t) => t.status === 'approved').length}/${s.decisions.map((d) => d.id)}`;
   useEffect(() => { lib.reload(); }, [stamp]); useStream((k) => { if (k === 'library' || k === 'open') lib.reload(); });
   if (lib.error) return <p className="error">{lib.error}</p>; if (!lib.data) return null;
@@ -653,9 +665,9 @@ function GameLibrary({ s, open }: { s: State; open: string | null }) {
   const keep = (i: LibItem, main = false) => i.saved ? <a href={`#library/saved/${i.saved}`}>Saved</a> : <button className={main ? 'primary' : ''} aria-label={`Save ${i.name}`} disabled={a.busy} onClick={() => a.act(async () => { await api(`/games/${id}/library/save`, { item: i.id }); await lib.reload(); })}>Save{main && ' for any game'}</button>;
   if (open && !x) return <div className="empty"><p>This is no longer in the game.</p><Back to="library/game" name="This game" /></div>;
   if (x) return <LibraryItem key={x.id} x={x} base="game" how={x.id === 'rules' ? 'What was settled' : 'How it was made'}><div className="stack-end">{keep(x, true)}{a.note}</div></LibraryItem>;
-  return <><p className="muted">What you approved for {s.game.name}: its models, and how each piece was made. Save the ones you want to use in other games.</p>{a.note}<Grid items={items} base="game" act={(i) => keep(i)} empty={<><h2>Nothing here yet</h2><p>Models and design choices show up here once you approve them in Review.</p></>} /></>;
+  return <><p className="muted">What you approved for {s.game.name}: its models, and how each piece was made. Save the ones you want to use in other games.</p>{a.note}<Grid {...{ items, find, none }} base="game" act={(i) => keep(i)} empty={<><h2>Nothing here yet</h2><p>Models and design choices show up here once you approve them in Review.</p></>} /></>;
 }
-function SavedLibrary({ s, open }: { s: State | null; open: string | null }) {
+function SavedLibrary({ s, open, find, none }: Search & { s: State | null; open: string | null }) {
   const lib = useLoad<Lib>(() => api('/styles'), 'styles'), [adding, setAdding] = useState<'' | 'learn' | 'write'>(''); useStream((k) => { if (k === 'library' || k === 'open') lib.reload(); });
   if (lib.error) return <p className="error">{lib.error}</p>; if (!lib.data) return null; const { models, styles, studies } = lib.data;
   const items: LibItem[] = [...models.map((m): LibItem => ({ id: `model-${m.id}`, kind: 'model', name: m.name, about: m.about, guide: m.how, pictures: m.pictures.map((p) => `/models/${m.id}/${p}`), roles: [], careful: false, saved: null, key: m.key, glb: `/models/${m.id}.glb` })),
@@ -668,7 +680,7 @@ function SavedLibrary({ s, open }: { s: State | null; open: string | null }) {
   if (adding) return adding === 'learn' ? <LearnForm done={() => show()} /> : <StyleForm done={show} />;
   return <><div className="lib-top"><p className="muted">Yours to use in any game. The orchestrator knows about all of these and picks one when it fits.</p><div className="row"><button onClick={() => setAdding('learn')}>Learn from a project</button><button onClick={() => setAdding('write')}>Write a design choice</button></div></div>
     {studies.map((x) => <div key={x.id} className="study"><p className="status"><span className={`dot ${x.error ? 'failed' : 'running'}`} />{x.error ? 'Could not learn this' : 'Learning'}</p><strong>{x.about}</strong><p className={x.error ? 'error small' : 'muted small'}>{x.error ?? x.line}</p><button onClick={() => api(`/styles/study/${x.id}/end`, {}).catch(() => {})}>{x.error ? 'Clear' : 'Stop'}</button></div>)}
-    <Grid items={items} base="saved" empty={<><h2>Nothing saved yet</h2><p>Save a model or design choice from This game, let an agent learn how something is made in a project you already have, or write it down yourself.</p></>} /></>;
+    <Grid {...{ items, find, none }} base="saved" empty={<><h2>Nothing saved yet</h2><p>Save a model or design choice from This game, let an agent learn how something is made in a project you already have, or write it down yourself.</p></>} /></>;
 }
 function SavedItem({ x, m, st, s, reload }: { reload: () => Promise<void>; x: LibItem; m?: SavedModel; st?: Style; s: State | null }) {
   const [mode, setMode] = useState<'' | 'edit' | 'remove' | 'share'>(''), [added, setAdded] = useState(''), [v, setV] = useState({ name: x.name, about: x.about, how: x.guide }), a = useAct(), at = useRef<HTMLDivElement>(null);
@@ -741,33 +753,33 @@ function Keep({ x }: { x: Shared }) {
 const cards = (base: 'public' | 'friends', list: Shared[], line: (x: Shared) => ReactNode) => <div className="cards">{list.map((x) => { const it = libItem(x), gone = x.status === 'denied' || x.status === 'removed', pic = gone ? undefined : it.pictures[0]; return <div key={x.id} className="card"><a href={`#library/${base}/${x.id}`}>{pic ? <img src={pic} alt="" loading="lazy" /> : it.glb && !gone ? <Drawn x={it} /> : x.kind === 'style' && !gone && x.guide ? <div className="excerpt" aria-hidden="true">{plain(x.guide.replace(/^#+ .*$/gm, '')).trim().slice(0, 260)}</div> : <div className="noshot">{x.kind === 'model' ? '3D model' : 'Design choice'}</div>}<div className="card-body"><h3>{x.name}</h3>{line(x)}</div></a></div>; })}</div>;
 const By = ({ x }: { x: Shared }) => <p className="line">By {x.by}</p>;
 /** Everything admins approved, for everybody. More comes when asked. */
-function usePublic() {
-  const [find, setFind] = useState(''), [asked, setAsked] = useState(''), [kind, setKind] = useState(''), [more, setMore] = useState<PublicPage[]>([]), a = useAct();
+function usePublic(find: string) {
+  const [asked, setAsked] = useState(find.trim()), [kind, setKind] = useState(''), [more, setMore] = useState<PublicPage[]>([]), a = useAct();
   useEffect(() => { const t = setTimeout(() => setAsked(find.trim()), 350); return () => clearTimeout(t); }, [find]);
   const get = (before: string) => api<PublicPage>(`/public?${new URLSearchParams({ find: asked, kind, before })}`), key = `${asked} ${kind}`, l = useLoad<PublicPage>(() => get(''), key); useEffect(() => setMore([]), [key]);
   useStream((k) => { if (k === 'shares' || k === 'open') { setMore([]); l.reload(); } });
   const last = more.at(-1) ?? l.data, list = [l.data, ...more].flatMap((p) => p?.items ?? []), items = [...new Map(list.map((x) => [x.id, x])).values()];
-  return { find, setFind, kind, setKind, asked, l, items, a, next: last?.next ? () => a.act(async () => { const p = await get(last.next!); setMore((m) => [...m, p]); }) : null };
+  return { kind, setKind, asked, l, items, a, next: last?.next ? () => a.act(async () => { const p = await get(last.next!); setMore((m) => [...m, p]); }) : null };
 }
-function PublicLibrary({ open }: { open: string | null }) {
-  const l = useShares(), pub = usePublic(), failed = l.error && <div role="alert"><p className="error">{l.error}</p><p><button onClick={l.reload}>Try again</button></p></div>, { signedIn = false, admin = false, mine = [], waiting = [], approved = [], reported = [] } = l.data ?? {}, own = mine.filter((x) => !x.direct);
+function PublicLibrary({ open, find, none }: Search & { open: string | null }) {
+  const l = useShares(), pub = usePublic(find), on = !!find.trim(), hit = fitsShared(find), failed = l.error && <div role="alert"><p className="error">{l.error}</p><p><button onClick={l.reload}>Try again</button></p></div>, { signedIn = false, admin = false, mine = [], waiting = [], approved = [], reported = [] } = l.data ?? {}, own = mine.filter((x) => !x.direct);
   if (open) {
     const w = [...reported, ...waiting, ...approved].find((x) => x.id === open), me = mine.find((m) => m.id === open), p = pub.items.find((i) => i.id === open), x = w ?? me ?? p; if (!x) return l.data && (pub.l.data || pub.l.error) ? <div className="empty"><p>This is not here any more.</p><Back to="library/public" name="Public" /></div> : <p className="muted">Loading…</p>;
     const it = libItem(x), gone = x.status === 'denied' || x.status === 'removed', others = !me && !gone && x.status !== 'pending';
     return <LibraryItem key={x.id} x={gone ? { ...it, pictures: [], glb: undefined } : it} base="public" how="How it is made"><div className="stack-end">{me && !w && <><ShareStatus x={me} /><Reason x={me} />{!gone && <TakeBack x={me} done={() => { if (location.hash === `#library/public/${me.id}`) goTo('library/public'); }} />}</>}
       {(w || (p && !me)) && <p className="muted">Shared by {x.by} ({VIA[x.way as 'github']}){x.status === 'direct' ? ' with friends only' : ''}</p>}{others && <Keep x={p ?? x} />}{w && <>{w.reports?.map((r, i) => <div key={i} className="reason"><strong>Reported by {r.by}</strong><p>{r.note}</p></div>)}<Verdict x={w} /></>}{others && !w && (signedIn ? <Report x={x} /> : <p className="muted small"><a href="#settings/accounts">Sign in</a> to report something.</p>)}</div></LibraryItem>;
   }
-  return <>{failed}{admin && <Fold id="public-waiting" title="Waiting for you" count={waiting.length}>{waiting.length ? cards('public', waiting, (x) => <By x={x} />) : <p className="muted">Nothing to approve.</p>}</Fold>}
-    {admin && reported.length > 0 && <Fold id="public-reported" title="Reported" count={reported.length}>{cards('public', reported, (x) => <p className="line">{x.reports?.[0]?.note}</p>)}</Fold>}
-    {signedIn && <Fold id="public-mine" title="Shared by you" count={own.length}>{own.length ? cards('public', own, (x) => <><ShareStatus x={x} />{x.note && <p className="line">{x.note}</p>}</>) : <p className="muted">Open something under Saved and choose Share.</p>}</Fold>}
-    <section className="from-all"><h2>From everyone</h2><div className="row pub-find"><input className="find" type="search" aria-label="Find in the public library" placeholder="Find by name, description or maker" value={pub.find} onChange={(e) => pub.setFind(e.target.value)} /><select aria-label="Show" value={pub.kind} onChange={(e) => pub.setKind(e.target.value)}><option value="">Everything</option><option value="model">Models</option><option value="style">Design choices</option></select></div>
-      {pub.l.error ? <div role="alert"><p className="error">{pub.l.error}</p><p><button onClick={pub.l.reload}>Try again</button></p></div> : !pub.l.data ? <p className="muted">Loading…</p> : pub.items.length ? cards('public', pub.items, (x) => <By x={x} />) : <p className="muted">{pub.asked || pub.kind ? 'Nothing matches.' : 'Nobody has shared anything yet. Yours can be the first.'}</p>}
+  return <>{failed}{admin && (!on || waiting.some(hit)) && <Fold id="public-waiting" title="Waiting for you" count={waiting.filter(hit).length} show={on}>{waiting.length ? cards('public', waiting.filter(hit), (x) => <By x={x} />) : <p className="muted">Nothing to approve.</p>}</Fold>}
+    {admin && reported.some(hit) && <Fold id="public-reported" title="Reported" count={reported.filter(hit).length} show={on}>{cards('public', reported.filter(hit), (x) => <p className="line">{x.reports?.[0]?.note}</p>)}</Fold>}
+    {signedIn && (!on || own.some(hit)) && <Fold id="public-mine" title="Shared by you" count={own.filter(hit).length} show={on}>{own.length ? cards('public', own.filter(hit), (x) => <><ShareStatus x={x} />{x.note && <p className="line">{x.note}</p>}</>) : <p className="muted">Open something under Saved and choose Share.</p>}</Fold>}
+    <section className="from-all"><div className="row pub-find"><h2>From everyone</h2><select aria-label="Show" value={pub.kind} onChange={(e) => pub.setKind(e.target.value)}><option value="">Everything</option><option value="model">Models</option><option value="style">Design choices</option></select></div>
+      {pub.l.error ? <div role="alert"><p className="error">{pub.l.error}</p><p><button onClick={pub.l.reload}>Try again</button></p></div> : !pub.l.data ? <p className="muted">Loading…</p> : pub.items.length ? cards('public', pub.items, (x) => <By x={x} />) : on && ![waiting, reported, own].some((x) => x.some(hit)) && !pub.kind ? none : <p className="muted">{pub.asked || pub.kind ? 'Nothing from everyone matches.' : 'Nobody has shared anything yet. Yours can be the first.'}</p>}
       {pub.next && <div><button disabled={pub.a.busy} onClick={pub.next}>Show more</button></div>}{pub.a.note}{!signedIn && l.data && <p className="muted">You can look and save without an account. To share something of yours, <a href="#settings/accounts">sign in under Settings</a>.</p>}</section></>;
 }
 /** What friends gave the owner, and what the owner gave friends. */
-function FriendsLibrary({ open }: { open: string | null }) {
+function FriendsLibrary({ open, find, none }: Search & { open: string | null }) {
   const l = useShares(), a = useAct(), [sure, setSure] = useState<'' | 'drop' | 'block'>(''); if (l.error) return <div role="alert"><p className="error">{l.error}</p><p><button onClick={l.reload}>Try again</button></p></div>; if (!l.data) return <p className="muted">Loading…</p>;
-  const { signedIn, friends, withMe, mine, blocked, handle } = l.data, given = mine.filter((x) => x.direct);
+  const { signedIn, friends, withMe, mine, blocked, handle } = l.data, given = mine.filter((x) => x.direct), on = !!find.trim(), hit = fitsShared(find), ins = withMe.filter(hit), outs = given.filter(hit);
   if (!signedIn) return <div className="empty"><h2>Share with friends</h2><p>Sign in with GitHub or Discord. Friends can then send you models and design choices by typing your username, and you can send them yours.</p><p><a className="btn primary" href="#settings/accounts">Open Settings</a></p></div>;
   if (!friends) return <div className="empty"><p>Sharing with friends is not online yet.</p></div>;
   if (open) {
@@ -776,9 +788,9 @@ function FriendsLibrary({ open }: { open: string | null }) {
       {sure ? <><p className="small">{sure === 'block' ? `Everything from ${x.by} leaves this page, and they cannot send you more. They are not told.` : 'It leaves this page. A copy in your library stays.'}</p><div className="row"><button className="danger" disabled={a.busy} onClick={() => go(sure === 'block')}>{sure === 'block' ? `Block ${x.by}` : 'Remove'}</button><button onClick={() => setSure('')}>Cancel</button></div></> : <div className="row"><button className="danger-quiet" onClick={() => setSure('drop')}>Remove</button><button className="danger-quiet" onClick={() => setSure('block')}>Block {x.by}…</button></div>}{a.note}<Report x={x} /></> : gone ? <><ShareStatus x={x} /><Reason x={x} /></> : <Friends x={x} />}</div></LibraryItem>;
   }
   return <><p className="muted">{handle ? <>Friends can send you things by typing <strong>{handle}</strong> when they share.</> : <>Friends cannot find you yet. <a href="#settings/accounts">Sign out and in again</a> once, so your username is known.</>}</p>
-    <Fold id="friends-in" title="Shared with me" count={withMe.length}>{withMe.length ? cards('friends', withMe, (x) => <p className="line">From {x.by}</p>) : <p className="muted">Nothing yet.</p>}</Fold>
-    <Fold id="friends-out" title="Shared by me" count={given.length}>{given.length ? cards('friends', given, (x) => x.status === 'removed' ? <ShareStatus x={x} /> : <p className="line">With {x.to?.map((p) => p.name).join(', ')}</p>) : <p className="muted">Open something under Saved, choose Share, then A friend.</p>}</Fold>
-    {blocked.length > 0 && <Fold id="friends-blocked" title="Blocked" count={blocked.length}><ul className="plain">{blocked.map((p) => <li key={p.id} className="row"><span>{p.name} ({VIA[p.way]})</span><button className="quiet" disabled={a.busy} onClick={() => a.act(() => api('/shares/unblock', { person: p.id }))}>Unblock</button></li>)}</ul></Fold>}{a.note}</>;
+    {on && !ins.length && !outs.length && none}{(!on || ins.length > 0) && <Fold id="friends-in" title="Shared with me" count={ins.length} show={on}>{withMe.length ? cards('friends', ins, (x) => <p className="line">From {x.by}</p>) : <p className="muted">Nothing yet.</p>}</Fold>}
+    {(!on || outs.length > 0) && <Fold id="friends-out" title="Shared by me" count={outs.length} show={on}>{given.length ? cards('friends', outs, (x) => x.status === 'removed' ? <ShareStatus x={x} /> : <p className="line">With {x.to?.map((p) => p.name).join(', ')}</p>) : <p className="muted">Open something under Saved, choose Share, then A friend.</p>}</Fold>}
+    {blocked.length > 0 && !on && <Fold id="friends-blocked" title="Blocked" count={blocked.length}><ul className="plain">{blocked.map((p) => <li key={p.id} className="row"><span>{p.name} ({VIA[p.way]})</span><button className="quiet" disabled={a.busy} onClick={() => a.act(() => api('/shares/unblock', { person: p.id }))}>Unblock</button></li>)}</ul></Fold>}{a.note}</>;
 }
 /** Who has it, and an end to that. */
 function Friends({ x }: { x: Shared }) {
