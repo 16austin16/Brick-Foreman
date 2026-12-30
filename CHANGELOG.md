@@ -10,6 +10,7 @@
 - Approved models can go into your place by themselves, like scripts do. Turn it on in Settings, Studio. They are uploaded to your Roblox account or group when they go in.
 - Adding models in Studio is faster: several shapes are uploaded at the same time, small models go first, and nothing is uploaded again after Studio was closed.
 - Fixed: while models went in, a map change said "until you click" without showing a button. You can click it now, and it goes in once the model is done.
+- Approved models are uploaded to Roblox even while your place is closed, from a small Studio window in the background. When you open your place they only have to be put in. It uses the setting "Add approved models by themselves", and starts after your place was open once with this version.
 - Map changes can use the game's own models, such as guard rails, and stretch each copy to fit. They stand in your map right away, without pressing Play.
 - The Studio panel says when approved models go in by themselves, and that the place has to stay open for it.
 - Test saves that agents make for a piece of work now go away when you approve it, unless you ask for one that stays. The orchestrator can list and remove the test saves of a game.

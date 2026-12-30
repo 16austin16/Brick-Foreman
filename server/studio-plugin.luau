@@ -453,23 +453,6 @@ local function findModels()
 	end
 end
 
-local B64: { [number]: number } = {}
-for i = 1, 64 do B64[string.byte("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/", i)] = i - 1 end
-local function decode(s: string): buffer
-	local pad = if string.sub(s, -2) == "==" then 2 elseif string.sub(s, -1) == "=" then 1 else 0
-	local len = (#s // 4) * 3 - pad
-	local out, o = buffer.create(len), 0
-	for i = 1, #s, 4 do
-		local a, b, c, d = string.byte(s, i, i + 3)
-		local v = B64[a] * 262144 + B64[b] * 4096 + (B64[c] or 0) * 64 + (B64[d] or 0)
-		if o < len then buffer.writeu8(out, o, v // 65536) end
-		if o + 1 < len then buffer.writeu8(out, o + 1, v // 256 % 256) end
-		if o + 2 < len then buffer.writeu8(out, o + 2, v % 256) end
-		o += 3
-	end
-	return out
-end
-
 local function must<T>(v: T?, err: string?): T
 	if v == nil then error(err or "Something went wrong", 0) end
 	return v :: T
@@ -591,17 +574,34 @@ local function editableMesh(d: any): any
 	if not ok then error(tostring(mesh) .. " If Studio says this is not allowed, turn on File, Experience Settings, Security, Allow Mesh / Image APIs.", 0) end
 	return mesh
 end
+local B64 = {}
+for i = 1, 64 do B64[string.byte("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/", i)] = i - 1 end
+local function decode(s: string): buffer
+	local pad = if string.sub(s, -2) == "==" then 2 elseif string.sub(s, -1) == "=" then 1 else 0
+	local len = (#s // 4) * 3 - pad
+	local out, o = buffer.create(len), 0
+	for i = 1, #s, 4 do
+		local a, b, c, d = string.byte(s, i, i + 3)
+		local v = B64[a] * 262144 + B64[b] * 4096 + (B64[c] or 0) * 64 + (B64[d] or 0)
+		if o < len then buffer.writeu8(out, o, v // 65536) end
+		if o + 1 < len then buffer.writeu8(out, o + 1, v // 256 % 256) end
+		if o + 2 < len then buffer.writeu8(out, o + 2, v % 256) end
+		o += 3
+	end
+	return out
+end
+local function editableImage(d: any): any
+	local im = AssetService:CreateEditableImage({ Size = Vector2.new(d.w, d.h) })
+	im:WritePixelsBuffer(Vector2.zero, Vector2.new(d.w, d.h), decode(d.rgba))
+	return im
+end
+-- shapes: end
 local MAPS = { color = "ColorMapContent", normal = "NormalMapContent", roughness = "RoughnessMapContent", metalness = "MetalnessMapContent" }
 local function surfaceOf(part: any, m: any, mark: string, pc: any, label: string)
 	if not next(pc.maps) then return end
 	local look = Instance.new("SurfaceAppearance")
 	for kind, image in pairs(pc.maps) do
-		local asset = upload(image, label .. " " .. kind, Enum.AssetType.Image, function()
-			local d = ask("/image", { game = mark, key = m.key, part = image })
-			local im = AssetService:CreateEditableImage({ Size = Vector2.new(d.w, d.h) })
-			im:WritePixelsBuffer(Vector2.zero, Vector2.new(d.w, d.h), decode(d.rgba))
-			return im
-		end)
+		local asset = upload(image, label .. " " .. kind, Enum.AssetType.Image, function() return editableImage(ask("/image", { game = mark, key = m.key, part = image })) end)
 		local surface: any = look
 		surface[MAPS[kind]] = Content.fromUri("rbxassetid://" .. tostring(asset))
 	end
@@ -918,7 +918,7 @@ tick = function()
 	for i = 1, math.min(#waiting, 150) do names[i] = waiting[i].name end
 	local said = note
 	if auto and said == "" then for _, m in waiting do if refused[m.key] then said = m.name .. " could not go in by itself: " .. refused[m.key] end end end
-	local v, err = get("/sync", { game = mark, place = tostring(game.PlaceId), rev = rev, edited = table.concat(edited, "\n"), models = tostring(#waiting), waiting = table.concat(names, "\n"), maps = table.concat(mapNames, "\n"), note = said })
+	local v, err = get("/sync", { game = mark, place = tostring(game.PlaceId), rev = rev, edited = table.concat(edited, "\n"), models = tostring(#waiting), waiting = table.concat(names, "\n"), owner = select(3, owner()), maps = table.concat(mapNames, "\n"), note = said })
 	asking = false
 	if ServerStorage:GetAttribute(MARK) ~= mark or busy then return end
 	if v then auto, rounds = v.auto == true, rounds + 1 end

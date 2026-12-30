@@ -29,6 +29,7 @@ import { trends } from './trends.ts';
 import type { PlanLimit } from './usage.ts';
 import { releases } from './releases.ts';
 import { powerOff } from './poweroff.ts';
+import { preload } from './preload.ts';
 import { openBlender } from './blender.ts';
 import { programs } from './programs.ts';
 import { vertexForge } from './vforge.ts';
@@ -73,7 +74,8 @@ const send = (kind: string, v: unknown) => { for (const r of listeners) r.write(
 for (const kind of ['change', 'event', 'delta', 'settings', 'library', 'usage']) engine.on(kind, (v) => send(kind, v));
 const made3d = programs({ dataDir: cfg.dataDir, mcpServer: cfg.vertexForge.mcpServer, chosen: () => engine.getSettings().folders, changed: () => send('programs', {}), rojo: { own: findRojo, version: rojoVersion } });
 if (!made3d.rojo()) void made3d.install('rojo'); // nothing can be built without it
-const studioSync = studio({ cfg, db, get rojo() { return made3d.rojo(); }, port: Number(process.env.GAME_MAKER_STUDIO_PORT) || undefined, addModels: () => engine.settings.get().addModels, onChange: () => send('studio', {}) });
+const studioSync = studio({ cfg, db, get rojo() { return made3d.rojo(); }, port: Number(process.env.GAME_MAKER_STUDIO_PORT) || undefined, addModels: () => engine.settings.get().addModels, holds: (id) => ahead.holds(id), onChange: () => send('studio', {}) });
+const ahead = preload({ desk, rojo: () => made3d.rojo(), dataDir: cfg.dataDir, on: () => engine.settings.get().addModels, games: () => db.all<{ id: number; name: string }>('SELECT id, name FROM games ORDER BY id DESC'), missing: (id) => studioSync.missing(id), connected: (id) => studioSync.open(id), changed: () => send('studio', {}) });
 /** When Studio was last told to open a game's online place, so a second click does not open it twice. */
 const opening = new Map<number, number>();
 const onRoblox = roblox({ db, dataDir: cfg.dataDir, build: (id) => engine.testPlace(id), untouched: (g) => studioSync.untouched(g), animations: { list: (id) => engine.animationList(id), file: (id, name) => engine.animationFile(id, name), sent: (id, name, asset, key) => engine.animationSent(id, name, asset, key) }, changed: () => send('roblox', {}) });
@@ -110,7 +112,7 @@ const wrapAsync = <T>(fn: () => T | Promise<T>): Promise<T> => (async () => fn()
 const planned = releases({ db, hinders: (id, publish, here) => onRoblox.hinders(id, publish, here), busy: (id) => onRoblox.sending(id), publish: (id, here) => onRoblox.publish(id, here), restart: (id, o) => onRoblox.restart(id, o), say: (id, text) => engine.tell(id, text), changed: () => send('roblox', {}),
   fresh: (id, here) => onRoblox.fresh(id, here, async () => Number(await git(engine.game(id).path, 'log', '-1', '--format=%ct')) * 1000) });
 /** The desktop app closes itself first, so that nothing is cut off. */
-const power = powerOff({ can: process.platform === 'win32' && !!process.send, resting: () => engine.resting() && !shared.busy() && !imports.busy() && !onRoblox.busy() && !planned.busy() && !((planned.next() ?? Infinity) < Date.now() + 12 * 3_600_000), off: () => process.send!({ powerOff: true }), changed: () => send('poweroff', {}),
+const power = powerOff({ can: process.platform === 'win32' && !!process.send, resting: () => engine.resting() && !shared.busy() && !imports.busy() && !onRoblox.busy() && !planned.busy() && !ahead.busy() && !((planned.next() ?? Infinity) < Date.now() + 12 * 3_600_000), off: () => process.send!({ powerOff: true }), changed: () => send('poweroff', {}),
   ...(process.env.GAME_MAKER_OFF ? { quiet: 500, countdown: 2500, every: 250 } : {}) }); // for tests, where the PC stays on
 const imports = importing({ db, dataDir: cfg.dataDir, get rojo() { return made3d.rojo(); }, root: ROOT, changed: () => send('import', {}), added: (id) => engine.imported(id), said: async (id) => { const c = lastSaid(id); return c.length ? c : await codexSaid(id) ?? []; }, hide: tmpdir(),
   sessions: async () => { const [a, b] = await Promise.allSettled([import('@anthropic-ai/claude-agent-sdk').then((x) => x.listSessions()), codexSessions()]); if (a.status === 'rejected' && b.status === 'rejected') throw a.reason; return [...(a.status === 'fulfilled' ? a.value : []), ...(b.status === 'fulfilled' ? b.value : [])]; } });
@@ -174,8 +176,8 @@ const routes: [string, RegExp, Handler][] = [
   ['POST', /^\/api\/styles\/study$/, async (q) => { const b = await body(q); return engine.study(text(b.folder), String(b.about ?? '')); }],
   ['POST', /^\/api\/styles\/study\/(\d+)\/end$/, async (q, _r, id) => { await body(q); engine.endStudy(id); return {}; }],
   ['POST', /^\/api\/reviews\/(\d+)\/style$/, async (q, _r, id) => { await body(q); return wrap(() => engine.styleFromReview(id)); }],
-  ['GET', /^\/api\/studio$/, () => studioSync.state()],
-  ['POST', /^\/api\/studio\/(install|remove)$/, async (q, _r, _i, url) => { await body(q); wrap(() => url.pathname.endsWith('install') ? studioSync.install() : studioSync.remove()); return studioSync.state(); }],
+  ['GET', /^\/api\/studio$/, () => ({ ...studioSync.state(), ...ahead.state() })],
+  ['POST', /^\/api\/studio\/(install|remove)$/, async (q, _r, _i, url) => { await body(q); wrap(() => url.pathname.endsWith('install') ? studioSync.install() : studioSync.remove()); return { ...studioSync.state(), ...ahead.state() }; }],
   ['GET', /^\/api\/programs$/, () => made3d.info()],
   ['POST', /^\/api\/programs\/(install|folder|open)$/, async (q, _r, _i, url) => {
     const b = await body(q), which = b.which; if (which === 'rojo' && url.pathname.endsWith('install')) { void made3d.install(which); return made3d.info(); } if (which !== 'blender' && which !== 'vertex-forge') throw new UserError('Unknown program');
@@ -317,6 +319,6 @@ server.listen(cfg.port, '127.0.0.1', () => {
   engine.oldDrawings(); engine.oldVideos(); engine.wake(); planned.start(); void studioSync.start(); void studioSync.lookBack(); engine.tick(); accounts.claude.check(); accounts.codex.check(); if (!process.send) void sharing.check();
 });
 let closing = false;
-const close = () => { if (closing) return; closing = true; planned.stop(); sharing.stop(); accounts.claude.stop(); studioSync.stop(); engine.shutdown(); const t0 = Date.now(); setInterval(() => { if (engine.idle() || Date.now() - t0 > 6000) process.exit(0); }, 100); };
+const close = () => { if (closing) return; closing = true; planned.stop(); sharing.stop(); accounts.claude.stop(); ahead.stop(); studioSync.stop(); engine.shutdown(); const t0 = Date.now(); setInterval(() => { if (engine.idle() || Date.now() - t0 > 6000) process.exit(0); }, 100); };
 for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(s, close);
 process.on('disconnect', close); // the desktop window closed, or crashed

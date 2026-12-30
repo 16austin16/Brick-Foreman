@@ -1,6 +1,7 @@
 // Keeps open places in Roblox Studio up to date. A small Studio plugin asks this server, on this PC only, what the approved game looks like.
 import { onlinePlace } from './roblox.ts';
 import { openInStudio } from './desk.ts';
+import type { Missing } from './preload.ts';
 import { mapApply } from './store.ts';
 import { testSaves, uploaded, uploadsOf } from './testplace.ts';
 import { execFile } from 'node:child_process';
@@ -91,7 +92,7 @@ async function earlier(x: Game): Promise<string[]> {
 
 /** Games that are tried before they are approved reach their test data here. */
 export const testUrl = (port: number) => `http://localhost:${port}/test-data`;
-export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; pluginsDir?: string; addModels?: () => boolean; onChange: () => void }) {
+export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; pluginsDir?: string; addModels?: () => boolean; /** Uploads for this game's place are under way elsewhere. */ holds?: (id: number) => boolean; onChange: () => void }) {
   const { cfg, db } = d, port = d.port ?? STUDIO_PORT, dir = d.pluginsDir ?? process.env.GAME_MAKER_PLUGINS ?? join(process.env.LOCALAPPDATA ?? '', 'Roblox', 'Plugins'), target = join(dir, FILE);
   const saved = db.get<{ value: string }>(`SELECT value FROM settings WHERE key='studio'`);
   /** key: only our own plugin may read the games. id: tells games of different copies of this app apart. */
@@ -157,6 +158,23 @@ export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; p
     const no = unneeded(id), stands = new Set(v.placed?.map((p) => p.model)), out = v.models.filter((m) => no[m.name] === m.key && !stands.has(m.name));
     return { rev: out.length ? `${v.rev}-${createHash('sha1').update(out.map((m) => m.name + m.key).join()).digest('hex').slice(0, 12)}` : v.rev, models: v.models.filter((m) => !out.includes(m)), out: out.map((m) => m.name) };
   }
+  /** What the owner's place has, and whose it is, as its plugin last said. Without that nothing is uploaded ahead: it could be there already. */
+  const inPlace = (id: number): { owner: string; have: Record<string, string> } | null => { const r = db.get<{ value: string }>('SELECT value FROM settings WHERE key=?', `in-place-${id}`); return r ? JSON.parse(r.value) : null; }, noted = new Map<number, string>();
+  function remember(id: number, owner: string, models: Version['models']) {
+    if (!/^(user|group)-[1-9]\d{0,17}$/.test(owner)) return; const value = JSON.stringify({ owner, have: Object.fromEntries(models.map((m) => [m.name, m.key])) }); if (noted.get(id) === value) return; noted.set(id, value);
+    db.run('INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', `in-place-${id}`, value);
+  }
+  /** Shapes and pictures of approved models that the owner's place will need and Roblox does not have. */
+  async function missing(id: number): Promise<Missing | null> {
+    const x = db.get<Game>('SELECT * FROM games WHERE id=?', id), at = inPlace(id); if (!x || !at) return null;
+    const list = offered(id, await version(x)).models.filter((m) => !m.old && !m.changed && at.have[m.name] !== m.key); if (!list.length) return null;
+    const there = uploadsOf(cfg.dataDir, at.owner).all(), had = new Set<string>(), todo: Missing['todo'] = [], add = (model: string, part: string, name: string, image: boolean) => { if (part && !there[part] && !had.has(part)) { had.add(part); todo.push({ model, part, name, image }); } };
+    for (const m of list.map((m) => ({ ...m, size: statSync(m.path, { throwIfNoEntry: false })?.size ?? 0 })).sort((a, b) => a.size - b.size)) try {
+      const all = await pieces(m.path, m.key), walk = (g: { pieces: any[]; models?: any[] }) => { for (const p of g.pieces) { const name = `${m.name} ${p.object ?? p.name}`; add(m.key, p.key, name, false); for (const [kind, image] of Object.entries<string>(p.maps ?? {})) add(m.key, image, `${name} ${kind}`, true); } for (const c of g.models ?? []) walk(c); };
+      if (all.groups) for (const g of all.groups) walk(g); else walk({ pieces: all.pieces });
+    } catch { /* a broken model: the plugin says so */ }
+    const [kind, number] = at.owner.split('-'); return todo.length ? { game: mark(id), url: `http://localhost:${port}`, key: own.key, [kind]: Number(number), todo } : null;
+  }
   /** Reads something of one of the game's models. */
   async function model<T>(x: Game, key: string, read: (path: string) => Promise<T>) {
     const m = (await version(x)).models.find((y) => y.key === key); if (!m) throw new Error('That model changed in the meantime. Try again.');
@@ -178,8 +196,9 @@ export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; p
       if (url.pathname === '/sync') {
         // A file on this PC of a game that is built on Roblox is only a copy, such as one for a test. Approved work goes into the real place.
         if (q.get('place') === '0' && onlinePlace(x)) return json(res, 200, { error: 'This is a copy on your PC. Work you approve goes into your place on Roblox: use "Open game in Studio" in the app.' });
-        const v = await version(x), old = seen.get(x.id), give = offered(x.id, v), auto = !!d.addModels?.();
+        const v = await version(x), old = seen.get(x.id), give = offered(x.id, v), auto = !!d.addModels?.() && !d.holds?.(x.id);
         const now: Seen = { at: Date.now(), edited: (q.get('edited') ?? '').split('\n').filter(Boolean).slice(0, 50), models: Math.max(0, Number(q.get('models')) || 0), waiting: (q.get('waiting') ?? '').split('\n').filter((n) => give.models.some((m) => m.name === n)), maps: (q.get('maps') ?? '').split('\n').filter((n) => v.maps.some((m) => m.name === n)), note: (q.get('note') ?? '').slice(0, 300) };
+        if (q.get('rev') === give.rev && now.models === now.waiting.length) remember(x.id, q.get('owner') ?? '', give.models.filter((m) => !now.waiting.includes(m.name)));
         seen.set(x.id, now); if (!old || JSON.stringify({ ...old, at: 0 }) !== JSON.stringify({ ...now, at: 0 })) d.onChange();
         return json(res, 200, q.get('rev') === give.rev ? { rev: give.rev, auto } : { rev: give.rev, auto, name: x.name, before: v.before, items: v.items, skipped: v.skipped, problems: v.problems, models: give.models.map(({ name, key, old, changed, to, path }) => ({ name, key, size: statSync(path, { throwIfNoEntry: false })?.size ?? 0, ...(old ? { old } : {}), ...(changed ? { changed } : {}), ...(to ? { to } : {}) })), placed: v.placed, maps: v.maps.map(({ name, key, about, says }) => ({ name, key, about, says })) });
       }
@@ -206,6 +225,7 @@ export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; p
       return new Promise<void>((ok) => { server.once('listening', ok); server.once('error', () => ok()); server.listen(port, '127.0.0.1'); });
     },
     stop() { clearInterval(watch); server.close(); server.closeAllConnections(); },
+    missing, open: (id: number) => seen.has(id),
     state: (): StudioState => ({ addModels: !!d.addModels?.(), installed: installed(), problem, testData: saves.games(), connected: [...seen].map(([id, { at: _, ...s }]) => { const v = versions.get(id); return { game: id, ...s, unneeded: v ? offered(id, v).out : [] }; }) }),
     /** Says which models the game needs in its place, or takes that back. Nothing is removed from Studio or from the game's files. */
     async need(x: Game, names: string[], needed: boolean) {
