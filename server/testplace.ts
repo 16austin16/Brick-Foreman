@@ -53,6 +53,13 @@ export function uploaded(dataDir: string) {
   return { all, add(list: string) { const now = all(); let more = false; for (const x of list.split(',')) { const m = /^([0-9a-f]{8,64}):(\d{1,18})$/.exec(x); if (m && now[m[1]] !== Number(m[2])) { now[m[1]] = Number(m[2]); more = true; } } if (more) { mkdirSync(dataDir, { recursive: true }); writeFileSync(`${path}.new`, JSON.stringify(now)); renameSync(`${path}.new`, path); } } };
 }
 
+/** Everything the plugin uploaded for one owner (a user or a group), shapes and pictures, so that nothing is uploaded twice. Studio's own memory for plugins does not keep it. */
+export function uploadsOf(dataDir: string, owner: string) {
+  const path = join(dataDir, `uploads-${owner}.json`); if (!/^(user|group)-\d{1,18}$/.test(owner)) throw new Error('Unknown owner');
+  const all = (): Record<string, number> => { try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return {}; } };
+  return { all, add(list: string) { const now = all(); for (const x of list.split(',')) { const m = /^([\w.-]{8,80}):(\d{1,18})$/.exec(x); if (m) now[m[1]] = Number(m[2]); } mkdirSync(dataDir, { recursive: true }); writeFileSync(`${path}.new`, JSON.stringify(now)); renameSync(`${path}.new`, path); } };
+}
+
 /** The same model, with the numbers of shapes that are on Roblox, for when they could not be put in files. */
 export function withAssets(m: Shaped, dataDir: string): Shaped {
   if (m.folder) return m; const ids = uploaded(dataDir).all(), on = (p: any) => ids[p.key] ? { ...p, asset: ids[p.key] } : p;

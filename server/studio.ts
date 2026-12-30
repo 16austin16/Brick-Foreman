@@ -2,7 +2,7 @@
 import { onlinePlace } from './roblox.ts';
 import { openInStudio } from './desk.ts';
 import { mapApply } from './store.ts';
-import { testSaves, uploaded } from './testplace.ts';
+import { testSaves, uploaded, uploadsOf } from './testplace.ts';
 import { execFile } from 'node:child_process';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { keyOf, modelsBefore } from './models.ts';
@@ -181,12 +181,13 @@ export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; p
         const v = await version(x), old = seen.get(x.id), give = offered(x.id, v), auto = !!d.addModels?.();
         const now: Seen = { at: Date.now(), edited: (q.get('edited') ?? '').split('\n').filter(Boolean).slice(0, 50), models: Math.max(0, Number(q.get('models')) || 0), waiting: (q.get('waiting') ?? '').split('\n').filter((n) => give.models.some((m) => m.name === n)), maps: (q.get('maps') ?? '').split('\n').filter((n) => v.maps.some((m) => m.name === n)), note: (q.get('note') ?? '').slice(0, 300) };
         seen.set(x.id, now); if (!old || JSON.stringify({ ...old, at: 0 }) !== JSON.stringify({ ...now, at: 0 })) d.onChange();
-        return json(res, 200, q.get('rev') === give.rev ? { rev: give.rev, auto } : { rev: give.rev, auto, name: x.name, before: v.before, items: v.items, skipped: v.skipped, problems: v.problems, models: give.models.map(({ name, key, old, changed, to }) => ({ name, key, ...(old ? { old } : {}), ...(changed ? { changed } : {}), ...(to ? { to } : {}) })), placed: v.placed, maps: v.maps.map(({ name, key, about, says }) => ({ name, key, about, says })) });
+        return json(res, 200, q.get('rev') === give.rev ? { rev: give.rev, auto } : { rev: give.rev, auto, name: x.name, before: v.before, items: v.items, skipped: v.skipped, problems: v.problems, models: give.models.map(({ name, key, old, changed, to, path }) => ({ name, key, size: statSync(path, { throwIfNoEntry: false })?.size ?? 0, ...(old ? { old } : {}), ...(changed ? { changed } : {}), ...(to ? { to } : {}) })), placed: v.placed, maps: v.maps.map(({ name, key, about, says }) => ({ name, key, about, says })) });
       }
       const key = q.get('key') ?? '', part = q.get('part') ?? '';
       if (url.pathname === '/map') { const m = (await version(x)).maps.find((y) => y.name === q.get('name') && y.key === key); return m ? json(res, 200, { name: m.name, key: m.key, changes: m.changes }) : json(res, 404, { error: 'That map change is no longer the same. Try again.' }); }
       if (url.pathname === '/model') { const m = await model(x, key, (p) => pieces(p, key)); return json(res, 200, m.groups ? { groups: m.groups } : { pieces: m.pieces }); }
       // Shapes the owner put on Roblox: test copies can use them, so they also show while playing.
+      if (url.pathname === '/uploads') { const l = uploadsOf(cfg.dataDir, q.get('owner') ?? ''), ids = q.get('ids'); if (ids) { l.add(ids); return json(res, 200, { ok: true }); } return json(res, 200, { ids: l.all() }); }
       if (url.pathname === '/added') { uploaded(cfg.dataDir).add(q.get('ids') ?? ''); return json(res, 200, { ok: true }); }
       if (url.pathname === '/mesh' || url.pathname === '/image') { const m = await model(x, key, (p) => readPart(p, key, part)); if (m === null) return json(res, 404, { error: `No such ${url.pathname === '/mesh' ? 'mesh' : 'picture'}` }); res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); return void res.end(m); }
       json(res, 404, { error: 'Not found' });

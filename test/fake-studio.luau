@@ -86,7 +86,7 @@ services.AssetService = {
 		return m
 	end,
 	CreateEditableImage = function(_, o) return { WritePixelsBuffer = function(_, _, size, b) assert(buffer.len(b) == size.X * size.Y * 4) calls.pixel = (calls.pixel or "") .. " " .. buffer.readu8(b, 0) .. "," .. buffer.readu8(b, 1) .. "," .. buffer.readu8(b, 2) .. "," .. buffer.readu8(b, 3) end, Destroy = function() end } end,
-	CreateAssetAsync = function(_, o, kind, p) if calls.refuse then return "ModerationRejected", nil end table.insert(calls.uploads, { kind = kind, name = p.Name, tris = o.tris }) return "Success", 1000 + #calls.uploads end,
+	CreateAssetAsync = function(_, o, kind, p) local during = calls.during calls.during = nil if during then during() end if calls.refuse then return "ModerationRejected", nil end table.insert(calls.uploads, { kind = kind, name = p.Name, tris = o.tris }) return "Success", 1000 + #calls.uploads end,
 	CreateMeshPartAsync = function(_, content, how) local p = make("MeshPart") p.MeshId = content p.Shape = how and how.CollisionFidelity return p end,
 }
 local vec

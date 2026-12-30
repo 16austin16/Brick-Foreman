@@ -44,11 +44,17 @@ local KEPT = "GameMakerModelsKept" -- on ServerStorage: changed ones the owner l
 local assumed = 0 -- models from before the import, taken as already in this place
 local maps: { any } = {} -- approved changes to the map that are not in this place yet
 local sureMap = "" -- the one the owner clicked once
+local nextMap: any = nil -- the one that goes in as soon as nothing else is being added
 local missing: { string } = {} -- placed in the game, but not in this place
 local due = false -- models still have to be put in the world
 local keepWorld = false -- the owner just connected a place of their own: its map is theirs
 local note, busy = "", false
 local render = function() end
+local line: any = nil -- where the panel shows the note
+local function progress(text: string)
+	note = text
+	if line and line.Parent then line.Text = text else render() end -- only the line, so that buttons can still be clicked
+end
 
 -- ------------------------------------------------------------------ talking to the app
 local function get(path: string, query: { [string]: string }?): (any, string?)
@@ -362,7 +368,8 @@ local function findMaps()
 	for _, m in if latest and latest.maps then latest.maps else {} do if not done[m.name] then table.insert(maps, m) end end
 end
 local function putMap(m: any)
-	if busy then return end
+	if busy then nextMap, sureMap = m, "" render() return end
+	nextMap = nil
 	busy, sureMap, note = true, "", "Changing the map: " .. m.about
 	render()
 	local d, err = get("/map", { game = ServerStorage:GetAttribute(MARK) :: string, name = m.name, key = m.key })
@@ -437,24 +444,102 @@ local function must<T>(v: T?, err: string?): T
 	if v == nil then error(err or "Something went wrong", 0) end
 	return v :: T
 end
--- what was uploaded before, so nothing is uploaded twice: fingerprint and owner to asset id
-local uploads: { [string]: number } = plugin:GetSetting("GameMakerUploads") or {}
-local function upload(key: string, name: string, kind: Enum.AssetType, make: () -> any): number
-	local id, who = StudioService:GetUserId(), Enum.AssetCreatorType.User
-	if game.CreatorType == Enum.CreatorType.Group and game.CreatorId > 0 then id, who = game.CreatorId, Enum.AssetCreatorType.Group end
-	local slot = key .. "@" .. tostring(id)
-	if uploads[slot] then return uploads[slot] end
-	local object = make()
-	local ok, result, value = pcall(function()
-		return AssetService:CreateAssetAsync(object, kind, { Name = string.sub(name, 1, 50), Description = "Made in Brick Foreman", CreatorId = id, CreatorType = who })
-	end)
-	pcall(function() object:Destroy() end)
-	if not ok then error("Roblox did not take " .. name .. ": " .. tostring(result), 0) end
-	if result ~= Enum.CreateAssetResult.Success then error("Roblox did not take " .. name .. ": " .. tostring(result) .. " " .. tostring(value or ""), 0) end
-	uploads[slot] = value :: any
-	plugin:SetSetting("GameMakerUploads", uploads)
-	return value :: any
+-- uploads: start
+-- Roblox takes a second or so for each shape and picture, and a detailed engine has over a hundred, so several go at the same time.
+local AT_ONCE = 6
+local uploads: { [string]: number } = plugin:GetSetting("GameMakerUploads") or {} -- fingerprint and owner to asset id. The app keeps them, so nothing is uploaded twice
+local going: { [string]: boolean } = {}
+local fresh: { string } = {} -- not told to the app yet
+local recalled: { [string]: boolean } = {}
+local restUntil = 0
+local function owner(): (number, any, string)
+	if game.CreatorType == Enum.CreatorType.Group and game.CreatorId > 0 then return game.CreatorId, Enum.AssetCreatorType.Group, "group-" .. string.format("%d", game.CreatorId) end
+	local id = StudioService:GetUserId()
+	return id, Enum.AssetCreatorType.User, "user-" .. string.format("%d", id)
 end
+local function recall()
+	local id, _, name = owner()
+	if recalled[name] then return end
+	local d = get("/uploads", { game = tostring(ServerStorage:GetAttribute(MARK)), owner = name })
+	if not d then return end
+	recalled[name] = true
+	for key, asset in pairs(d.ids) do uploads[key .. "@" .. tostring(id)] = asset end
+end
+local function remember()
+	if #fresh == 0 then return end
+	local _, _, name = owner()
+	local list = fresh
+	fresh = {}
+	for i = 1, #list, 40 do get("/uploads", { game = tostring(ServerStorage:GetAttribute(MARK)), owner = name, ids = table.concat(list, ",", i, math.min(#list, i + 39)) }) end
+end
+-- Tries again when Roblox asks to slow down; then all of them wait.
+local function patiently(what: string, go: () -> (any, string?)): any
+	local limits, others = 0, 0
+	while true do
+		while os.clock() < restUntil do task.wait(0.5) end
+		local ok, value, why = pcall(go)
+		if ok and value then return value end
+		why = tostring(if ok then why else value)
+		local low = string.lower(why :: string)
+		local slow = false
+		for _, word in { "ratelimit", "rate limit", "too many", "throttl", "429", "exceeded limit" } do slow = slow or string.find(low, word, 1, true) ~= nil end
+		if slow and limits < 40 then
+			limits += 1
+			restUntil = math.max(restUntil, os.clock() + 15)
+			progress("Roblox asked to slow down. This goes on by itself in a moment.")
+		elseif string.find(low, "uploadfailed", 1, true) and others < 2 then
+			others += 1
+			task.wait(5)
+		else
+			error(what .. ": " .. why, 0)
+		end
+	end
+end
+local function ask(path: string, query: { [string]: string }): any
+	return patiently("The app did not send a shape", function() return get(path, query) end)
+end
+local function upload(key: string, name: string, kind: Enum.AssetType, make: () -> any): number
+	local id, who = owner()
+	local slot = key .. "@" .. tostring(id)
+	while going[slot] do task.wait() end -- the same shape in another part of the model
+	if uploads[slot] then return uploads[slot] end
+	going[slot] = true
+	local ok, result = pcall(function()
+		local object = make()
+		local fine, value = pcall(patiently, "Roblox did not take " .. name, function()
+			local said, asset = AssetService:CreateAssetAsync(object, kind, { Name = string.sub(name, 1, 50), Description = "Made in Brick Foreman", CreatorId = id, CreatorType = who })
+			if said ~= Enum.CreateAssetResult.Success then return nil, tostring(said) .. " " .. tostring(asset or "") end
+			return asset, nil
+		end)
+		pcall(function() object:Destroy() end)
+		if not fine then error(value, 0) end
+		return value
+	end)
+	going[slot] = nil :: any
+	if not ok then error(result, 0) end
+	uploads[slot] = result :: any
+	table.insert(fresh, key .. ":" .. string.format("%d", result :: any))
+	if #fresh >= 10 then remember() end
+	return result :: any
+end
+-- Several at the same time. The first mistake ends it, once those under way are done.
+local function each(list: { any }, work: (any) -> ())
+	local at, open, wrong = 0, 0, nil :: any
+	local function hand()
+		open += 1
+		while at < #list and not wrong do
+			at += 1
+			local ok, err = pcall(work, list[at])
+			if not ok then wrong = wrong or err end
+		end
+		open -= 1
+	end
+	for _ = 2, math.min(AT_ONCE, #list) do task.spawn(hand) end
+	hand()
+	while open > 0 do task.wait() end
+	if wrong then error(wrong, 0) end
+end
+-- uploads: end
 local function editableMesh(d: any): any
 	local ok, mesh = pcall(function()
 		local m = AssetService:CreateEditableMesh()
@@ -482,7 +567,7 @@ local function surfaceOf(part: any, m: any, mark: string, pc: any, label: string
 	local look = Instance.new("SurfaceAppearance")
 	for kind, image in pairs(pc.maps) do
 		local asset = upload(image, label .. " " .. kind, Enum.AssetType.Image, function()
-			local d = must(get("/image", { game = mark, key = m.key, part = image }))
+			local d = ask("/image", { game = mark, key = m.key, part = image })
 			local im = AssetService:CreateEditableImage({ Size = Vector2.new(d.w, d.h) })
 			im:WritePixelsBuffer(Vector2.zero, Vector2.new(d.w, d.h), decode(d.rgba))
 			return im
@@ -498,41 +583,53 @@ end
 local function tellAdded(mark: string, ids: { string })
 	for i = 1, #ids, 40 do get("/added", { game = mark, ids = table.concat(ids, ",", i, math.min(#ids, i + 39)) }) end
 end
--- uploads everything first; the place only changes once all of it worked
-local function buildParts(m: any, mark: string, groups: { any }): { any }
-	local total, at, ids, made = 0, 0, {}, {}
-	local function count(g: any) total += #g.pieces for _, c in g.models do count(c) end end
-	for _, g in groups do count(g) end
-	for _, g in groups do
-		local model = arrange.build(g, function(pc)
-			at += 1
-			note = "Adding " .. m.name .. " (" .. at .. " of " .. total .. ")"
-			render()
-			local id = upload(pc.key, m.name .. " " .. pc.object, Enum.AssetType.Mesh, function() return editableMesh(must(get("/mesh", { game = mark, key = m.key, part = pc.key }))) end)
-			table.insert(ids, pc.key .. ":" .. string.format("%d", id))
-			local part = AssetService:CreateMeshPartAsync(Content.fromAssetId(id), { CollisionFidelity = (Enum.CollisionFidelity :: any)[pc.shape] })
-			surfaceOf(part, m, mark, pc, m.name .. " " .. pc.object)
-			return part
-		end)
-		table.insert(made, { group = g, model = model })
-	end
+local rest = 0 -- how many models come after this one
+-- Makes the part of every piece, several at the same time. The place only changes once all of it worked.
+local function partsOf(m: any, mark: string, list: { any }, label: (any) -> string): { [any]: any }
+	local made, done, ids = {}, 0, {}
+	recall()
+	local ok, err = pcall(each, list, function(pc)
+		local function shape(): number return upload(pc.key, label(pc), Enum.AssetType.Mesh, function() return editableMesh(ask("/mesh", { game = mark, key = m.key, part = pc.key })) end) end
+		local slot = pc.key .. "@" .. tostring((owner()))
+		local had = uploads[slot]
+		local id = shape()
+		local function part(): any return patiently(m.name, function() return AssetService:CreateMeshPartAsync(Content.fromAssetId(id), if pc.shape then { CollisionFidelity = (Enum.CollisionFidelity :: any)[pc.shape] } else {}), nil end) end
+		local fine, p = pcall(part)
+		if not fine then
+			if not had then error(p, 0) end
+			if uploads[slot] == had then uploads[slot] = nil :: any end -- it was uploaded once, but Roblox does not have it any more
+			id = shape()
+			p = part()
+		end
+		surfaceOf(p, m, mark, pc, label(pc))
+		made[pc] = p
+		table.insert(ids, pc.key .. ":" .. string.format("%d", id))
+		done += 1
+		progress("Adding " .. m.name .. " (" .. done .. " of " .. #list .. ")" .. (if rest > 0 then ", then " .. rest .. " more" else ""))
+	end)
+	pcall(remember)
+	if not ok then error(err, 0) end
 	tellAdded(mark, ids)
+	return made
+end
+local function buildParts(m: any, mark: string, groups: { any }): { any }
+	local list, made = {}, {}
+	local function collect(g: any) for _, pc in g.pieces do table.insert(list, pc) end for _, c in g.models do collect(c) end end
+	for _, g in groups do collect(g) end
+	local parts = partsOf(m, mark, list, function(pc) return m.name .. " " .. pc.object end)
+	for _, g in groups do table.insert(made, { group = g, model = arrange.build(g, function(pc) return parts[pc] end) }) end
 	return made
 end
 local function buildModel(m: any): any
 	local mark = ServerStorage:GetAttribute(MARK) :: string
+	progress("Adding " .. m.name)
 	local data = must(get("/model", { game = mark, key = m.key }))
 	if data.groups then return buildParts(m, mark, data.groups) end
-	local ids = {}
+	local parts = partsOf(m, mark, data.pieces, function(pc) return m.name .. " " .. pc.name end)
 	local model = Instance.new("Model")
 	model.Name = m.name
-	for i, pc in data.pieces do
-		note = "Adding " .. m.name .. " (" .. i .. " of " .. #data.pieces .. ")"
-		render()
-		local label = m.name .. " " .. pc.name
-		local id = upload(pc.key, label, Enum.AssetType.Mesh, function() return editableMesh(must(get("/mesh", { game = mark, key = m.key, part = pc.key }))) end)
-		table.insert(ids, pc.key .. ":" .. string.format("%d", id))
-		local part = AssetService:CreateMeshPartAsync(Content.fromAssetId(id))
+	for _, pc in data.pieces do
+		local part = parts[pc]
 		part.Name = pc.name
 		part.Anchored = true
 		part.CFrame = CFrame.new(pc.at[1], pc.at[2], pc.at[3])
@@ -542,10 +639,8 @@ local function buildModel(m: any): any
 		part.Transparency = pc.transparency
 		pcall(function() (part :: any).DoubleSided = pc.doubleSided end)
 		part:SetAttribute(PIECE, true)
-		surfaceOf(part, m, mark, pc, label)
 		part.Parent = model
 	end
-	tellAdded(mark, ids)
 	model.WorldPivot = CFrame.new() -- the model's own origin, usually the middle of its underside
 	model:SetAttribute(MODEL, m.key)
 	return model
@@ -554,7 +649,9 @@ local function addModels(list: { any })
 	if busy then return end
 	busy = true
 	local todo, failed = table.clone(list), nil
-	for _, m in todo do
+	table.sort(todo, function(a, b) return (a.size or 0) < (b.size or 0) end)
+	for i, m in todo do
+		rest = math.max(#todo, #waiting) - i
 		local ok, made = pcall(buildModel, m)
 		if ok then
 			refused[m.key] = nil
@@ -670,7 +767,8 @@ render = function()
 		return
 	end
 	row("TextLabel", if latest then latest.name else "Connecting", true)
-	if note ~= "" then row("TextLabel", note) elseif latest then row("TextLabel", "In sync. Work you approve goes in by itself. Save the place as usual.") end
+	line = nil
+	if note ~= "" then line = row("TextLabel", note) elseif latest then row("TextLabel", "In sync. Work you approve goes in by itself. Save the place as usual.") end
 	if #waiting > 0 then
 		local names, whole, others = {}, 0, 0
 		if auto then for _, m in waiting do if refused[m.key] and refused[m.key] ~= note then row("TextLabel", m.name .. " could not go in by itself: " .. refused[m.key]) end end end
@@ -708,10 +806,11 @@ render = function()
 			row("TextButton", "I have a copy, change my map").Activated:Connect(function() putMap(m) end)
 			row("TextButton", "Not now").Activated:Connect(function() sureMap = "" render() end)
 		else
-			row("TextLabel", "Approved, but not in this place yet. Nothing changes until you click.")
-			if not busy then
+			row("TextLabel", if nextMap and nextMap.name == m.name then "Goes into your map as soon as this model is done." else "Approved, but not in this place yet. Your map only changes when you click Put it in.")
+			if not (nextMap and nextMap.name == m.name) then
 				row("TextButton", "Put it in").Activated:Connect(function() sureMap = m.name render() end)
 				row("TextButton", "My map already has this").Activated:Connect(function()
+					if busy then note = "Click that again when the models are in." render() return end
 					record("Map change " .. m.name .. " is here", function()
 						local done = mapsDone()
 						done[m.name] = m.key
@@ -752,7 +851,7 @@ render = function()
 	end
 	row("TextButton", "Disconnect this place").Activated:Connect(function()
 		ServerStorage:SetAttribute(MARK, nil)
-		rev, latest, edited, waiting, changed, maps, missing, due, note = "", nil, {}, {}, {}, {}, {}, false, ""
+		rev, latest, edited, waiting, changed, maps, missing, due, note, nextMap = "", nil, {}, {}, {}, {}, {}, false, "", nil
 		render()
 	end)
 end
@@ -767,7 +866,8 @@ local function addByItself()
 	if not auto or busy or rounds < 3 then return end
 	local list = {}
 	for _, m in waiting do if not refused[m.key] and not m.owners and (m.others or 0) == 0 then table.insert(list, m) end end
-	if #list > 0 then addModels(list) end
+	table.sort(list, function(a, b) return (a.size or 0) < (b.size or 0) end)
+	if list[1] then addModels({ list[1] }) end -- one each round, so approved scripts still come in between
 end
 
 -- ------------------------------------------------------------------ main loop
@@ -813,6 +913,12 @@ tick = function()
 	findModels()
 	findMaps()
 	if before ~= rev .. note .. assumed .. "/" .. #changed .. "/" .. #waiting .. #edited .. "/" .. #missing .. "/" .. #maps then render() end
+	if nextMap and not busy then
+		local still = nil
+		for _, m in maps do if m.name == nextMap.name and m.key == nextMap.key then still = m end end
+		nextMap = nil
+		if still then putMap(still) else render() end
+	end
 	if v then addByItself() end
 end
 

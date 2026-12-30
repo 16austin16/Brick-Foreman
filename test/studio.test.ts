@@ -63,7 +63,7 @@ test('the plugin keeps a place in step with the approved game and never takes aw
   const cone = model({ node: { translation: [0, 0, 0] } }), textured = model({ texture: true }), older = model({ node: { translation: [0, 2, 0] } });
   const app: Record<string, any> = {
     fetch: async (url: string, key: string) => { requests++; try { const r = await fetch(url, { headers: { 'X-Game-Maker-Key': key } }); return `${r.status}\n${await r.text()}`; } catch { return ''; } },
-    encode: encodeURIComponent, auto: (on: boolean) => { x.auto.on = on; return ''; }, note: () => s.state().connected.map((c) => c.note).join(), requests: () => String(requests),
+    encode: encodeURIComponent, forget: () => { rmSync(join(x.root, 'data', 'uploads-user-42.json')); return ''; }, auto: (on: boolean) => { x.auto.on = on; return ''; }, note: () => s.state().connected.map((c) => c.note).join(), requests: () => String(requests),
     write: async (f: string, t: string) => { put(f, t); await commitAll(dir, 'w'); return ''; }, remove: async (f: string) => { rmSync(join(dir, f)); await commitAll(dir, 'r'); return ''; },
     place: async (t: string) => { put('Assets/Placements.json', t); await commitAll(dir, 'pl'); return ''; },
     project: async (name: string, y: number) => { project.tree.Workspace[name] = { $className: 'Part', $properties: { Size: [1, y, 1], Anchored: true } }; put('default.project.json', JSON.stringify(project)); await commitAll(dir, 'p'); return ''; },
@@ -92,6 +92,35 @@ return if ok then "fine" else err`;
   assert.equal(Array.isArray(result) ? result[0] : result, 'fine');
 });
 
+test('shapes go to Roblox several at a time, each one once, and slower when Roblox asks for that', async () => {
+  const part = /-- uploads: start\n([\s\S]*?)-- uploads: end/.exec(read('../server/studio-plugin.luau').replaceAll('\r', ''))![1], lua = await LuauState.createAsync({});
+  const out = await (lua.loadstring(`local clock, inside, pending = 0, false, {}
+local function step() for i = #pending, 1, -1 do local co = pending[i] inside = true local ok, err = coroutine.resume(co) inside = false assert(ok, err) if coroutine.status(co) == "dead" then table.remove(pending, i) end end end
+local task = { wait = function(n) if inside then local till = clock + (n or 0.01) repeat coroutine.yield() until clock >= till else clock += 0.01 local till = clock + (n or 0) - 0.01 step() while clock < till do clock += 0.01 step() end end end,
+  spawn = function(f) local co, was = coroutine.create(f), inside inside = true local ok, err = coroutine.resume(co) inside = was assert(ok, err) if coroutine.status(co) ~= "dead" then table.insert(pending, co) end end }
+local os = { clock = function() return clock end }
+local calls, now, most, at, script, kept, said = {}, 0, 0, {}, {}, { ids = { old = 7 } }, {}
+local plugin = { GetSetting = function() return nil end }
+local Enum = { CreatorType = { Group = "Group" }, AssetCreatorType = { Group = "G", User = "U" }, CreateAssetResult = { Success = "Success" } }
+local game = { CreatorType = "User", CreatorId = 0 }
+local StudioService, ServerStorage, MARK = { GetUserId = function() return 42 end }, { GetAttribute = function() return "m" end }, "x"
+local function progress(t) table.insert(said, t) end
+local function get(path, q) if q.ids then for one in string.gmatch(q.ids, "[^,]+") do local k, v = string.match(one, "(.+):(%d+)") kept.ids[k] = tonumber(v) end return { ok = true } end return { ids = table.clone(kept.ids) } end
+local AssetService = { CreateAssetAsync = function(_, o, kind, p) now += 1 most = math.max(most, now) table.insert(at, clock) task.wait(1) now -= 1 local bad = script[o.key] or table.remove(script, 1) script[o.key] = nil if bad == "error" then error("HTTP 429 (Too Many Requests)") elseif bad then return bad, nil end table.insert(calls, o.key) return "Success", 1000 + #calls end }
+${part}
+local function make(k) return function() return { key = k, Destroy = function() end } end end
+local function run(list) return pcall(each, list, function(k) upload(k, k, "Mesh", make(k)) end) end
+recall()
+local list = {} for i = 1, 20 do list[i] = "shape" .. i end list[21], list[22], list[23] = "shape1", "shape1", "old"
+assert(run(list)) remember() assert(most == 6, "six at a time: " .. most) assert(#calls == 20, "once each: " .. #calls) assert(clock < 6, "took " .. clock) assert(kept.ids.shape20 and kept.ids.old == 7 and uploads["old@42"] == 7, "the app keeps them")
+-- Roblox asks to slow down: all wait, nothing is lost
+local n, before = #calls, clock script = { "error" } list = {} for i = 1, 12 do list[i] = "more" .. i end at = {} assert(run(list)) assert(#calls == n + 12, "all of them in the end") assert(clock - before > 15 and clock - before < 25, "waited " .. clock - before) assert(string.find(said[1], "slow down"), said[1])
+-- once more after a failure on the way, never after a no, and the ones under way are still remembered
+n = #calls script = { "UploadFailed" } assert(run({ "again" })) assert(#calls == n + 1)
+script = { "ModerationRejected" } local tries = #at local ok, err = run({ "bad" }) assert(not ok and string.find(err, "Roblox did not take bad: ModerationRejected"), err) assert(#at == tries + 1, "asked once") assert(uploads["bad@42"] == nil and going["bad@42"] == nil)
+script = { bad = "ModerationRejected" } ok = run({ "bad", "good1", "good2" }) remember() assert(not ok and kept.ids.good1 and kept.ids.good2, "kept") assert(now == 0 and #pending <= 5, "none left behind")
+return "fine"`, 'uploads', true) as any)(); assert.equal(Array.isArray(out) ? out[0] : out, 'fine');
+});
 test('only our plugin can read the games, and it can only read', async () => {
   const x = await setup(47_892), s = await x.open(); s.install(); const key = readFileSync(join(x.root, 'plugins', 'BrickForeman.lua'), 'utf8').match(/KEY = "(\w+)"/)![1], at = 'http://localhost:47892/games';
   const code = async (headers: Record<string, string>, method = 'GET') => (await fetch(at, { headers, method })).status;
