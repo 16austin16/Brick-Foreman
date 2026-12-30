@@ -73,7 +73,7 @@ test('approve puts exactly the reviewed version in the game, then starts what de
   const game = await x.engine.createGame('Test One'), a = x.add(game.id, 'First'), b = x.add(game.id, 'Second', [a]);
   await x.until(a, 'review');
   assert.equal(existsSync(join(game.path, 'src/shared/A.luau')), false, 'nothing in the game before approval');
-  assert.equal(x.engine.task(b).status, 'queued');
+  assert.equal(x.engine.task(b).status, 'queued'); for (let i = 0; i < 200 && x.engine.busy(); i++) await new Promise((r) => setTimeout(r, 10)); assert.equal(x.engine.resting(), true, 'what waits for the owner\'s approval, and what waits behind it, does not keep the PC on'); const free = x.add(game.id, 'Free'); assert.equal(x.engine.resting(), false, 'what can start does'); await x.until(free, 'review');
   assert.equal((await x.engine.decide(x.pending(a).id, 'approve', '')).outcome, 'approved');
   assert.equal(readFileSync(join(game.path, 'src/shared/A.luau'), 'utf8'), 'return 1\n');
   assert.equal(existsSync(x.engine.dir(a)), false); await clean(game.path);
