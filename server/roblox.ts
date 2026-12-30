@@ -1,3 +1,4 @@
+import { restartNote } from './restartnote.ts';
 import { gunzipSync } from 'node:zlib';
 import type { Entry, Where } from './savedata.ts';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
@@ -193,9 +194,10 @@ export function roblox({ db, dataDir, build, changed, animations: motions, untou
       const before = saved(game(id)).pushed?.at; await this.push(id, true); const p = saved(game(id)).pushed; if (!p || p.at === before) throw new Error(problem.get(id) || 'It did not arrive on Roblox.'); return { version: p.version, was: false };
     },
     /** Restarts the servers players are in. Nothing of the game changes. minutes 0: at once. */
-    async restart(id: number, { all, minutes }: { all: boolean; minutes: number }) {
+    async restart(id: number, { all, minutes, message }: { all: boolean; minutes: number; /** For the players. Roblox passes it on only when they get time to finish. */ message?: string }) {
+      const note = minutes ? restartNote(message) : '';
       const { universe } = saved(game(id)); if (!universe) throw new Error('This game is not on Roblox yet'); if (!key) throw new Error('Save a Roblox API key first'); if (!Number.isInteger(minutes) || minutes < 0 || minutes > 60) throw new Error('Choose between 1 and 60 minutes');
-      await call('restart the servers', 'POST', `/cloud/v2/universes/${universe}:restartServers`, { closeAllVersions: all === true, bleedOffServers: minutes > 0, ...(minutes ? { bleedOffDurationMinutes: minutes } : {}) });
+      await call('restart the servers', 'POST', `/cloud/v2/universes/${universe}:restartServers`, { closeAllVersions: all === true, bleedOffServers: minutes > 0, ...(minutes ? { bleedOffDurationMinutes: minutes } : {}), ...(note ? { attributes: { message: note } } : {}) });
     },
     async page(id: number): Promise<RobloxPage> {
       const g = game(id), s = saved(g), from = studioPlace(g), mine = (x: string): Art => ({ id: x, url: x.startsWith('file:') ? `/art/${id}/${x.slice(5)}` : null });

@@ -1770,6 +1770,13 @@ export class Engine extends EventEmitter {
     if (tell) this.notifyLead(gameId, `[App] The owner added their saved model "${m.name}" to the game, as ReplicatedStorage.Models.${m.file}.`);
     return m.file;
   }
+  /** Several at once, with one note about all of them. Says for each what happened. */
+  async useModels(gameId: number, ids: string[]): Promise<{ added: Record<string, string>; failed: Record<string, string> }> {
+    this.game(gameId); const added: Record<string, string> = {}, failed: Record<string, string> = {}, said: string[] = [];
+    for (const id of new Set(ids)) try { const name = this.models.get(id).name; added[id] = await this.useModel(gameId, id, false); said.push(`"${name}" as ${added[id]}`); } catch (e: any) { failed[id] = e.message; }
+    if (said.length) this.notifyLead(gameId, `[App] The owner added ${said.length === 1 ? 'a saved model' : `${said.length} saved models`} to the game, in ReplicatedStorage.Models: ${said.join(', ')}.`);
+    return { added, failed };
+  }
   listStudies(): Study[] { return [...this.studies.values()].map(({ handle: _, ...s }) => s); }
   /** A read-only agent works out how something in an existing project is made and saves it as a style. */
   study(folder: string, about: string) {

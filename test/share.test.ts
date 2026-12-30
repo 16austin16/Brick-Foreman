@@ -98,7 +98,10 @@ test('something shared is seen by an admin only, who approves it or denies it wi
   assert.throws(() => lib.cover('crate', '../model.json'), /no longer there/); lib.cover('crate', '02.jpg'); assert.deepEqual(lib.change('crate', { name: 'Crate', about: 'A crate' }).pictures, ['02.jpg', '01.png'], 'also after an edit');
   const chosen = await send(bob, 'model-crate'); assert.deepEqual(chosen.files.filter((f) => /^picture/.test(f.name)).map((f) => f.name), ['picture-1.jpg', 'picture-2.png']); await bob.up.takeBack(chosen.id); rmSync(join(bob.m, 'pictures', '02.jpg'));
   const mine = await send(bob, 'model-crate'); assert.equal(mine.status, 'pending'); assert.doesNotMatch(JSON.stringify(mine), /private\.txt|Secret game/);
-  await assert.rejects(bob.up.share('model-crate'), /already shared/); assert.deepEqual((await eve.up.list()).waiting, []); assert.equal((await eve.a.ask('/shares/waiting')).status, 403);
+  await assert.rejects(bob.up.share('model-crate'), /already shared/);
+  // One of several: whoever sends them hears what went wrong, and the next one can go.
+  const late = await bob.up.share('style-low-poly', undefined, true); await assert.rejects(bob.up.share('style-low-poly'), /being shared already/); assert.equal(await late.done, ''); await bob.up.takeBack((await bob.up.list()).mine.find((x) => x.kind === 'style')!.id);
+  assert.match(await (await bob.up.share('style-low-poly', { id: 999999, name: 'Nobody' }, true)).done, /./); assert.equal((await bob.up.list()).sending, null); assert.deepEqual((await eve.up.list()).waiting, []); assert.equal((await eve.a.ask('/shares/waiting')).status, 403);
   for (const [path, o] of [[`/shares/${mine.id}/files/model.glb`, {}], [`/shares/${mine.id}`, { method: 'DELETE' }], [`/shares/${mine.id}/done`, { method: 'POST' }]] as [string, RequestInit][]) assert.equal((await eve.a.ask(path, o)).status, 404);
   assert.equal((await fetch(`${at}/shares/${mine.id}/files/model.glb`)).status, 401); for (const x of [bob, eve]) assert.equal((await x.a.ask(`/shares/${mine.id}/verdict`, { method: 'POST', body: '{"verdict":"approve"}' })).status, 403);
   assert.equal((await bob.a.ask(`/shares/${mine.id}/files/model.glb`, { method: 'PUT', body: new Uint8Array(PNG) })).status, 404, 'nothing can be swapped once it waits');

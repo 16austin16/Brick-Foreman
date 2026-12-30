@@ -28,6 +28,7 @@ import { studio } from './studio.ts';
 import { trends } from './trends.ts';
 import type { PlanLimit } from './usage.ts';
 import { reminders } from './reminders.ts';
+import { hearsRestarts } from './restartnote.ts';
 import { releases } from './releases.ts';
 import { powerOff } from './poweroff.ts';
 import { preload } from './preload.ts';
@@ -139,7 +140,7 @@ const routes: [string, RegExp, Handler][] = [
   ['POST', /^\/api\/share\/sign-in$/, async (q) => { const way = (await body(q)).way; if (way !== 'github' && way !== 'discord') throw new UserError('Unknown account'); const url = await sharing.start(way).catch((e) => { throw new UserError(e.message); }); if (process.send) { process.send({ browse: url }); return {}; } return { url }; }],
   ['GET', /^\/api\/shares$/, () => wrapAsync(() => shared.list())],
   ['GET', /^\/api\/shares\/parcel$/, (_q, _r, _i, url) => wrapAsync(() => shared.parcel(url.searchParams.get('item') ?? ''))],
-  ['POST', /^\/api\/shares$/, async (q) => { const b = await body(q); const p = b.person; if (p !== undefined && (!Number.isInteger(p?.id) || typeof p.name !== 'string')) throw new UserError('Choose a person first'); await wrapAsync(() => shared.share(text(b.item), p && { id: p.id, name: p.name.slice(0, 60) })); return {}; }],
+  ['POST', /^\/api\/shares$/, async (q) => { const b = await body(q); const p = b.person; if (p !== undefined && (!Number.isInteger(p?.id) || typeof p.name !== 'string')) throw new UserError('Choose a person first'); const { done } = await wrapAsync(() => shared.share(text(b.item), p && { id: p.id, name: p.name.slice(0, 60) }, b.wait === true)); if (b.wait === true) { const bad = await done; if (bad) throw new UserError(bad); } return {}; }],
   ['GET', /^\/api\/public$/, (_q, _r, _i, url) => wrapAsync(() => shared.everyone(url.searchParams.get('find') ?? '', url.searchParams.get('kind') ?? '', url.searchParams.get('before') ?? ''))],
   ['GET', /^\/api\/shares\/people$/, (_q, _r, _i, url) => wrapAsync(() => shared.people(url.searchParams.get('name') ?? ''))],
   ['POST', /^\/api\/shares\/(stop|let-go|unblock|report|keep)$/, async (q, _r, _i, url) => {
@@ -170,6 +171,7 @@ const routes: [string, RegExp, Handler][] = [
     if (q.headers['content-type'] !== 'image/jpeg') throw new UserError('That is not a JPG picture');
     const parts: Buffer[] = []; let size = 0; for await (const c of q) { size += c.length; if (size > 3e6) throw new UserError('That picture is too big'); parts.push(c); } if (size < 100) throw new UserError('That is not a JPG picture'); return engine.keepDrawn(url.pathname.slice(-20), Buffer.concat(parts));
   }],
+  ['POST', /^\/api\/games\/(\d+)\/library\/use-many$/, async (q, _r, id) => { const { items } = await body(q); if (!Array.isArray(items) || !items.length || items.length > 500) throw new UserError('Choose some models first'); return engine.useModels(id, items.map(text)); }],
   ['GET', /^\/api\/games\/(\d+)\/library$/, (_q, _r, id) => engine.gameLibrary(id)],
   ['POST', /^\/api\/games\/(\d+)\/library\/(save|use)$/, async (q, _r, id, url) => { const item = text((await body(q)).item); return url.pathname.endsWith('save') ? { saved: await engine.keep(id, item) } : { file: await engine.useModel(id, item).catch((e) => { throw new UserError(e.message); }) }; }],
   ['POST', /^\/api\/styles$/, async (q) => {
@@ -215,7 +217,8 @@ const routes: [string, RegExp, Handler][] = [
   ['GET', /^\/api\/games\/(\d+)\/roblox\/store$/, (_q, _r, id, url) => onRoblox.store(id, url.searchParams.has('fresh')).catch((e) => { throw new UserError(e.message); })],
   ['GET', /^\/api\/games\/(\d+)\/numbers$/, (_q, _r, id, url) => onRoblox.numbers(id, url.searchParams.has('fresh')).catch((e) => { throw new UserError(e.message); })],
   ['POST', /^\/api\/games\/(\d+)\/roblox\/sell$/, async (q, _r, id) => { const b = await body(q); return onRoblox.sell(id, b).catch((e) => { throw new UserError(e.message); }); }],
-  ['POST', /^\/api\/games\/(\d+)\/roblox\/restart$/, async (q, _r, id) => { const b = await body(q); await wrapAsync(() => onRoblox.restart(id, { all: b.all === true, minutes: Number(b.minutes) || 0 })); return {}; }],
+  ['POST', /^\/api\/games\/(\d+)\/roblox\/restart$/, async (q, _r, id) => { const b = await body(q); await wrapAsync(() => onRoblox.restart(id, { all: b.all === true, minutes: Number(b.minutes) || 0, message: b.message })); return {}; }],
+  ['GET', /^\/api\/games\/(\d+)\/roblox\/restart-note$/, (_q, _r, id) => ({ shown: hearsRestarts(engine.game(id).path) })],
   ['GET', /^\/api\/roblox-owners$/, (_q, _r, _i, url) => onRoblox.owners(url.searchParams.has('fresh')).catch((e) => { throw new UserError(e.message); })],
   ['GET', /^\/api\/game-icons$/, () => onRoblox.icons()],
   ['POST', /^\/api\/games\/(\d+)\/roblox\/(link|unlink|save|push|picture|owner|animate)$/, async (q, _r, id, url) => {

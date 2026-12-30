@@ -19,10 +19,10 @@ A Windows app for making Roblox games with a team of AI agents. You talk to an o
 - **Character animations:** agents make new ones for players and NPCs, and you put them on Roblox with one click.
 - **Creator Store:** if you turn it on, agents may use free models and sounds. Every script is taken out of a model first.
 - **Import a game** you already have, from its folder or from a Claude Code or Codex session. The folder is backed up and the backup is checked first.
-- **Library:** keep models, and ways of making things, to use in any game.
+- **Library:** keep models, and ways of making things, to use in any game. Tick several to save, add, share or remove them together.
 - **Public library:** look through what others shared and save it to your own library, no account needed. Sign in with GitHub or Discord to share something yourself. An admin looks at it first.
 - **Share with a friend:** type their GitHub or Discord username, and they find it under **Shared with me**. Nobody else sees it.
-- **Roblox page:** title, description, icon and images, and a button that publishes to your account or a group. The orchestrator can read the page too, and you can right-click any picture to copy it. Restart the servers from there, or plan an update: it publishes and restarts the servers at a time you choose, once, every day or every week, while the app is open. If you build the game in its place on Roblox, what you last saved there goes out.
+- **Roblox page:** title, description, icon and images, and a button that publishes to your account or a group. The orchestrator can read the page too, and you can right-click any picture to copy it. Restart the servers from there, or plan an update: it publishes and restarts the servers at a time you choose, once, every day or every week, while the app is open. You can add a message for the players in those servers, which a script in your game shows them. If you build the game in its place on Roblox, what you last saved there goes out.
 - **Numbers:** how your published game is doing, from Roblox: players, how many come back, sales, where new players leave, and what to fix first.
 - **Trending:** live Roblox charts with graphs of how many people play each game, to help you come up with an idea.
 - **Usage:** what each agent and game used of your plan. With both a Claude and a ChatGPT plan signed in, the other one takes over when one is used up, and hands back when it returns. You can also let agents stop at a percentage you set, to keep some for yourself.

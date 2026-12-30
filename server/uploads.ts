@@ -89,19 +89,20 @@ export function uploads(d: { ask: Ask; user: () => ShareUser | null; models: Mod
       const p = pack(item), words = [p.about.name, p.about.about, p.about.guide, ...('tags' in p.about ? p.about.tags! : [])].join('\n');
       return { files: p.files.map(({ label, size }) => ({ label, size })), bytes: p.files.reduce((n, f) => n + f.size, 0), personal: [...new Set(words.match(/[A-Za-z]:\\(?:[^\\"'`<>|\n]+\\)*[^\\\s"'`<>|]+|[\w.+-]+@[\w-]+\.[\w.]+/g) ?? [])].slice(0, 6) };
     },
-    /** Starts sending; how far it is shows in list(). With a friend it goes to them only, and nobody looks at it first. */
-    async share(item: string, friend?: { id: number; name: string }) {
-      signedIn(); const had = friend && [...known.values()].find((s) => s.direct && s.status === 'direct' && s.ref === pack(item).about.ref); if (friend && had) { await post(`/shares/${had.id}/people`, { person: friend.id }); d.changed(); return { done: Promise.resolve() }; }
+    /** Starts sending; how far it is shows in list(). With a friend it goes to them only, and nobody looks at it first.
+     * done says what went wrong, or nothing. waits: whoever asked hears it from there, so it is not kept for list(). */
+    async share(item: string, friend?: { id: number; name: string }, waits = false): Promise<{ done: Promise<string> }> {
+      signedIn(); const had = friend && [...known.values()].find((s) => s.direct && s.status === 'direct' && s.ref === pack(item).about.ref); if (friend && had) { await post(`/shares/${had.id}/people`, { person: friend.id }); d.changed(); return { done: Promise.resolve('') }; }
       if (sending && !sending.error) throw new Error('Something is being shared already. Wait until it is done.');
       const p = pack(item), now: Sending = sending = { item, ...(friend ? { person: friend.name } : {}), sent: 0, total: p.files.reduce((n, f) => n + f.size, 0), error: '' }; let id = '';
       try { id = ((await (await post('/shares', { ...p.about, ...(friend ? { direct: true } : {}), files: p.files.map(({ name, size, sha256, as }) => ({ name, size, sha256, as })) })).json()) as { id: string }).id; } catch (e) { sending = null; throw e; }
       d.changed();
       return { done: (async () => {
-        try {
+        let bad = ''; try {
           for (const f of p.files) { await call(`/shares/${id}/files/${f.name}`, { method: 'PUT', body: new Uint8Array(readFileSync(f.path)) }, 20 * 60_000); now.sent += f.size; d.changed(); }
           await post(`/shares/${id}/done`, friend ? { person: friend.id } : {}); sending = null;
-        } catch (e: any) { now.error = e.message; await call(`/shares/${id}`, { method: 'DELETE' }).catch(() => {}); }
-        d.changed();
+        } catch (e: any) { if (waits) sending = null; else now.error = e.message; bad = e.message; await call(`/shares/${id}`, { method: 'DELETE' }).catch(() => {}); }
+        d.changed(); return bad;
       })() };
     },
     clear() { if (sending?.error) sending = null; d.changed(); },

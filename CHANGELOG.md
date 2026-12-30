@@ -2,6 +2,8 @@
 
 ## Next version
 
+- The library has check boxes, so you can save, add to a game, share, approve or remove several things at once.
+- When you restart the servers, now or with a planned update, you can write a message for the players in them.
 - The Studio panel shows the file name of each map change, such as 01-CityHill, next to what it does.
 - Fixed: picking another test player while Studio was still open could keep the save of the one before.
 
