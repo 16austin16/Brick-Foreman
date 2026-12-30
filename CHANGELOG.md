@@ -4,6 +4,8 @@
 
 - After a merge, the Reviewer only checks the files the merge touched, not the whole work again.
 - Modelers give every new model tags, and the library search looks through them. You can change the tags of a saved model under Edit.
+- Older models can get tags too: ask the orchestrator to tag them.
+- The search on the Public page finds models by their tags, with the words in any order.
 - Modelers work faster with the next version of Vertex Forge: they build, measure and take pictures in groups instead of one at a time.
 - Closed a gap: a material could be given a picture from outside the project folder.
 

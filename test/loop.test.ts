@@ -683,6 +683,14 @@ test('a model is only handed in with its editable file, and the library keeps th
   assert.deepEqual([x.engine.models.change(m.id, { name: 'Cup', about: '' }).tags!.length, x.engine.models.change(m.id, { name: 'Cup', about: '', tags: ['Tea', ' '] }).tags], [3, ['tea']]); assert.equal(readFileSync(x.engine.models.source(m.id), 'utf8'), 'the same');
 });
 
+test('the orchestrator can tag models that were there before, in the game and in the library', async () => {
+  const x = setup(async () => {}), game = await x.engine.createGame('Older', undefined, 'Hi'), put = (n: string) => { const at = join(game.path, 'Assets/Models', n, `${n}.glb`); mkdirSync(dirname(at), { recursive: true }); writeFileSync(at, `${GLB}${n}`, 'latin1'); }; put('Bench'); put('Oak Tree');
+  const id = await x.engine.keep(game.id, 'model-Bench'), key = `saved/${id.slice(6)}`, tag = async (models: object[]) => String(await x.runs[0].tools.find((t) => t.name === 'tag_models')!.run({ models }));
+  const all = await tag([]); assert.match(all, /^3 without tags/); for (const l of ['- Bench (Assets/Models/Bench)', '- Oak Tree (Assets/Models/Oak Tree)', `- ${key}: Bench.`]) assert.ok(all.includes(l), l);
+  const some = await tag([{ model: 'Oak Tree', tags: ['Tree', 'plant'] }, { model: key, tags: ['seat'] }, { model: 'Nope', tags: ['x'] }, { model: 'Bench', tags: ['<>'] }]); assert.match(some, /^2 tagged\.\nNot tagged[^\n]*: Nope, Bench\.\n1 without tags[^]*- Bench /);
+  assert.deepEqual((await x.engine.gameLibrary(game.id)).filter((i) => i.kind === 'model').map((i) => [i.id, i.tags]), [['model-Bench', ['seat']], ['model-Oak Tree', ['tree', 'plant']]], 'a model without its own shows those of its saved copy'); assert.deepEqual([x.engine.models.get(id.slice(6)).name, x.engine.models.get(id.slice(6)).tags], ['Bench', ['seat']]);
+  assert.equal(await tag([{ model: 'Bench', tags: ['bench'] }]), '1 tagged.\nEvery model has tags.');
+});
 test('an agent that cannot do it stops with its reason, and goes on when it gets what is missing', async () => {
   let turn = 0; const x = setup(async (o, use) => { turn++; if (turn === 1) { await use('cannot_do', { why: 'No tool here can load photos.' }); return; } if (turn === 2) { o.onEvent({ kind: 'text', text: 'I looked, but\n\nthere is nothing.' }); return; } write(o, 'a.txt', 'x'); await use('submit_for_review', SUB); }), game = await x.engine.createGame('Stop', undefined, ''), a = x.add(game.id, 'Photos');
   await x.until(a, 'stopped'); assert.equal(x.engine.task(a).line, 'Could not do it: No tool here can load photos.'); assert.equal(x.engine.task(a).error, null); assert.match(x.db.get<any>('SELECT unread FROM games WHERE id=?', game.id).unread, /stopped, because it cannot do this: No tool here can load photos\./, 'the orchestrator hears why');
