@@ -74,6 +74,8 @@ export interface Pause { provider: Provider; until: number; /** False: nobody sa
 const RULES = '[App] What is settled about the game changed.';
 const PLAN: Record<Provider, string> = { claude: 'Claude', codex: 'ChatGPT' };
 const WAITS = 'Waits for your usage to reset, then goes on by itself', SOON = 15 * 60_000;
+/** The line of a stopped task whose version was handed in, but not checked yet. Resuming it starts the check, not its agent. */
+const HELD = 'Paused before the Reviewer was done. Resume it to go on with the check';
 const signedOutOf = (e?: string): Provider | null => e === SIGNED_OUT ? 'claude' : e === SIGNED_OUT_CODEX ? 'codex' : null;
 type Live = { handle: RunHandle; since: number; checking?: boolean };
 /** After this many returns by the Reviewer in a row, the owner decides. */
@@ -547,22 +549,22 @@ export class Engine extends EventEmitter {
           if (role === 'modeler' && t.role !== 'modeler' && t.careful && !t.brief.includes(PICS)) throw new Error('A complicated model needs pictures of the real thing. Create a new task with references instead.');
           const live = this.live.get(id); if (!live && this.starting.has(id)) throw new Error('It is starting right now. Try again in a moment.');
           // An unknown provider makes the next run a new conversation, which gets the files, the brief and what was said.
-          const f: Partial<Task> = { role, kind: kind?.id ?? null, provider: '', status: t.status === 'stopped' ? 'stopped' : 'queued', error: null, line: t.status === 'stopped' ? `Stopped. ${to} goes on with it` : `${to} goes on with it` };
+          const f: Partial<Task> = { role, kind: kind?.id ?? null, provider: '', status: t.status === 'stopped' ? 'stopped' : 'queued', error: null, line: t.line === HELD ? HELD : t.status === 'stopped' ? `Stopped. ${to} goes on with it` : `${to} goes on with it` };
           this.event(t, 'orchestrator', `Handed over from ${from} to ${to}.${note ? ` ${note}` : ''}`); this.more.delete(id);
           if (live) { this.moving.set(id, f); live.handle.stop(); return `${from} is being stopped. ${to} then goes on with the files of task ${id}.`; }
           if (note && !t.session_id) f.inbox = JSON.stringify([...JSON.parse(t.inbox), `Message from the orchestrator: ${note}`]); // there is no earlier conversation that would bring it
           this.setTask(id, f); setImmediate(() => this.tick()); return `${to} has task ${id} now, with its files. ${t.status === 'stopped' ? 'It is stopped; use resume_agents when it should go on.' : 'It goes on when an agent is free.'}`;
         } },
-      { name: 'pause_agents', description: 'Stop agents for now, when the owner asks for it, for example before they restart the app or to save usage. Their files and conversations are kept. Tasks that wait their turn are held too, so no other one starts instead. Work that is being checked, or that waits for the owner, is left alone.', schema: { ids: ids.default([]).describe('Tasks. Leave out for all of this game') },
+      { name: 'pause_agents', description: 'Stop agents for now, when the owner asks for it, for example before they restart the app or to save usage. Their files and conversations are kept. Tasks that wait their turn are held too, so no other one starts instead. The Reviewer is stopped as well; its check starts again when the task is resumed. Work that waits for the owner is left alone.', schema: { ids: ids.default([]).describe('Tasks. Leave out for all of this game') },
         run: ({ ids: want }) => {
-          const all = (want.length ? (want as number[]).map(mine) : db.all<Task>('SELECT * FROM tasks WHERE game_id=? ORDER BY id', gameId)).filter((t) => ['queued', 'running'].includes(t.status)).sort((a, b) => Number(a.status === 'running') - Number(b.status === 'running')); if (!all.length) return 'None of them works or waits its turn.';
-          for (const t of all) this.stop(t.id, 'orchestrator'); const of = (s: string) => all.filter((t) => t.status === s).map((t) => t.id).join(', ');
-          return `Paused: ${of('running') || 'none that worked'}${of('queued') ? `. Held, before they started or went on: ${of('queued')}` : ''}. Give these numbers to resume_agents when the owner wants them to go on.`;
+          const all = (want.length ? (want as number[]).map(mine) : db.all<Task>('SELECT * FROM tasks WHERE game_id=? ORDER BY id', gameId)).filter((t) => ['queued', 'running', 'checking'].includes(t.status)).sort((a, b) => Number(a.status === 'running') - Number(b.status === 'running')); if (!all.length) return 'None of them works or waits its turn.';
+          for (const t of all) if (t.status === 'checking') this.holdCheck(t.id); else this.stop(t.id, 'orchestrator'); const of = (s: string) => all.filter((t) => t.status === s).map((t) => t.id).join(', ');
+          return `Paused: ${of('running') || 'none that worked'}${of('queued') ? `. Held, before they started or went on: ${of('queued')}` : ''}${of('checking') ? `. Were with the Reviewer, whose check starts again when they are resumed: ${of('checking')}` : ''}. Give these numbers to resume_agents when the owner wants them to go on.`;
         } },
       { name: 'resume_agents', description: 'Let stopped or failed tasks go on where they were, when the owner wants that.', schema: { ids: ids.min(1) },
         run: ({ ids: want }) => { const out = (want as number[]).map((id) => { mine(id); try { this.resume(id); return `${id} goes on`; } catch (e: any) { return `${id}: ${e.message}`; } }); return out.join('\n'); } },
       { name: 'list_tasks', description: 'All tasks of this game with their status.', schema: {},
-        run: () => db.all<Task>('SELECT * FROM tasks WHERE game_id=? ORDER BY id', gameId).map((t) => `${t.id} [${t.status}] ${t.kind ?? t.role}: ${t.title}${t.depends_on !== '[]' ? ` (needs ${t.depends_on})` : ''}${t.urgent && t.status === 'queued' ? ' (goes first)' : ''}`).join('\n') || 'No tasks yet.' },
+        run: () => db.all<Task>('SELECT * FROM tasks WHERE game_id=? ORDER BY id', gameId).map((t) => `${t.id} [${t.status}] ${t.kind ?? t.role}: ${t.title}${t.depends_on !== '[]' ? ` (needs ${t.depends_on})` : ''}${t.urgent && t.status === 'queued' ? ' (goes first)' : ''}${t.status === 'stopped' && t.line === HELD ? ' (handed in; its check is paused)' : ''}`).join('\n') || 'No tasks yet.' },
       { name: 'get_task', description: 'Brief, review summaries and owner notes of one task.', schema: { id: z.number().int() },
         run: ({ id }) => { const t = mine(id); return JSON.stringify({ title: t.title, agent: t.kind ?? t.role, status: t.status, brief: t.brief, error: t.error,
           versions: db.all<Review>('SELECT * FROM reviews WHERE task_id=? ORDER BY id', id).map((r) => ({ version: r.version, status: r.status, summary: r.summary, details: r.details || undefined, ownerNote: r.note, makersNotes: r.method })) }, null, 1); } },
@@ -937,7 +939,7 @@ export class Engine extends EventEmitter {
       const move = this.moving.get(t.id), tooLate = !!move && (run.submitted || !!run.already || !!waiting); this.moving.delete(t.id);
       if (now.status === 'running') {
         if (move && !tooLate) Object.assign(f, move);
-        else if (r.stopped && !tooLate) Object.assign(f, { status: 'stopped', line: 'Stopped' });
+        else if (r.stopped && !tooLate) Object.assign(f, { status: 'stopped', line: run.submitted && !waiting && !box.length && this.settings.get().review ? HELD : 'Stopped' });
         else if (r.lost && unread) { Object.assign(f, { status: 'queued', session_id: t.session_id, provider: '', line: 'Starting again from what is saved' }); this.event(t, 'start', 'Its old conversation is no longer on this PC, so it carries on from its files and your messages'); }
         else if (r.error && r.limit) { const next = this.maker(now).ai, goes = !this.paused(next); Object.assign(f, { status: 'queued', line: goes ? `Goes on with ${PLAN[next.provider]}` : WAITS }); this.event(t, 'step', goes ? `Your ${this.spent(provider)}, so it goes on with ${PLAN[next.provider]} from the files and what was said` : `Your ${this.spent(provider)}. Its files and conversation are kept, and it goes on by itself when the usage is back`); }
         else if (onward) { this.more.set(t.id, (this.more.get(t.id) ?? 0) + 1); Object.assign(f, { status: 'queued', line: 'Goes on with new steps' }); this.event(t, 'step', 'This is a long task, so it goes on with new steps'); }
@@ -1198,14 +1200,14 @@ export class Engine extends EventEmitter {
     const r = this.latest(taskId); if (r) this.d.db.update('reviews', r.id, { report });
     this.setTask(taskId, { status: 'review', line: 'Ready for your review' }); this.event(this.task(taskId), 'reviewer', report);
   }
-  private startCheck(taskId: number) { this.starting.add(taskId); this.check(taskId).catch((e) => this.toOwner(taskId, `The Reviewer could not check this version: ${e.message}`)).finally(() => { this.starting.delete(taskId); const t = this.d.db.get<Task>('SELECT * FROM tasks WHERE id=?', taskId); if (t?.status === 'checking' && t.line === WAITS && !this.paused(this.now(this.settings.get().ai.reviewer, 'reviewer'))) return this.startCheck(taskId); if (t?.status === 'review') this.combine(t.game_id); this.tick(); }); }
+  private startCheck(taskId: number) { this.starting.add(taskId); this.check(taskId).catch((e) => { if (this.task(taskId).status === 'checking') this.toOwner(taskId, `The Reviewer could not check this version: ${e.message}`); }).finally(() => { this.starting.delete(taskId); const t = this.d.db.get<Task>('SELECT * FROM tasks WHERE id=?', taskId); if (t?.status === 'checking' && t.line === WAITS && !this.paused(this.now(this.settings.get().ai.reviewer, 'reviewer'))) return this.startCheck(taskId); if (t?.status === 'review') this.combine(t.game_id); this.tick(); }); }
   /** Looks at the version that was just handed in, then passes it on to the owner or returns it to its agent. */
   private async check(taskId: number) {
     const judge = this.now(this.settings.get().ai.reviewer, 'reviewer'); if (this.paused(judge)) return this.setTask(taskId, { line: WAITS });
     if (await this.bringIn(taskId) === 'back') return;
     const t = this.task(taskId), game = this.game(t.game_id), dir = this.dir(taskId), r = this.latest(taskId), { cfg, db } = this.d, joined: Joined | null = r.joined ? JSON.parse(r.joined) : null;
     if (t.status !== 'checking') return;
-    const { provider, model, effort } = judge, files = await g.changes(dir, r.base, r.sha), again = await this.sincePassed(dir, r, files);
+    const { provider, model, effort } = judge, files = await g.changes(dir, r.base, r.sha), again = await this.sincePassed(dir, r, files); if (this.task(taskId).status !== 'checking') return;
     if (again && !again.look.length && !again.gone.length) return this.toOwner(taskId, again.passed.report); // the merge left its own files as they were
     const models = (again?.look ?? files).filter((f) => f.status !== 'D' && /\.glb$/i.test(f.path));
     const past = db.all<Review>('SELECT * FROM reviews WHERE task_id=? AND id<? AND note IS NOT NULL ORDER BY id', taskId, r.id);
@@ -1227,7 +1229,7 @@ export class Engine extends EventEmitter {
         run: (a) => { if (!a.ok && !a.fixes.trim()) throw new Error('Say what to fix.'); verdict = a; return 'Thanks. End your turn now.'; } }],
       onEvent: (e) => {
         if (e.kind === 'session') session = e.id;
-        if (e.kind === 'tool') { const line = `Reviewer: ${describe(e.name, e.input ?? {}, dir)}`; this.event(t, 'step', line); this.setTask(taskId, { line }); }
+        if (e.kind === 'tool') { const line = `Reviewer: ${describe(e.name, e.input ?? {}, dir)}`; this.event(t, 'step', line); if (this.task(taskId).status === 'checking') this.setTask(taskId, { line }); }
         else if (e.kind === 'problem') this.event(t, 'problem', e.text);
         else if (e.kind === 'image') this.event(t, 'look', 'The Reviewer looked at it', this.saveShot(taskId, e));
       },
@@ -1414,8 +1416,9 @@ export class Engine extends EventEmitter {
     const joined = await g.sharedWith(game.path, r.sha); if (!joined.files.length || await g.head(dir) !== r.sha || (await g.git(dir, 'status', '--porcelain')).trim()) return 'nothing';
     const main = await g.head(game.path), m = await this.join(t, dir, joined, main); if (!m) return 'nothing';
     if (m.wrong) {
+      const paused = this.task(taskId).status === 'stopped';
       db.update('reviews', r.id, { status: 'replaced', note: OVERLAPPED }); this.event(t, 'problem', `Overlaps with work approved in the meantime${from(joined)}; its agent combines the two`);
-      this.setTask(t.id, { base: main, status: 'queued', line: 'Combining it with newer approved work' }); this.deliver(t.id, m.wrong); return 'back';
+      this.setTask(t.id, { base: main, status: 'queued', line: 'Combining it with newer approved work' }); this.deliver(t.id, m.wrong, paused); return 'back';
     }
     const line = `Combined with approved work${from(joined)}: both changed ${short(joined.files)}`; this.setTask(t.id, { base: main });
     db.update('reviews', r.id, { sha: await g.head(dir), base: main, joined: JSON.stringify(joined), checks: JSON.stringify([...JSON.parse(r.checks).filter((x: string) => x !== line), line]) }); this.changedIn.delete(r.id); this.event(t, 'step', line); return 'joined';
@@ -1453,11 +1456,11 @@ export class Engine extends EventEmitter {
   }
 
   /** Hand a message to a task's agent, now if it is running or by starting it again. */
-  private deliver(taskId: number, text: string) {
+  private deliver(taskId: number, text: string, /** It gets it when it is resumed. */ paused = false) {
     const l = this.live.get(taskId), pushed = !!l && !l.checking && l.handle.push(text); this.waits.get(taskId)?.done('No answer yet, but another message for you came in. Read that first.'); if (pushed) return;
     const t = this.task(taskId);
     const open = this.d.db.get('SELECT id FROM questions WHERE task_id=? AND answer IS NULL', taskId);
-    this.setTask(taskId, { inbox: JSON.stringify([...JSON.parse(t.inbox), text]), ...(this.live.has(taskId) || t.status === 'checking' || open ? {} : { status: 'queued', line: 'Waiting for a free agent' }) });
+    this.setTask(taskId, { inbox: JSON.stringify([...JSON.parse(t.inbox), text]), ...(paused ? { status: 'stopped', line: 'Stopped' } : this.live.has(taskId) || t.status === 'checking' || open ? {} : { status: 'queued', line: 'Waiting for a free agent' }) });
     this.tick();
   }
   message(taskId: number, text: string, from: 'owner' | 'orchestrator' = 'owner') {
@@ -1476,8 +1479,17 @@ export class Engine extends EventEmitter {
     else if (t.status === 'checking' && t.line === WAITS) this.toOwner(taskId, 'You skipped the check, so the Reviewer has not looked at this version.');
     this.event(t, by, by === 'owner' ? 'Stopped by you' : 'Paused by the orchestrator');
   }
+  /** A pause also holds work that is with the Reviewer: otherwise it could come back and start its agent again. */
+  private holdCheck(taskId: number) {
+    this.setTask(taskId, { status: 'stopped', line: HELD }); this.live.get(taskId)?.handle.stop(); this.event(this.task(taskId), 'orchestrator', 'Paused by the orchestrator, before the Reviewer was done');
+  }
   resume(taskId: number) {
     const t = this.task(taskId);
+    if (t.status === 'stopped' && t.line === HELD && this.latest(taskId)?.status === 'pending') {
+      if (this.live.has(taskId) || this.starting.has(taskId)) throw new UserError('Its check is still being stopped. Try again in a moment.');
+      if (!this.settings.get().review) { this.toOwner(taskId, 'The check of this version was paused, and the Reviewer is turned off now, so nobody has checked it.'); return this.combine(t.game_id); }
+      this.setTask(taskId, { status: 'checking', error: null, line: 'The Reviewer is about to look at it' }); return this.startCheck(taskId);
+    }
     if (!['stopped', 'failed'].includes(t.status) || this.live.has(taskId)) throw new UserError('Only a stopped or failed task can be resumed');
     this.setTask(taskId, { status: 'queued', error: null, line: 'Waiting for a free agent' }); this.tick();
   }

@@ -797,6 +797,19 @@ test('a Reviewer that fails, is stopped or is cut off by closing the app never b
   x.engine.setSettings({ review: true }); hang = true; const d = x.add(game.id, 'D'); await checking(d); const again = new Engine({ cfg: x.cfg, db: (x.engine as any).d.db, runner: (() => {}) as any, trends: {} as any, vf: {} as any }); assert.equal(again.task(d).status, 'review'); x.engine.stop(d); await x.until(d, 'review');
 });
 
+test('a pause also holds work that is with the Reviewer, and resuming goes on with the check', async () => {
+  let slow = true, bad = true; const x = setup(async (o, use, stopped) => {
+    if (o.system.includes('You are the Reviewer')) { if (slow) { await use('finish_check', { ok: false, report: 'r', fixes: '- fix' }); await stopped; o.onEvent({ kind: 'tool', name: 'Read', input: { file_path: 'a.txt' } } as any); return; } await use('finish_check', { ok: !bad, report: 'Checked', fixes: bad ? '- fix it' : '' }); bad = false; }
+    else if (o.tools.some((t) => t.name === 'submit_for_review')) { write(o, `${basename(o.cwd)}.txt`, String(Math.random())); await use('submit_for_review', SUB); } }, { review: true });
+  const game = await x.engine.createGame('Hold'), id = game.id; x.engine.chat(id, 'hi'); const tool = async (n: string, a: any = {}) => String(await x.runs[0].tools.find((t) => t.name === n)!.run(a)), t = (n: number) => x.engine.task(n), wait = async (f: () => unknown) => { for (let i = 0; i < 300 && !f(); i++) await new Promise((r) => setTimeout(r, 20)); assert.ok(f()); }, makes = () => x.runs.filter((r) => r.tools.some((q) => q.name === 'submit_for_review')).length, checks = () => x.runs.filter((r) => /You are the Reviewer/.test(r.system)).length;
+  const a = x.add(id, 'A'); await wait(() => checks() === 1 && t(a).status === 'checking'); assert.match(await tool('pause_agents', { ids: [] }), new RegExp(`^Paused: none that worked\\. Were with the Reviewer, whose check starts again when they are resumed: ${a}\\.`)); assert.match(await tool('list_tasks'), /\[stopped\].*its check is paused/); assert.match(await tool('resume_agents', { ids: [a] }), /still being stopped/);
+  await wait(() => !x.engine.busy()); await new Promise((r) => setTimeout(r, 60)); assert.deepEqual([t(a).status, makes(), checks()], ['stopped', 1, 1], 'nothing started again'); assert.match(t(a).line, /^Paused before the Reviewer/); assert.equal(new Engine({ cfg: x.cfg, db: x.db, runner: (() => {}) as any, trends: {} as any, vf: {} as any }).task(a).status, 'stopped', 'also after the app was closed');
+  // Resumed: the check, not the agent. What the Reviewer finds then goes back as usual.
+  slow = false; assert.match(await tool('resume_agents', { ids: [a] }), /goes on/); await x.until(a, 'review'); assert.deepEqual([makes(), checks()], [2, 3]); assert.match(x.pending(a).report, /Checked/);
+  // The Reviewer was turned off meanwhile.
+  slow = true; const b = x.add(id, 'B'); await wait(() => checks() === 4 && t(b).status === 'checking'); await tool('pause_agents', { ids: [b] }); await wait(() => !x.engine.busy()); x.engine.setSettings({ review: false }); await tool('resume_agents', { ids: [b] }); assert.equal(t(b).status, 'review'); assert.match(x.pending(b).report, /nobody has checked/);
+});
+
 test('settings from before thinking time was added keep the owner\'s choices and give the Modeler the stronger model', async () => {
   const x = setup(async () => {}), db = (x.engine as any).d.db, old = { maxAgents: 4, setupDone: true, ai: { orchestrator: { provider: 'claude', model: 'haiku' }, scripter: { provider: 'codex', model: 'gpt-x' }, modeler: { provider: 'claude', model: 'sonnet' } } };
   db.run(`INSERT INTO settings(key, value) VALUES('app', ?)`, JSON.stringify(old)); const s = openSettings(db, x.cfg).get();
