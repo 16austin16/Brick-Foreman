@@ -114,9 +114,14 @@ export class Engine extends EventEmitter {
   private paused({ provider, model }: Pick<Ai, 'provider' | 'model'>, now = Date.now()) { return this.rest.pauses.find((p) => p.provider === provider && p.until > now && (!p.only || model.toLowerCase().includes(p.only))); }
   /** Who does this job now: the one the owner chose, or the other account while the plan of that one is used up. */
   private now(ai: Ai, who: Who): Ai {
-    const p: Provider = ai.provider === 'claude' ? 'codex' : 'claude'; if (!this.paused(ai) || !this.settings.get().switchOver || !this.d.standby?.(p)) return ai;
+    const p: Provider = ai.provider === 'claude' ? 'codex' : 'claude'; if (ai.stay || !this.paused(ai) || !this.settings.get().switchOver || !this.d.standby?.(p)) return ai;
     const next = this.settings.first(p)[who]; if (p === 'codex') { const deep = this.d.models?.().codex.some((m) => m.efforts.includes('xhigh')); next.effort = ['xhigh', 'max', 'ultra'].includes(ai.effort) ? deep ? 'xhigh' : 'high' : ai.effort; }
     return this.paused(next) ? ai : next;
+  }
+  /** Who waits for this plan although the other account goes on. */
+  private staying(p: Pause) {
+    const { ai, crew, review } = this.settings.get(), waits = (a: Ai) => !!a.stay && a.provider === p.provider && (!p.only || a.model.toLowerCase().includes(p.only));
+    return [...([['orchestrator', 'orchestrator'], ['scripter', ROLE_NAMES.scripter], ['modeler', ROLE_NAMES.modeler], ...(review ? [['reviewer', 'Reviewer']] : [])] as [Who, string][]).filter(([w]) => waits(ai[w])).map(([, n]) => n), ...crew.filter(waits).map((k) => k.name)];
   }
   private usedUp(provider: Provider, l: Limit) {
     const now = Date.now(), sure = !!l.resets && l.resets > now, until = sure ? l.resets! + 20_000 : now + SOON, had = this.rest.pauses.find((p) => p.provider === provider && p.only === l.only);
@@ -277,7 +282,7 @@ export class Engine extends EventEmitter {
   state(gameId: number) {
     const { db } = this.d, game = this.game(gameId), now = Date.now();
     return {
-      game, leadBusy: this.lead.has(gameId), unread: this.lead.has(gameId) || this.leadSignedOut.has(gameId) || this.rest.leads.includes(gameId) ? 0 : this.unread(gameId).filter((u) => u.owner).length, leadSince: this.leadSince.get(gameId) ?? null, leadText: this.leadText.get(gameId) ?? '', leadLine: this.leadLine.get(gameId) ?? null, maxAgents: this.settings.get().maxAgents, idle: this.idleAgents(), now, paused: this.rest.pauses.filter((p) => p.until > now).map((p) => { const at: Ai = { provider: p.provider, model: p.only ?? '', effort: '' }, by = this.now(at, 'orchestrator'); return by === at ? p : { ...p, by: by.provider }; }), studio: this.d.desk?.state() ?? { using: null, waiting: [] },
+      game, leadBusy: this.lead.has(gameId), unread: this.lead.has(gameId) || this.leadSignedOut.has(gameId) || this.rest.leads.includes(gameId) ? 0 : this.unread(gameId).filter((u) => u.owner).length, leadSince: this.leadSince.get(gameId) ?? null, leadText: this.leadText.get(gameId) ?? '', leadLine: this.leadLine.get(gameId) ?? null, maxAgents: this.settings.get().maxAgents, idle: this.idleAgents(), now, paused: this.rest.pauses.filter((p) => p.until > now).map((p) => { const at: Ai = { provider: p.provider, model: p.only ?? '', effort: '' }, by = this.now(at, 'orchestrator'); return by === at ? p : { ...p, by: by.provider, stay: this.staying(p) }; }), studio: this.d.desk?.state() ?? { using: null, waiting: [] },
       messages: db.all('SELECT * FROM (SELECT * FROM messages WHERE game_id=? ORDER BY id DESC LIMIT 300) ORDER BY id', gameId),
       tasks: db.all<Task>('SELECT * FROM tasks WHERE game_id=? ORDER BY id', gameId).map((t) => ({ ...t, agent: this.maker(t).name, busy: this.live.has(t.id), since: this.live.get(t.id)?.since ?? null })),
       reviews: db.all('SELECT r.* FROM reviews r JOIN tasks t ON t.id=r.task_id WHERE t.game_id=? ORDER BY r.id', gameId),
@@ -495,12 +500,13 @@ export class Engine extends EventEmitter {
         run: async ({ id, reason }) => { const t = mine(id); if (t.status === 'review') throw new Error('The owner is reviewing it. Leave the decision to them.'); await this.discard(t, `Cancelled by the orchestrator: ${reason}`); return 'Cancelled.'; } },
       { name: 'save_agent', description: 'Add an agent with its own speciality and model for the owner, for all their games, or change one that has this name. How many work at the same time overall stays the owner\'s setting.',
         schema: { name: z.string().max(40).describe('Short, like "Car Modeler"'), role: z.enum(['modeler', 'scripter']), makes: z.string().max(1000).describe('What it is for, and anything it must always keep to'),
-          how_many: z.number().int().min(1).max(MAX_AGENTS).describe('How many of them may work side by side'), model: z.string().describe(`One of: ${this.modelList().map((m) => m.id).join(', ')}`), thinking: z.enum(['', ...EFFORTS]).default('').describe('Leave empty for the model\'s own choice') },
-        run: ({ name, role, makes, how_many, model, thinking }) => {
+          how_many: z.number().int().min(1).max(MAX_AGENTS).describe('How many of them may work side by side'), model: z.string().describe(`One of: ${this.modelList().map((m) => m.id).join(', ')}`), thinking: z.enum(['', ...EFFORTS]).default('').describe('Leave empty for the model\'s own choice'),
+          never_switch: z.boolean().optional().describe('True when the owner wants it to wait until its own plan is back instead of going on with their other AI account when the usage runs out. Leave out to keep what is set') },
+        run: ({ name, role, makes, how_many, model, thinking, never_switch }) => {
           const m = this.modelList().find((x) => x.id === model || x.name.toLowerCase() === model.toLowerCase()); if (!m) throw new Error(`"${model}" is not available. There are: ${this.modelList().map((x) => x.id).join(', ')}.`);
           if (thinking && m.efforts.length && !m.efforts.includes(thinking)) throw new Error(`${m.name} can think: ${m.efforts.join(', ')}.`);
           const old = this.settings.get().crew.find((k) => k.name.toLowerCase() === name.trim().toLowerCase());
-          const k = this.saveKind({ id: old?.id, name, role, about: makes, count: how_many, provider: m.provider, model: m.id, effort: thinking });
+          const k = this.saveKind({ id: old?.id, name, role, about: makes, count: how_many, provider: m.provider, model: m.id, effort: thinking, stay: never_switch ?? old?.stay });
           return `${old ? 'Changed' : 'Added'}. Use "${k.id}" as agent in create_task.`;
         } },
       { name: 'remove_agent', description: 'Take away an agent the owner added, for all their games. Only when the owner asks for it. The plain scripter and modeler always stay.', schema: { agent: z.string().max(60).describe('Its id or name') },

@@ -8,12 +8,12 @@ export type Modeling = 'vertex-forge' | 'blender';
 export const MODELING_NAMES: Record<Modeling, string> = { 'vertex-forge': 'Vertex Forge', blender: 'Blender' };
 export type Who = 'orchestrator' | 'scripter' | 'modeler' | 'reviewer';
 /** effort '' leaves the thinking time to the model's own default. */
-export interface Ai { provider: Provider; model: string; effort: string }
+export interface Ai { provider: Provider; model: string; effort: string; /** Waits until its own plan is back instead of going on with the other account. */ stay?: boolean }
 /** A kind of agent the owner (or the orchestrator for them) added: a Scripter or Modeler with its own speciality and model. */
 export interface Kind extends Ai { id: string; name: string; role: Role; about: string; /** How many of them may work at the same time. */ count: number }
 export interface Settings { maxAgents: number; crew: Kind[]; ai: Record<Who, Ai>; review: boolean; /** Agents may try their work in Roblox Studio. */ studio: boolean; /** Agents may use free models and sounds from the Creator Store. */ store: boolean; /** Agents that write code keep their summaries short. */ brief: boolean; /** When the plan of one account is used up, the other one goes on until it is back. */ switchOver: boolean; /** Agents may make pictures with OpenAI's image model, on the ChatGPT plan. */ paint: boolean; modeling: Modeling; /** Where the owner said a program is. */ folders: Partial<Record<Modeling, string>>; setupDone: boolean }
 export interface Model { id: string; name: string; about: string; efforts: string[] }
-export const MAX_AGENTS = 8, MAX_KINDS = 20;
+export const MAX_AGENTS = 20, MAX_KINDS = 20;
 export const PROVIDER_NAMES: Record<Provider, string> = { claude: 'Claude Code', codex: 'Codex' };
 const WHO = ['orchestrator', 'scripter', 'modeler', 'reviewer'] as const;
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
@@ -23,10 +23,10 @@ const OLD_NAMES: Record<string, string> = { opus: 'claude-opus-5-6', sonnet: 'cl
 /** Work marked as careful gets at least extra high, and more if the owner chose more. */
 export const atLeastXhigh = (effort: string) => effort === 'max' || effort === 'ultra' ? effort : 'xhigh';
 
-function cleanAi({ provider, model, effort = '' }: Ai): Ai {
+function cleanAi({ provider, model, effort = '', stay }: Ai): Ai {
   if (!(provider in PROVIDER_NAMES) || typeof model !== 'string' || !/^[\w.:-]{0,80}$/.test(model) || (provider === 'claude' && !model)) throw new Error('Unknown model');
   if (typeof effort !== 'string' || !/^[a-z]{0,12}$/.test(effort) || (provider === 'claude' && effort && !EFFORTS.includes(effort))) throw new Error('Unknown thinking time');
-  return { provider, model, effort };
+  return { provider, model, effort, ...(stay === true ? { stay } : {}) };
 }
 function cleanKind(k: Kind): Kind {
   const name = String(k.name ?? '').trim(), about = String(k.about ?? '').trim();
@@ -46,7 +46,7 @@ export function openSettings(db: Db, cfg: Config) {
     const a = saved.ai?.[w]; if (!a) continue;
     // Saved before thinking time could be chosen. The Modeler's old starting model was too weak for good models, so it gets the new one.
     if (a.effort === undefined && w === 'modeler' && a.provider === 'claude' && a.model === 'sonnet') continue;
-    ai[w] = { provider: a.provider, model: a.provider === 'claude' ? OLD_NAMES[a.model] ?? a.model : a.model, effort: a.effort ?? '' };
+    ai[w] = { provider: a.provider, model: a.provider === 'claude' ? OLD_NAMES[a.model] ?? a.model : a.model, effort: a.effort ?? '', ...(a.stay ? { stay: true } : {}) };
   }
   let now: Settings = { maxAgents: saved.maxAgents ?? cfg.maxAgents, crew: saved.crew ?? [], ai, review: saved.review ?? cfg.review, studio: saved.studio ?? true, store: saved.store ?? false, brief: saved.brief ?? true, switchOver: saved.switchOver ?? true, paint: saved.paint ?? true, modeling: saved.modeling === 'blender' ? 'blender' : 'vertex-forge', folders: saved.folders ?? {}, setupDone: saved.setupDone ?? false };
   return {

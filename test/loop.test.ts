@@ -210,6 +210,10 @@ test('when one plan is used up the other account carries on, and hands back when
   empty = new Set(); x.engine.wake(true); seen.length = 0; x.engine.chat(game.id, 'Thanks'); await wait(() => seen.length === 1); assert.equal(seen[0][0], 'claude');
   // Both used up, or not wanted, or no other account: it waits.
   const by = () => (x.engine.state(game.id).paused[0] as any).by, use = (p: string) => (x.engine as any).usedUp(p, { resets }); use('claude'); assert.equal(by(), 'codex'); x.engine.setSettings({ switchOver: false }); assert.equal(by(), undefined); x.engine.setSettings({ switchOver: true }); standby = false; assert.equal(by(), undefined); standby = true; use('codex'); assert.equal(by(), undefined);
+  // An agent that never switches waits, while the others go on.
+  x.engine.wake(true); x.engine.setSettings({ review: false }); const kind = x.engine.saveKind({ name: 'Car Modeler', role: 'scripter', about: '', count: 1, provider: 'claude', model: 'claude-opus-5-6', effort: 'xhigh', stay: true }), before = seen.length; use('claude'); assert.deepEqual((x.engine.state(game.id).paused[0] as any).stay, ['Car Modeler']);
+  const car = x.db.run(`INSERT INTO tasks(game_id,title,role,kind,brief,depends_on,created,updated) VALUES(?,'Car','scripter',?,'Car','[]',1,1)`, game.id, kind.id), lamp = x.add(game.id, 'Lamp'); await wait(() => x.engine.task(lamp).status === 'review'); assert.equal(x.engine.task(car).status, 'queued'); assert.ok(seen.slice(before).every(([p]) => p === 'codex'));
+  x.engine.wake(true); await wait(() => x.engine.task(car).status === 'review'); assert.equal(seen.at(-1)![0], 'claude'); x.engine.setSettings({ ai: { modeler: { ...x.engine.getSettings().ai.modeler, stay: true } } as any }); assert.equal(openSettings(x.db, (x.engine as any).d.cfg).get().ai.modeler.stay, true); use('claude'); use('codex');
   const n = seen.length; x.engine.chat(game.id, 'Hello?'); await new Promise((r) => setTimeout(r, 60)); assert.equal(seen.length, n); x.engine.wake(true);
 });
 test('agents write to each other and to the orchestrator, and can wait for the answer', async () => {
@@ -462,7 +466,7 @@ test('more agents only after the owner agrees, and only when there is work for t
   x.engine.answer(q.id, 'Use 3 agents'); assert.equal(x.engine.getSettings().maxAgents, 3);
   for (let i = 0; i < 300 && busy() < 3; i++) await new Promise((r) => setTimeout(r, 20)); assert.equal(busy(), 3);
   release(); for (const id of ids) await x.until(id, 'review');
-  for (const n of [0, 9, 1.5, '3' as any]) assert.throws(() => x.engine.setSettings({ maxAgents: n }), /between 1 and 8/);
+  for (const n of [0, 21, 1.5, '3' as any]) assert.throws(() => x.engine.setSettings({ maxAgents: n }), /between 1 and 20/); x.engine.setSettings({ maxAgents: 20 }); assert.equal(x.engine.getSettings().maxAgents, 20);
 });
 
 test('work moves from Claude to Codex with its files and what the owner said', async () => {
@@ -611,7 +615,7 @@ test('own kinds of agent run on their own model, wait at their own number, and c
   const game = await x.engine.createGame('Crew', undefined, 'Hi'), lead = async (n: string, a: any) => x.runs[0].tools.find((t) => t.name === n)!.run(a) as Promise<string>;
   await assert.rejects(lead('save_agent', { name: 'Car Coder', role: 'scripter', makes: 'Cars', how_many: 4, model: 'gpt-9', thinking: '' }), /not available/); await assert.rejects(lead('create_task', { title: 'T', agent: 'car-coder', brief: 'b', depends_on: [], styles: [] }), /There is no agent/);
   assert.match(await lead('save_agent', { name: 'Car Coder', role: 'scripter', makes: 'Cars with working doors', how_many: 2, model: 'claude-opus-5-6', thinking: 'xhigh' }), /Added.*car-coder/); x.engine.saveKind({ name: 'Prop Coder', role: 'scripter', about: '', count: 8, provider: 'claude', model: 'claude-haiku-5-5', effort: 'low' });
-  for (const name of ['Scripter', 'reviewer', 'car coder']) assert.throws(() => x.engine.saveKind({ name, role: 'scripter', about: '', count: 1, provider: 'claude', model: 'm', effort: '' }), /already an agent/); assert.throws(() => x.engine.saveKind({ name: 'X', role: 'scripter', about: '', count: 9, provider: 'claude', model: 'm', effort: '' }), /between 1 and 8/);
+  for (const name of ['Scripter', 'reviewer', 'car coder']) assert.throws(() => x.engine.saveKind({ name, role: 'scripter', about: '', count: 1, provider: 'claude', model: 'm', effort: '' }), /already an agent/); assert.throws(() => x.engine.saveKind({ name: 'X', role: 'scripter', about: '', count: 21, provider: 'claude', model: 'm', effort: '' }), /between 1 and 20/);
   const add = async (agent: string, careful = false) => Number(/\d+/.exec(await lead('create_task', { title: agent, agent, brief: 'Hold', depends_on: [], styles: [], careful }))![0]);
   const cars = [await add('car-coder'), await add('Car Coder'), await add('car-coder'), await add('car-coder')], props = [await add('prop-coder', true), await add('prop-coder')], plain = await add('scripter', true);
   await x.until(props[0], 'queued').catch(() => {}); for (let i = 0; i < 300 && x.engine.busy() < 3; i++) await new Promise((r) => setTimeout(r, 20));
