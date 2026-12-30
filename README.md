@@ -34,10 +34,11 @@ A Windows app for making Roblox games with a team of AI agents. You talk to an o
 ## What you need
 
 - Windows 10 or 11
+- [Roblox Studio](https://create.roblox.com), installed and signed in. You play your game and put approved models and map changes into it there, and agents test their work in it
 - [Git](https://git-scm.com/download/win)
 - [Rojo](https://rojo.space), which builds the games. The app downloads it from its GitHub page if you do not have version 7.7 or newer
 - One of these for the agents: [Claude Code](https://code.claude.com), signed in; an Anthropic API key, for which the app downloads Anthropic's Claude program; or Codex with a ChatGPT plan, which the app can download too
-- Optional: [Roblox Studio](https://create.roblox.com), and Vertex Forge or Blender for 3D models. The app can download the last two.
+- For 3D models: Vertex Forge or Blender. The app can download both. You can leave this out if your agents do not have to make models.
 
 Agents use up your plan or cost money on your API key. The Usage page shows how much.
 
@@ -57,10 +58,11 @@ Your games, chats and settings are in a `Brick Foreman` folder in your Windows u
 
 ## Start
 
-1. Make a new game, or choose **Import a game**.
-2. Tell the orchestrator what you want.
-3. Approve, deny or change what lands in **Review**.
-4. Click **Open game in Studio** to play it.
+1. In Roblox Studio, open **Assistant**, **...**, **Manage MCP Servers** and turn on **Enable Studio as MCP server**. Agents need it to test in Studio. It also lets other AI programs on your PC use Studio.
+2. Make a new game, or choose **Import a game**.
+3. Tell the orchestrator what you want.
+4. Approve, deny or change what lands in **Review**.
+5. Click **Open game in Studio** to play it.
 
 Closing the window stops the agents. You can resume them later.
 
