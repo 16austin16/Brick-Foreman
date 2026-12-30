@@ -4,8 +4,8 @@ import type { Role } from './db.ts';
 import { slug } from './slug.ts';
 
 /** A saved way of making something, usable in every game. Plain files, so they are easy to back up, edit or share. */
-export interface Style { id: string; name: string; about: string; roles: Role[]; careful: boolean; guide: string; pictures: string[]; created: number; updated: number; /** The picture chosen as the thumbnail. */ cover?: string; /** Which piece of which game it was saved from. */ from?: string }
-export type StyleInput = Partial<Pick<Style, 'name' | 'about' | 'roles' | 'careful' | 'guide' | 'from'>>;
+export interface Style { id: string; name: string; about: string; roles: Role[]; careful: boolean; guide: string; pictures: string[]; created: number; updated: number; /** The picture chosen as the thumbnail. */ cover?: string; /** Which piece of which game it was saved from. */ from?: string; /** Who made it, when it came from somebody else. */ by?: string; /** Which shared thing it is a copy of. */ share?: string }
+export type StyleInput = Partial<Pick<Style, 'name' | 'about' | 'roles' | 'careful' | 'guide' | 'from' | 'by' | 'share'>>;
 const PIC = /\.(png|jpe?g)$/i;
 export const MAX_GUIDE = 20_000;
 
@@ -39,7 +39,7 @@ export function openStyles(root: string) {
       const d = join(all, id); mkdirSync(d, { recursive: true }); addPictures(d, pictures);
       const roles = (i.roles ?? old?.roles ?? ['modeler']).filter((r) => r === 'modeler' || r === 'scripter');
       writeFileSync(join(d, 'guide.md'), guide + '\n');
-      writeFileSync(join(d, 'style.json'), JSON.stringify({ name, about: (i.about ?? old?.about ?? '').trim().slice(0, 300), roles: roles.length ? roles : ['modeler'], careful: !!(i.careful ?? old?.careful), from: i.from ?? old?.from, cover: old?.cover, created: old?.created ?? Date.now(), updated: Date.now() }, null, 2));
+      writeFileSync(join(d, 'style.json'), JSON.stringify({ name, about: (i.about ?? old?.about ?? '').trim().slice(0, 300), roles: roles.length ? roles : ['modeler'], careful: !!(i.careful ?? old?.careful), from: i.from ?? old?.from, by: i.by ?? old?.by, share: i.share ?? old?.share, cover: old?.cover, created: old?.created ?? Date.now(), updated: Date.now() }, null, 2));
       return get(id);
     },
     /** Out of the library, but not gone: the folder moves to library/removed. */

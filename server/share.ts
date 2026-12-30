@@ -5,8 +5,8 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
 export type Way = 'github' | 'discord';
-export interface ShareUser { name: string; provider: Way; account: string; admin: boolean }
-export interface ShareInfo { /** There is a sharing service to sign in to. */ ready: boolean; ways: Way[]; state: 'out' | 'waiting' | 'in'; user: ShareUser | null; error: string }
+export interface ShareUser { name: string; /** What friends type to share with this person. Missing: signed in before that was kept. */ handle?: string | null; provider: Way; account: string; admin: boolean }
+export interface ShareInfo { /** There is a sharing service to sign in to. */ ready: boolean; /** One is set, whether it answers now or not. */ online: boolean; ways: Way[]; state: 'out' | 'waiting' | 'in'; user: ShareUser | null; error: string }
 const b64 = (b: Buffer) => b.toString('base64url'), WHY: Record<string, string> = { cancelled: 'The sign-in was cancelled.', banned: 'This account may not share.', provider: 'The sign-in page gave an answer that could not be used. Try again.' };
 const page = (title: string, text: string) => `<!DOCTYPE html><html lang="en"><meta charset="utf-8"><title>${title}</title><style>body{font:17px/1.5 system-ui,sans-serif;background:#17191c;color:#eceef0;display:grid;place-content:center;min-height:100vh;margin:0}h1{font-size:24px}</style><main><h1>${title}</h1><p>${text}</p></main></html>`;
 
@@ -26,7 +26,7 @@ export function shareAccount(d: { url: string; /** Keeps the pass for next time;
     if (r.status === 401) { drop(); error = 'You were signed out. Sign in again to share.'; } else if (r.ok) put(mine, await r.json()); d.changed();
   }
   return {
-    info: (): ShareInfo => ({ ready: !!url && (ways.length > 0 || !!user), ways, state: waiting ? 'waiting' : user ? 'in' : 'out', user, error }),
+    info: (): ShareInfo => ({ online: !!url, ready: !!url && (ways.length > 0 || !!user), ways, state: waiting ? 'waiting' : user ? 'in' : 'out', user, error }),
     check,
     async restore(saved: string) { try { const s = JSON.parse(saved); if (typeof s.token === 'string' && s.user) { token = s.token; user = s.user; } } catch { /* none */ } await check(); },
     /** The page to open in the browser. The answer comes back to a door on this PC that is only open meanwhile. */

@@ -10,6 +10,7 @@ import { Engine } from '../server/engine.ts';
 import { imageSize } from '../server/images.ts';
 import { editOnline } from '../server/desk.ts';
 import { onlinePlace, roblox } from '../server/roblox.ts';
+import { releases } from '../server/releases.ts';
 
 const cleanup: (() => void)[] = []; after(() => cleanup.reverse().forEach((f) => f()));
 const KEY = 'made-up-roblox-key-1234567890', png = (w: number, h: number) => { const b = Buffer.alloc(33); b.writeUInt32BE(0x89504e47); b.writeUInt32BE(w, 16); b.writeUInt32BE(h, 20); return b; };
@@ -27,7 +28,7 @@ function setup() {
     if (/developer-products\/creator/.test(url)) return say(/pageToken=two/.test(url) ? { developerProducts: [{ productId: 5, name: '1000 coins', isForSale: true, priceInformation: { defaultPriceInRobux: 200, enabledFeatures: ['RegionalPricing'] } }], nextPageToken: '' } : { developerProducts: [{ productId: 4, name: '100 coins', isForSale: true, priceInformation: { defaultPriceInRobux: 25, enabledFeatures: ['UserFixedPrice'] } }], nextPageToken: 'two' });
     if (/v1\/assets\?assetIds/.test(url)) return say({ data: [{ targetId: 70, state: 'Completed', imageUrl: 'https://tr.rbxcdn.com/pass' }, { targetId: 71, state: 'Pending', imageUrl: '' }] });
     if (/universes\/create/.test(url)) { live.exists = true; return say({ universeId: 100, rootPlaceId: 200 }); }
-    if (/\/versions\?/.test(url)) return say({ versionNumber: 3 });
+    if (/:restartServers$/.test(url)) return say({}); if (/\/versions\?/.test(url)) return say({ versionNumber: 3 });
     if (/cloud\/v2\/universes\/\d+\/places/.test(url)) { Object.assign(live, body); return say({}); } if (/cloud\/v2\/universes\/\d+$/.test(url)) return say({ ...live, user: 'users/7', visibility: 'PRIVATE', rootPlace: 'universes/100/places/200' });
     if (/readMask=previews/.test(url)) return say({ previews: live.previews }); if (/updateMask=previews/.test(url)) { live.previews = body.previews; return say({ path: 'operations/p' }); } if (/updateMask=icon/.test(url)) { live.icon = body.icon; return say({ done: true, response: {} }); }
     if (/assets\/v1\/assets$/.test(url)) return say({ path: `operations/u${++live.uploads}` }); if (/operations\/p$/.test(url)) return say({ done: true, response: {} }); if (/operations\/u/.test(url)) return say(calls.filter((c) => c.url === url).length < 2 ? { path: url.split('/v1/')[1] } : { done: true, response: { assetId: 900 + Number(url.split('/u')[1]) } });
@@ -124,6 +125,18 @@ test('a linked game is edited in its place on Roblox, one this app made there st
   r.unlink(id); assert.equal(onlinePlace(g()), null); x.db.update('games', id, { roblox: JSON.stringify({ universe: 100, place: 200, made: true }) }); assert.equal(onlinePlace(g()), null); assert.equal((await r.page(id)).online, null);
 });
 
+test('servers restart as the owner chose, and a planned update publishes once and then restarts', async () => {
+  const x = setup(), { r, id } = x; await assert.rejects(r.restart(id, { all: true, minutes: 0 }), /not on Roblox yet/); await r.link(id, 'https://www.roblox.com/games/200/x'); await assert.rejects(r.restart(id, { all: true, minutes: 0 }), /API key first/); assert.equal(await r.use(KEY), '');
+  await r.restart(id, { all: false, minutes: 10 }); await r.restart(id, { all: true, minutes: 0 }); await assert.rejects(r.restart(id, { all: true, minutes: 90 }), /60 minutes/); const calls = x.sent(/POST .*\/cloud\/v2\/universes\/100:restartServers$/); assert.deepEqual(calls.map((c) => c.body), [{ closeAllVersions: false, bleedOffServers: true, bleedOffDurationMinutes: 10 }, { closeAllVersions: true, bleedOffServers: false }]);
+  let now = Date.UTC(2027, 0, 5, 12), fresh = true; const DAY = 86_400_000, said: string[] = [], plan = releases({ db: x.db, now: () => now, hinders: (i, p) => r.hinders(i, p), busy: (i) => r.sending(i), fresh: async () => fresh, publish: (i) => r.publish(i), restart: (i, o) => r.restart(i, o), say: (_i, t) => { said.push(t); }, changed: () => {} });
+  const wait = async (n: number) => { for (let i = 0; i < 200 && (said.length < n || plan.busy()); i++) await new Promise((ok) => setTimeout(ok, 10)); assert.equal(said.length, n, said.join('\n')); }, base = { at: now + 3600_000, publish: true, restart: 'old', minutes: 5, every: 0 }; for (const [b, why] of [[{ at: now - 1 }, /still to come/], [{ at: 'x' }, /still to come/], [{ publish: false, restart: 'no' }, /or both/], [{ minutes: 61 }, /60/], [{ every: 3 }, /what should happen/]] as const) assert.throws(() => plan.set(id, { ...base, ...b }), why);
+  plan.set(id, base); assert.equal(plan.next(), base.at); plan.look(); assert.equal(x.sent(/versions\?/).length, 0, 'not early'); now += 3600_000; plan.look(); plan.look(); await wait(1); assert.equal(said[0], 'The planned update is live as version 3. Roblox is restarting the servers, and players have up to 5 minutes to finish.'); assert.equal(x.sent(/versions\?/).length, 1); assert.equal(x.sent(/restartServers/).length, 3); assert.equal(plan.get(id).plan, null); plan.look(); await wait(1);
+  // The app was closed at that time.
+  plan.set(id, { ...base, at: now + 1000, every: 7 }); const at = plan.get(id).plan!.at; now += 3 * DAY; plan.look(); await wait(2); assert.match(said[1], /did not happen/); assert.equal(plan.get(id).last!.ok, false); assert.equal(new Date(plan.get(id).plan!.at).getHours(), new Date(at).getHours()); assert.ok(Math.abs(plan.get(id).plan!.at - at - 7 * DAY) <= 3600_000); assert.equal(x.sent(/versions\?/).length, 1);
+  // Nothing new: players are left alone. Not published: the servers stay too.
+  fresh = false; now = plan.get(id).plan!.at; plan.look(); await wait(3); assert.match(said[2], /skipped/); fresh = true; x.fail.set(/versions/, [500, { message: 'Oops' }]); now = plan.get(id).plan!.at; plan.look(); await wait(4); assert.match(said[3], /was not published: Could not upload the game: Oops The servers were not restarted/); assert.equal(x.sent(/restartServers/).length, 3);
+  x.fail.clear(); x.fail.set(/restartServers/, [403, {}]); now = plan.get(id).plan!.at; plan.look(); await wait(5); assert.match(said[4], /is live as version 3\. But the servers were not restarted: .*not allowed/); plan.cancel(id); assert.equal(plan.next(), null); r.forget(); assert.throws(() => plan.set(id, { ...base, at: now + 1000 }), /API key/);
+});
 test('a game that is already on Roblox is connected, shown without a key, and only replaced after a yes', async () => {
   const x = setup(), { r, id } = x; Object.assign(x.live, { displayName: 'Old Game', description: 'Hi', previews: [{ asset: 'assets/5', altText: 'Hall' }, { asset: 'assets/6' }] });
   await assert.rejects(r.link(id, 'https://example.com'), /Paste the link/); await r.link(id, 'https://www.roblox.com/games/200/Old-Game?x=1'); let p = await r.page(id); assert.deepEqual([p.linked, p.title, p.about, p.info!.players, p.visibility, p.images.length], [{ universe: 100, place: 200 }, 'Old Game', 'Hi', 5, null, 1]); assert.throws(() => r.save(id, { title: 'A', about: '' }), /API key first/);

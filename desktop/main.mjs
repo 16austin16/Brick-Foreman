@@ -22,6 +22,7 @@ app.setName(NAME); app.setAppUserModelId('local.brick-foreman'); app.setPath('us
 
 const KEY = randomBytes(32).toString('hex'); // only this window knows it, so a browser cannot open the app
 const keyFiles = { claude: join(data, 'claude-key.bin'), roblox: join(data, 'roblox-key.bin') }, passFile = join(data, 'share-pass.bin'), answers = new Map();
+/** Closes the app and turns this PC off. */ let leaveFor = null;
 let win = null, server = null, origin = '', quitting = false;
 
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -43,6 +44,7 @@ function startServer() {
   return new Promise((ok, no) => {
     server.on('message', (m) => { if (m.port) ok(m.port);
       if (m.keep === 'share') { if (m.saved === null) rmSync(passFile, { force: true }); else if (safeStorage.isEncryptionAvailable()) writeFileSync(passFile, safeStorage.encryptString(m.saved)); }
+      if (m.powerOff === true) void leaveFor?.();
       if (typeof m.show === 'string') shell.showItemInFolder(m.show);
       if (typeof m.browse === 'string' && /^(https:\/\/|http:\/\/(127\.0\.0\.1|localhost):)/.test(m.browse)) { if (process.env.GAME_MAKER_BROWSED) writeFileSync(process.env.GAME_MAKER_BROWSED, m.browse); /* for tests */ else shell.openExternal(m.browse); }
       if (m.draw) draw(m.job).then((data) => ({ data }), (e) => ({ error: e.message })).then((r) => { if (server.connected) server.send({ drawn: m.draw, ...r }); }); if (m.keyAnswer) { answers.get(m.keyAnswer)?.(m.error); answers.delete(m.keyAnswer); } });
@@ -125,26 +127,33 @@ async function start() {
   win.on('focus', () => win.flashFrame(false));
 
   win.on('close', (e) => { if (!quitting) { e.preventDefault(); void leave(false); } });
-  let leaving = false;
+  let leaving = false; leaveFor = () => leave(false, true);
   /** Closes the app. An update that is ready is installed right after, and with again the new version is opened. */
-  async function leave(again) {
+  async function leave(again, off = false) {
     if (quitting || leaving) return; leaving = true;
-    try { if (!await mayStop()) return; } finally { leaving = false; }
+    try { if (!off && !await mayStop()) return; } finally { leaving = false; }
     quitting = true;
     const b = win.getNormalBounds(); writeFileSync(stateFile, JSON.stringify({ width: b.width, height: b.height, maximized: win.isMaximized() }));
     win.hide();
     const gone = new Promise((r) => server.once('exit', r));
     if (server.exitCode === null) { server.disconnect(); await Promise.race([gone, new Promise((r) => setTimeout(r, 8000))]); }
     server.kill();
+    if (off) { // with no waiting time Windows forces nothing, so programs with unsaved work can still ask
+      if (process.env.GAME_MAKER_OFF) writeFileSync(process.env.GAME_MAKER_OFF, 'off'); /* for tests */ else await new Promise((ok) => { const p = spawn(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'shutdown.exe'), ['/s', '/t', '0'], { detached: true, stdio: 'ignore', windowsHide: true }); p.once('error', ok); p.once('spawn', () => { p.unref(); ok(); }); });
+      return app.exit(0);
+    }
     const setup = await updates?.installer().catch(() => null);
     if (setup) await new Promise((ok) => { const p = spawn(setup, ['--updated', '/S', ...(again ? ['--force-run'] : [])], { detached: true, stdio: 'ignore' }); p.once('error', ok); p.once('spawn', () => { p.unref(); ok(); }); });
     app.exit(0);
   }
   async function mayStop() {
-    const busy = await fetch(`${origin}/api/busy`, { headers: { 'X-Game-Maker-Key': KEY }, signal: AbortSignal.timeout(2000) }).then((r) => r.json()).then((r) => r.importing ? 'import' : r.busy, () => 0);
+    const busy = await fetch(`${origin}/api/busy`, { headers: { 'X-Game-Maker-Key': KEY }, signal: AbortSignal.timeout(2000) }).then((r) => r.json()).then((r) => r.importing ? 'import' : r.busy || (r.release && r.release < Date.now() + 86_400_000 ? { release: r.release } : 0), () => 0);
     if (busy === 'import') {
       const { response } = await dialog.showMessageBox(win, { type: 'question', title: NAME, message: 'A game is being imported', detail: 'Closing now stops it. Your files stay, but you have to start the import again.', buttons: ['Keep importing', 'Close anyway'], defaultId: 0, cancelId: 0, noLink: true });
       return response === 1;
+    } else if (busy?.release) {
+      const { response } = await dialog.showMessageBox(win, { type: 'question', title: NAME, message: `An update is planned for ${new Date(busy.release).toLocaleString([], { weekday: 'long', hour: 'numeric', minute: '2-digit' })}`, detail: 'It only goes out while the app is open. You can open it again before then.', buttons: ['Close', 'Keep it open'], defaultId: 1, cancelId: 1, noLink: true });
+      return response === 0;
     } else if (busy) {
       const { response } = await dialog.showMessageBox(win, { type: 'question', title: NAME, message: 'Agents are still working', detail: 'Closing the app stops them. You can resume their tasks next time.', buttons: ['Stop them and close', 'Keep working'], defaultId: 1, cancelId: 1, noLink: true });
       return response === 0;

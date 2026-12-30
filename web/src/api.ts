@@ -7,7 +7,7 @@ export type { SellRow } from '../../server/engine.ts';
 export type { Trends, TrendGame, Chart, History } from '../../server/trends.ts';
 export type LiveTask = Task & { /** What the one doing it is called. */ agent: string; busy: boolean; since: number | null };
 export interface Message { id: number; role: 'user' | 'assistant' | 'app'; text: string; /** JSON list of the names of pasted pictures. */ pictures: string; /** 1: made for the game's Roblox page. */ page: number | null; created: number }
-export interface State { game: Game; leadBusy: boolean; /** Messages of the owner the orchestrator did not get to read, while it is not working. */ unread: number; leadSince: number | null; leadText: string; /** What the orchestrator does right now, when it uses a tool. */ leadLine: { text: string; since: number } | null; maxAgents: number; idle: { key: string; name: string; about: string; runsOn: string }[]; now: number; /** Accounts whose usage is used up. */ paused: { provider: 'claude' | 'codex'; until: number; sure: boolean; only?: string; /** The other account does the work until then. */ /** Agents set to wait for it. */ stay?: string[]; by?: 'claude' | 'codex' }[]; studio: DeskState; messages: Message[]; tasks: LiveTask[]; reviews: Review[]; /** Versions that wait for the owner and changed the same files as another one that waits. */ together: { review: number; title: string; files: string[] }[]; questions: Question[]; decisions: { id: number; text: string }[]; /** The last clean-up of those, while it can be put back. */ cleaned: { id: number; at: number; changes: number } | null }
+export interface State { game: Game; leadBusy: boolean; /** Messages of the owner the orchestrator did not get to read, while it is not working. */ unread: number; leadSince: number | null; leadText: string; /** What the orchestrator does right now, when it uses a tool. */ leadLine: { text: string; since: number } | null; maxAgents: number; idle: { key: string; name: string; about: string; runsOn: string }[]; now: number; /** Accounts whose usage is used up. */ paused: { provider: 'claude' | 'codex'; until: number; sure: boolean; only?: string; /** The owner's own percentage. */ at?: number; /** The other account does the work until then. */ /** Agents set to wait for it. */ stay?: string[]; by?: 'claude' | 'codex' }[]; studio: DeskState; messages: Message[]; tasks: LiveTask[]; reviews: Review[]; /** Versions that wait for the owner and changed the same files as another one that waits. */ together: { review: number; title: string; files: string[] }[]; questions: Question[]; decisions: { id: number; text: string }[]; /** The last clean-up of those, while it can be put back. */ cleaned: { id: number; at: number; changes: number } | null }
 export type { RulePlan } from '../../server/rules.ts';
 export interface AgentEvent { id: number; kind: string; text: string; image: string | null; created: number }
 export interface World { placed: { name: string; model: string; cf: number[]; scale: number; change: 'new' | 'moved' | ''; path: string | null }[]; gone: string[]; parts: { cf: number[]; size: number[]; color: number[]; see: number }[] }
@@ -31,7 +31,7 @@ export async function sendPicture(game: number, file: Blob): Promise<string> {
 export type { Settings, Provider, Who, Ai, Kind, Model, Modeling } from '../../server/settings.ts';
 export type { ProgramInfo } from '../../server/programs.ts';
 export type { RobloxPage, Art, Owners, Store, ForSale } from '../../server/roblox.ts';
-export type { Parcel, Sending, Shared } from '../../server/uploads.ts';
+export type { Parcel, Person, PublicPage, Sending, Shared, Shares } from '../../server/uploads.ts';
 export type { Look, Progress, SessionInfo } from '../../server/importing.ts';
 export type { SavedModel } from '../../server/models.ts';
 export type { GameItem } from '../../server/engine.ts';
@@ -41,7 +41,7 @@ export type { Study } from '../../server/engine.ts';
 export type { ClaudeInfo } from '../../server/claude.ts';
 export interface Account { state: 'checking' | 'in' | 'out' | 'signing-in' | 'unfinished' | 'missing' | 'installing'; percent: number | null; error: string }
 
-type Listener = (kind: 'auth' | 'roblox' | 'settings' | 'usage' | 'library' | 'import' | 'shares' | 'studio' | 'programs' | 'change' | 'event' | 'delta' | 'open' | 'lost', v: any) => void;
+type Listener = (kind: 'auth' | 'roblox' | 'settings' | 'usage' | 'library' | 'import' | 'shares' | 'studio' | 'programs' | 'poweroff' | 'change' | 'event' | 'delta' | 'open' | 'lost', v: any) => void;
 const listeners = new Set<Listener>();
 let source: EventSource | null = null;
 export function useStream(fn: Listener) {
@@ -51,7 +51,7 @@ export function useStream(fn: Listener) {
     if (!source) {
       source = new EventSource('/api/stream');
       const send = (k: any, v: any) => listeners.forEach((x) => x(k, v));
-      for (const k of ['auth', 'roblox', 'settings', 'usage', 'library', 'import', 'shares', 'studio', 'programs', 'change', 'event', 'delta']) source.addEventListener(k, (e) => send(k, JSON.parse((e as MessageEvent).data)));
+      for (const k of ['auth', 'roblox', 'settings', 'usage', 'library', 'import', 'shares', 'studio', 'programs', 'poweroff', 'change', 'event', 'delta']) source.addEventListener(k, (e) => send(k, JSON.parse((e as MessageEvent).data)));
       source.onopen = () => send('open', null); source.onerror = () => send('lost', null);
     }
     return () => { listeners.delete(l); };
@@ -83,3 +83,5 @@ export const deskOf = (s: State, id: number) => s.studio.using.some((u) => u.tas
 export const statusOf = (t: LiveTask) => STATUS[t.busy && t.status !== 'checking' ? 'running' : t.status];
 export const STATUS: Record<string, string> = { queued: 'Up next', running: 'Working', checking: 'Being checked', waiting: 'Needs your answer', review: 'Ready for review', approved: 'Approved', undone: 'Undone', denied: 'Denied', unneeded: 'Already done', stopped: 'Stopped', failed: 'Hit a problem' };
 export type { ShareInfo };
+export type { Release, Releases } from '../../server/releases.ts';
+export type { PowerOff } from '../../server/poweroff.ts';

@@ -17,6 +17,7 @@ import { gameImages, type Drawing } from './images.ts';
 import { photoSearch } from './photos.ts';
 import { lastSaid } from './sessions.ts';
 import { importing } from './importing.ts';
+import { git } from './git.ts';
 import { gameModels } from './models.ts';
 import { onlinePlace, roblox } from './roblox.ts';
 import { findRojo } from './rojo.ts';
@@ -25,6 +26,8 @@ import { CLAUDE_MODELS, MAX_AGENTS, type Model, type Provider } from './settings
 import { studio } from './studio.ts';
 import { trends } from './trends.ts';
 import type { PlanLimit } from './usage.ts';
+import { releases } from './releases.ts';
+import { powerOff } from './poweroff.ts';
 import { openBlender } from './blender.ts';
 import { programs } from './programs.ts';
 import { vertexForge } from './vforge.ts';
@@ -36,7 +39,7 @@ const db = openDb(join(cfg.dataDir, 'maker.db'));
 const rojo = findRojo();
 const charts = trends(db, cfg.shareUrl);
 // Everyone's page shows who has Studio, whatever game it is for.
-const desk = studioDesk({ limit: () => engine.settings.get().maxAgents, changed: () => { for (const x of db.all<{ id: number }>('SELECT id FROM games')) send('change', { gameId: x.id }); } });
+const desk = studioDesk({ limit: () => engine.settings.get().maxAgents, windows: () => engine.settings.get().maxStudios, changed: () => { for (const x of db.all<{ id: number }>('SELECT id FROM games')) send('change', { gameId: x.id }); } });
 // Drawings are made by the desktop app's own window, so without it agents do not get that tool.
 const drawings = new Map<number, (m: { data?: string; error?: string }) => void>(); let drawn = 0;
 const draw = process.send && ((job: Drawing) => new Promise<Buffer>((ok, no) => { const id = ++drawn, late = setTimeout(() => { drawings.delete(id); no(new Error('The drawing took too long. Try again.')); }, 60_000); drawings.set(id, (m) => { clearTimeout(late); drawings.delete(id); if (m.data) ok(Buffer.from(m.data, 'base64')); else no(new Error(m.error ?? 'It could not be drawn')); }); process.send!({ draw: id, job }); }));
@@ -103,6 +106,11 @@ process.on('message', async (m: any) => {
 const sharing = shareAccount({ url: cfg.shareUrl, keep: (saved) => { process.send?.({ keep: 'share', saved }); }, changed: () => { send('auth', {}); send('shares', {}); } });
 const shared = uploads({ ask: sharing.ask, user: () => sharing.info().user, models: engine.models, styles: engine.styles, dir: join(cfg.dataDir, 'shared'), changed: () => send('shares', {}) });
 const wrapAsync = <T>(fn: () => T | Promise<T>): Promise<T> => (async () => fn())().catch((e) => { throw e instanceof UserError ? e : new UserError(e.message); });
+const planned = releases({ db, hinders: (id, publish) => onRoblox.hinders(id, publish), busy: (id) => onRoblox.sending(id), publish: (id) => onRoblox.publish(id), restart: (id, o) => onRoblox.restart(id, o), say: (id, text) => engine.tell(id, text), changed: () => send('roblox', {}),
+  fresh: async (id) => { const { pushed, place } = onRoblox.from(id); return (place ?? Number(await git(engine.game(id).path, 'log', '-1', '--format=%ct')) * 1000) > pushed; } });
+/** The desktop app closes itself first, so that nothing is cut off. */
+const power = powerOff({ can: process.platform === 'win32' && !!process.send, resting: () => engine.resting() && !shared.busy() && !imports.busy() && !onRoblox.busy() && !planned.busy() && !((planned.next() ?? Infinity) < Date.now() + 12 * 3_600_000), off: () => process.send!({ powerOff: true }), changed: () => send('poweroff', {}),
+  ...(process.env.GAME_MAKER_OFF ? { quiet: 500, countdown: 2500, every: 250 } : {}) }); // for tests, where the PC stays on
 const imports = importing({ db, dataDir: cfg.dataDir, rojo, root: ROOT, changed: () => send('import', {}), added: (id) => engine.imported(id), said: async (id) => { const c = lastSaid(id); return c.length ? c : await codexSaid(id) ?? []; }, hide: tmpdir(),
   sessions: async () => { const [a, b] = await Promise.allSettled([import('@anthropic-ai/claude-agent-sdk').then((x) => x.listSessions()), codexSessions()]); if (a.status === 'rejected' && b.status === 'rejected') throw a.reason; return [...(a.status === 'fulfilled' ? a.value : []), ...(b.status === 'fulfilled' ? b.value : [])]; } });
 const limits: Partial<Record<Provider, { at: number; answer: Promise<PlanLimit[] | null> }>> = {};
@@ -124,16 +132,23 @@ const routes: [string, RegExp, Handler][] = [
   ['POST', /^\/api\/share\/sign-in$/, async (q) => { const way = (await body(q)).way; if (way !== 'github' && way !== 'discord') throw new UserError('Unknown account'); const url = await sharing.start(way).catch((e) => { throw new UserError(e.message); }); if (process.send) { process.send({ browse: url }); return {}; } return { url }; }],
   ['GET', /^\/api\/shares$/, () => wrapAsync(() => shared.list())],
   ['GET', /^\/api\/shares\/parcel$/, (_q, _r, _i, url) => wrapAsync(() => shared.parcel(url.searchParams.get('item') ?? ''))],
-  ['POST', /^\/api\/shares$/, async (q) => { const b = await body(q); await wrapAsync(() => shared.share(text(b.item))); return {}; }],
+  ['POST', /^\/api\/shares$/, async (q) => { const b = await body(q); const p = b.person; if (p !== undefined && (!Number.isInteger(p?.id) || typeof p.name !== 'string')) throw new UserError('Choose a person first'); await wrapAsync(() => shared.share(text(b.item), p && { id: p.id, name: p.name.slice(0, 60) })); return {}; }],
+  ['GET', /^\/api\/public$/, (_q, _r, _i, url) => wrapAsync(() => shared.everyone(url.searchParams.get('find') ?? '', url.searchParams.get('kind') ?? '', url.searchParams.get('before') ?? ''))],
+  ['GET', /^\/api\/shares\/people$/, (_q, _r, _i, url) => wrapAsync(() => shared.people(url.searchParams.get('name') ?? ''))],
+  ['POST', /^\/api\/shares\/(stop|let-go|unblock|report|keep)$/, async (q, _r, _i, url) => {
+    const b = await body(q), what = url.pathname.split('/').pop(); const who = () => { if (!Number.isInteger(b.person)) throw new UserError('Unknown person'); return b.person as number; };
+    if (what === 'keep') { const saved = await wrapAsync(() => shared.keep(text(b.id))); send('library', {}); send('shares', {}); return { saved }; }
+    await wrapAsync(() => what === 'stop' ? shared.stop(text(b.id), who()) : what === 'let-go' ? shared.letGo(text(b.id), b.block === true) : what === 'unblock' ? shared.unblock(who()) : shared.report(text(b.id), String(b.note ?? ''))); return {};
+  }],
   ['POST', /^\/api\/shares\/clear$/, async (q) => { await body(q); shared.clear(); return {}; }],
   ['POST', /^\/api\/shares\/take-back$/, async (q) => { const b = await body(q); await wrapAsync(() => shared.takeBack(text(b.id))); return {}; }],
-  ['POST', /^\/api\/shares\/decide$/, async (q) => { const b = await body(q); if (b.verdict !== 'approve' && b.verdict !== 'deny') throw new UserError('Unknown answer'); await wrapAsync(() => shared.decide(text(b.id), b.verdict, String(b.note ?? ''))); return {}; }],
+  ['POST', /^\/api\/shares\/decide$/, async (q) => { const b = await body(q); if (!['approve', 'deny', 'keep'].includes(b.verdict)) throw new UserError('Unknown answer'); await wrapAsync(() => shared.decide(text(b.id), b.verdict, String(b.note ?? ''))); return {}; }],
   ['POST', /^\/api\/shares\/source$/, async (q) => { const b = await body(q), show = await wrapAsync(() => shared.source(text(b.id))); if (!process.send) throw new UserError(`It is at ${show}`); process.send({ show }); return {}; }],
   ['POST', /^\/api\/share\/(cancel|sign-out)$/, async (q, _r, _i, url) => { await body(q); if (url.pathname.endsWith('cancel')) sharing.cancel(); else await sharing.signOut(); return {}; }],
   ['POST', /^\/api\/auth\/sign-in$/, async (q) => { if (provider((await body(q)).provider) === 'codex') accounts.codex.start(); else accounts.claude.open(); return {}; }],
   ['POST', /^\/api\/auth\/claude$/, async (q) => { const { mode } = await body(q); if (mode !== 'plan' && mode !== 'key') throw new UserError('Unknown choice'); await accounts.claude.set(mode); return accounts.claude.info(); }],
   ['GET', /^\/api\/settings$/, () => ({ ...engine.getSettings(), max: MAX_AGENTS, models: { claude: claudeList, codex: [{ id: '', name: 'Recommended by Codex', about: '', efforts: ['low', 'medium', 'high'] }, ...codexList] } })],
-  ['POST', /^\/api\/settings$/, async (q) => { const b = await body(q); return engine.setSettings({ ...(b.maxAgents !== undefined ? { maxAgents: b.maxAgents } : {}), ...(b.review !== undefined ? { review: b.review === true } : {}), ...(b.studio !== undefined ? { studio: b.studio === true } : {}), ...(b.store !== undefined ? { store: b.store === true } : {}), ...(b.brief !== undefined ? { brief: b.brief === true } : {}), ...(b.switchOver !== undefined ? { switchOver: b.switchOver === true } : {}), ...(b.paint !== undefined ? { paint: b.paint === true } : {}), ...(b.modeling !== undefined ? { modeling: b.modeling } : {}), ...(b.ai ? { ai: b.ai } : {}) }); }],
+  ['POST', /^\/api\/settings$/, async (q) => { const b = await body(q); return engine.setSettings({ ...(b.maxAgents !== undefined ? { maxAgents: b.maxAgents } : {}), ...(b.maxStudios !== undefined ? { maxStudios: b.maxStudios } : {}), ...(b.stopAt && typeof b.stopAt === 'object' ? { stopAt: { ...(b.stopAt.claude !== undefined ? { claude: b.stopAt.claude } : {}), ...(b.stopAt.codex !== undefined ? { codex: b.stopAt.codex } : {}) } as any } : {}), ...(b.review !== undefined ? { review: b.review === true } : {}), ...(b.studio !== undefined ? { studio: b.studio === true } : {}), ...(b.store !== undefined ? { store: b.store === true } : {}), ...(b.brief !== undefined ? { brief: b.brief === true } : {}), ...(b.switchOver !== undefined ? { switchOver: b.switchOver === true } : {}), ...(b.paint !== undefined ? { paint: b.paint === true } : {}), ...(b.modeling !== undefined ? { modeling: b.modeling } : {}), ...(b.ai ? { ai: b.ai } : {}) }); }],
   ['POST', /^\/api\/agents$/, async (q) => { const b = await body(q); return engine.saveKind({ id: b.id, name: b.name, role: b.role, about: b.about, count: b.count, provider: provider(b.provider), model: b.model, effort: b.effort, stay: b.stay === true }); }],
   ['POST', /^\/api\/agents\/remove$/, async (q) => { const b = await body(q); engine.removeKind(text(b.id)); return {}; }],
   ['GET', /^\/api\/usage$/, (_q, _r, _i, url) => engine.usage(Number(url.searchParams.get('since')) || 0, Number(url.searchParams.get('game')) || null)],
@@ -169,7 +184,11 @@ const routes: [string, RegExp, Handler][] = [
   }],
   ['POST', /^\/api\/games\/(\d+)\/needed$/, async (q, _r, id) => { const b = await body(q); if (!Array.isArray(b.names) || !b.names.length || !b.names.every((n: unknown) => typeof n === 'string') || typeof b.needed !== 'boolean') throw new UserError('Choose a model first'); await wrapAsync(() => studioSync.need(engine.game(id), b.names, b.needed)); return {}; }],
   ['POST', /^\/api\/studio\/free$/, async (q) => { const { task } = await body(q); engine.freeStudio(typeof task === 'number' ? task : undefined); return {}; }],
-  ['GET', /^\/api\/busy$/, () => ({ busy: engine.busy(), importing: imports.busy() })],
+  ['GET', /^\/api\/poweroff$/, () => power.info()],
+  ['POST', /^\/api\/poweroff$/, async (q) => { const b = await body(q); wrap(() => power.set(b.on === true)); return power.info(); }],
+  ['GET', /^\/api\/busy$/, () => ({ busy: engine.busy(), importing: imports.busy(), release: planned.next() })],
+  ['GET', /^\/api\/games\/(\d+)\/release$/, (_q, _r, id) => planned.get(engine.game(id).id)],
+  ['POST', /^\/api\/games\/(\d+)\/release$/, async (q, _r, id) => { const b = await body(q); engine.game(id); wrap(() => b.cancel === true ? planned.cancel(id) : planned.set(id, b)); return planned.get(id); }],
   ['GET', /^\/api\/games$/, () => db.all('SELECT * FROM games ORDER BY id DESC')],
   ['POST', /^\/api\/games$/, async (q) => {
     const b = await body(q); if (typeof b.name !== 'string') throw new UserError('Give the game a name');
@@ -187,12 +206,13 @@ const routes: [string, RegExp, Handler][] = [
   ['GET', /^\/api\/games\/(\d+)\/roblox\/store$/, (_q, _r, id, url) => onRoblox.store(id, url.searchParams.has('fresh')).catch((e) => { throw new UserError(e.message); })],
   ['GET', /^\/api\/games\/(\d+)\/numbers$/, (_q, _r, id, url) => onRoblox.numbers(id, url.searchParams.has('fresh')).catch((e) => { throw new UserError(e.message); })],
   ['POST', /^\/api\/games\/(\d+)\/roblox\/sell$/, async (q, _r, id) => { const b = await body(q); return onRoblox.sell(id, b).catch((e) => { throw new UserError(e.message); }); }],
+  ['POST', /^\/api\/games\/(\d+)\/roblox\/restart$/, async (q, _r, id) => { const b = await body(q); await wrapAsync(() => onRoblox.restart(id, { all: b.all === true, minutes: Number(b.minutes) || 0 })); return {}; }],
   ['GET', /^\/api\/roblox-owners$/, (_q, _r, _i, url) => onRoblox.owners(url.searchParams.has('fresh')).catch((e) => { throw new UserError(e.message); })],
   ['GET', /^\/api\/game-icons$/, () => onRoblox.icons()],
   ['POST', /^\/api\/games\/(\d+)\/roblox\/(link|unlink|save|push|picture|owner|animate)$/, async (q, _r, id, url) => {
     const b = await body(q); try {
       switch (url.pathname.split('/').pop()) {
-        case 'link': await onRoblox.link(id, text(b.link)); break; case 'unlink': onRoblox.unlink(id); break; case 'animate': onRoblox.animate(id, text(b.name)); break; case 'owner': await onRoblox.owner(id, Number.isSafeInteger(b.group) ? b.group : null); break; case 'save': onRoblox.save(id, b); break; case 'push': onRoblox.push(id, b.replace === true); break;
+        case 'link': await onRoblox.link(id, text(b.link)); break; case 'unlink': onRoblox.unlink(id); planned.cancel(id); break; case 'animate': onRoblox.animate(id, text(b.name)); break; case 'owner': await onRoblox.owner(id, Number.isSafeInteger(b.group) ? b.group : null); break; case 'save': onRoblox.save(id, b); break; case 'push': void onRoblox.push(id, b.replace === true); break;
         case 'picture': return b.made !== undefined ? onRoblox.addMade(id, text(b.made), b.square === true) : onRoblox.addArt(id, text(b.path), b.square === true);
       } return {};
     } catch (e: any) { throw new UserError(e.message); }
@@ -293,9 +313,9 @@ server.listen(cfg.port, '127.0.0.1', () => {
   const { port } = server.address() as { port: number };
   own.add(`localhost:${port}`).add(`127.0.0.1:${port}`);
   if (process.send) process.send({ port }); else console.log(`Brick Foreman: http://localhost:${port}`);
-  engine.oldDrawings(); engine.oldVideos(); engine.wake(); void studioSync.start(); void studioSync.lookBack(); engine.tick(); accounts.claude.check(); accounts.codex.check(); if (!process.send) void sharing.check();
+  engine.oldDrawings(); engine.oldVideos(); engine.wake(); planned.start(); void studioSync.start(); void studioSync.lookBack(); engine.tick(); accounts.claude.check(); accounts.codex.check(); if (!process.send) void sharing.check();
 });
 let closing = false;
-const close = () => { if (closing) return; closing = true; sharing.stop(); accounts.claude.stop(); studioSync.stop(); engine.shutdown(); const t0 = Date.now(); setInterval(() => { if (engine.idle() || Date.now() - t0 > 6000) process.exit(0); }, 100); };
+const close = () => { if (closing) return; closing = true; planned.stop(); sharing.stop(); accounts.claude.stop(); studioSync.stop(); engine.shutdown(); const t0 = Date.now(); setInterval(() => { if (engine.idle() || Date.now() - t0 > 6000) process.exit(0); }, 100); };
 for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(s, close);
 process.on('disconnect', close); // the desktop window closed, or crashed

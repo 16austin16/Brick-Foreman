@@ -1,12 +1,12 @@
 // Agents use Studio at the same time, each in a window of its own, never one of the owner's, and wait when there is no room.
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { loadConfig } from '../server/config.ts';
 import { openDb } from '../server/db.ts';
-import { openInStudio, studioDesk, type DeskDeps } from '../server/desk.ts';
+import { openInStudio, studioDesk, studioFolder, type DeskDeps } from '../server/desk.ts';
 import { smaller } from '../server/images.ts';
 import { Engine } from '../server/engine.ts';
 import { findRojo } from '../server/rojo.ts';
@@ -43,6 +43,16 @@ test('with room: together, but started one after another, and each closed on its
   await Promise.all([1, 2, 3].map((n) => x.desk.call(n, `do${n}`, {}))); assert.deepEqual([1, 2, 3].map((n) => x.calls.find((c) => c.name === `do${n}`)!.args.studio_id), ['w1', 'w2', 'w3'], 'each only reaches its own');
   const four = start(seat(4), build, (why) => waits.push(why)); await wait(20); assert.equal(x.open.size, 3); assert.match(waits[0], /others are still using it/); memory = 5; await x.desk.leave(2); await wait(20); assert.deepEqual(x.desk.state().waiting.map((w) => w.task), [4], 'too little memory'); memory = 100; await four; assert.ok(!x.open.has('w2') && x.open.has('w1'));
   x.desk.free(3); await assert.rejects(x.desk.call(3, 'x', {}), /owner took Studio back/); await x.desk.call(4, 'x', {}); await x.desk.leave(1); await x.desk.leave(4); const alone = fake({ free: () => 1 }); await alone.desk.open(seat(1), build); await alone.desk.leave(1);
+});
+test('an update of Studio is used as soon as it is all there, and never next to windows of the old one', async () => {
+  const root = join(dir, 'Roblox'), at = (d: string, f: string, minute: number) => { const p = join(root, 'Versions', d, f); mkdirSync(join(p, '..'), { recursive: true }); writeFileSync(p, 'x'); utimesSync(p, minute * 60, minute * 60); }, note = (d: string, minute: number) => { const f = join(root, 'mcp.bat'); writeFileSync(f, `@echo off\r\nif exist "${join(root, 'Versions', d, 'StudioMCP.exe')}" ( x ) else (\r\n"%%B/..\\StudioMCP.exe" %*\r\n)`); utimesSync(f, minute * 60, minute * 60); }, now = () => basename(studioFolder(root) ?? 'none');
+  assert.equal(now(), 'none'); for (const f of ['StudioMCP.exe', 'RobloxStudioBeta.exe', 'AppSettings.xml']) at('old', f, 100); assert.equal(now(), 'old'); note('old', 101); assert.equal(now(), 'old');
+  for (const f of ['StudioMCP.exe', 'RobloxStudioBeta.exe']) at('new', f, 200); assert.equal(now(), 'old', 'still being downloaded'); at('new', 'AppSettings.xml', 200); assert.equal(now(), 'new'); note('new', 201); assert.equal(now(), 'new'); note('old', 300); assert.equal(now(), 'old', 'Roblox went back'); note('gone', 300); assert.equal(now(), 'new');
+  let version = 'A', why = ''; const x = fake({ limit: () => 9, version: () => version }); await x.desk.open(seat(1), build); await x.desk.open(seat(2), build); version = 'B'; const three = x.desk.open(seat(3), build, (w) => { why = w; }); await wait(60); assert.equal(x.open.size, 2); assert.match(why, /update/); await x.desk.leave(1); await wait(60); assert.equal(x.open.size, 1); await x.desk.leave(2); await three; await x.desk.open(seat(4), build); assert.equal(x.open.size, 2); for (const t of [3, 4]) await x.desk.leave(t);
+});
+test('the owner\'s number of windows counts the ones of a test with several players, and one always may open', async () => {
+  let windows = 2; const x = fake({ limit: () => 9, windows: () => windows }); let why = ''; await x.desk.open(seat(1), build); await x.desk.open(seat(2), build); const three = x.desk.open(seat(3), build, (w) => { why = w; }); await wait(60); assert.equal(x.open.size, 2); assert.match(why, /owner allows 2 Studio windows/);
+  await assert.rejects(x.desk.together(1, 2), /owner allows 2 Studio windows[^]*2 are open, and a test with 2 players adds 3/); await x.desk.leave(1); await three; assert.equal(x.open.size, 2); windows = 1; await x.desk.leave(2); const four = x.desk.open(seat(4), build); await wait(60); assert.equal(x.desk.state().waiting.length, 1); await x.desk.leave(3); await four; await x.desk.leave(4);
 });
 test('nobody can keep it: stopped, idle, too long, window closed, or taken back', async () => {
   const x = fake({ idleMs: 200, turnMs: 100_000 }); await x.desk.open(seat(1), build); const two = x.desk.open(seat(2), build), stopped = assert.rejects(x.desk.open(seat(3), build), /Stopped/); await x.desk.leave(3); await stopped;

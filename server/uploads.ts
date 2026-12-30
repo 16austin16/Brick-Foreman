@@ -7,8 +7,11 @@ import type { ShareUser } from './share.ts';
 import type { Styles } from './styles.ts';
 
 export interface SharedFile { name: string; size: number; sha256: string; as?: string }
-export interface Shared { id: string; kind: 'model' | 'style'; name: string; about: string; guide: string; roles?: ('modeler' | 'scripter')[]; careful?: boolean; file?: string; files: SharedFile[]; bytes: number; status: 'pending' | 'approved' | 'denied' | 'removed'; /** Why an admin said no. */ note: string; created: number; ref?: string; by?: string; way?: string }
-export interface Sending { item: string; sent: number; total: number; error: string }
+export interface Shared { id: string; kind: 'model' | 'style'; name: string; about: string; guide: string; roles?: ('modeler' | 'scripter')[]; careful?: boolean; file?: string; files: SharedFile[]; bytes: number; status: 'pending' | 'approved' | 'direct' | 'denied' | 'removed'; /** Why an admin said no. */ note: string; created: number; ref?: string; by?: string; way?: string; /** Only for the people in to. */ direct?: boolean; to?: Person[]; reports?: { note: string; by: string }[]; /** It is in the owner's library already, under this name. */ saved?: string }
+export interface Person { id: number; name: string; handle: string | null; way: 'github' | 'discord' }
+export interface PublicPage { items: Shared[]; next: string | null }
+export interface Shares { signedIn: boolean; admin: boolean; /** Null: signed in before names were kept. */ handle: string | null; sending: Sending | null; mine: Shared[]; waiting: Shared[]; /** For admins: everything that is public now. */ approved: Shared[]; reported: Shared[]; withMe: Shared[]; blocked: Person[]; /** The service can share with friends. */ friends: boolean }
+export interface Sending { item: string; /** The friend it goes to; missing: everyone. */ person?: string; sent: number; total: number; error: string }
 /** What would be sent, for the owner to see first. */
 export interface Parcel { files: { label: string; size: number }[]; bytes: number; /** Places in the text that look like they are about the owner's PC. */ personal: string[] }
 interface Ask { (path: string, o?: RequestInit, pass?: string, patience?: number): Promise<Response> }
@@ -24,7 +27,7 @@ function textures(glb: Buffer): string[] {
 const LABEL: Record<string, string> = { glb: 'The model', vforge: 'Editable Vertex Forge file', blend: 'Editable Blender file' };
 
 export function uploads(d: { ask: Ask; user: () => ShareUser | null; models: Models; styles: Styles; /** Where files of others are kept while an admin looks at them. */ dir: string; changed: () => void }) {
-  let sending: Sending | null = null, known = new Map<string, Shared>();
+  let sending: Sending | null = null, known = new Map<string, Shared>(); const open = new Map<string, Shared>();
   rmSync(d.dir, { recursive: true, force: true });
   async function call(path: string, o: RequestInit = {}, patience?: number) {
     // Looking something up can be asked again without harm, and the service's short hiccups are over in a moment.
@@ -44,34 +47,59 @@ export function uploads(d: { ask: Ask; user: () => ShareUser | null; models: Mod
     for (const type of m.editable) add(`source.${type}`, join(d.models.dir(id), `source.${type}`), LABEL[type]);
     pictures(m.pictures, (n) => d.models.picture(id, n)); return { files, about: { kind, ref: `${item}@${m.created}`, name: m.name, about: m.about, guide: m.how, file: m.file } };
   }
-  const signedIn = () => { if (!d.user()) throw new Error('Sign in under Settings first'); }, find = (id: string) => { const s = known.get(id); if (!s) throw new Error('This is not here any more'); return s; };
-  const forget = (id: string) => { known.delete(id); rmSync(join(d.dir, id), { recursive: true, force: true }); };
+  const signedIn = () => { if (!d.user()) throw new Error('Sign in under Settings first'); }, find = (id: string) => { const s = known.get(id) ?? open.get(id); if (!s) throw new Error('This is not here any more'); return s; };
+  const forget = (id: string) => { known.delete(id); open.delete(id); rmSync(join(d.dir, id), { recursive: true, force: true }); };
   /** One file of something shared, kept here once it is what the service said it is. */
   async function fetched(id: string, f: SharedFile, as = f.as ?? f.name) {
+    if (basename(as) !== as || !/^[\w -][\w .-]*$/.test(as)) throw new Error('This has a file in it that cannot be opened');
     const to = join(d.dir, id, as); if (existsSync(to) && statSync(to).size === f.size) return to;
     const b = Buffer.from(await (await call(`/shares/${id}/files/${f.name}`, {}, 5 * 60_000)).arrayBuffer()); if (sha(b) !== f.sha256) throw new Error('A file did not arrive in one piece. Try again.');
     mkdirSync(join(d.dir, id), { recursive: true }); const part = `${to}.${Math.random().toString(36).slice(2)}.part`; writeFileSync(part, b); renameSync(part, to); return to;
   }
+  /** Marks what is in this owner's library already. */
+  const kept = (l: Shared[]) => { const have = new Map([...d.models.list().map((m) => [m.share, `model-${m.id}`]), ...d.styles.list().map((s) => [s.share, `style-${s.id}`])] as [string | undefined, string][]); return l.map((s) => have.has(s.id) ? { ...s, saved: have.get(s.id)! } : s); };
   return {
-    async list(): Promise<{ signedIn: boolean; admin: boolean; sending: Sending | null; mine: Shared[]; waiting: Shared[]; /** For admins: everything that is public now. */ approved: Shared[] }> {
-      const u = d.user(); if (!u) { known = new Map(); return { signedIn: false, admin: false, sending: null, mine: [], waiting: [], approved: [] }; }
-      const get = async (path: string) => ((await (await call(path)).json()) as { items: Shared[] }).items, [mine, waiting, approved] = await Promise.all([get('/shares/mine'), u.admin ? get('/shares/waiting') : [], u.admin ? get('/shares/approved') : []]);
-      known = new Map([...approved, ...waiting, ...mine].map((s) => [s.id, s])); return { signedIn: true, admin: u.admin, sending, mine, waiting, approved };
+    busy: () => !!sending && !sending.error,
+    async list(): Promise<Shares> {
+      const u = d.user(); if (!u) { known = new Map(); return { signedIn: false, admin: false, handle: null, sending: null, mine: [], waiting: [], approved: [], reported: [], withMe: [], blocked: [], friends: false }; }
+      const get = async (path: string) => ((await (await call(path)).json()) as { items: Shared[] }).items, old = (e: Error) => { if (e.message === 'Not found') return null; throw e; }; // a service from before this
+      const [mine, waiting, approved, reported, withMe, blocked] = await Promise.all([get('/shares/mine'), u.admin ? get('/shares/waiting') : [], u.admin ? get('/shares/approved') : [], u.admin ? get('/shares/reported').catch(old) : [], get('/shares/with-me').catch(old), call('/blocks').then((r) => r.json() as Promise<{ people: Person[] }>).then((r) => r.people).catch(old)]);
+      known = new Map([...approved, ...waiting, ...reported ?? [], ...withMe ?? [], ...mine].map((s) => [s.id, s])); return { signedIn: true, admin: u.admin, handle: u.handle ?? null, sending, mine, waiting, approved, reported: reported ?? [], withMe: kept(withMe ?? []), blocked: blocked ?? [], friends: !!withMe };
+    },
+    /** What everybody may see. No account needed. */
+    async everyone(find: string, kind: string, before: string): Promise<PublicPage> {
+      const p = await call(`/public?${new URLSearchParams({ find, kind, before })}`).then((r) => r.json() as Promise<PublicPage>, (e) => { throw e.message === 'Not found' ? new Error('The public library is not online yet.') : e; });
+      for (const s of p.items) open.set(s.id, s); return { ...p, items: kept(p.items) };
+    },
+    async people(name: string) { signedIn(); return ((await (await call(`/people?${new URLSearchParams({ name })}`)).json()) as { people: Person[] }).people; },
+    /** One friend less. The last one ends the sharing. */
+    async stop(id: string, person: number) { signedIn(); await call(`/shares/${find(id).id}/people/${person}`, { method: 'DELETE' }); d.changed(); },
+    /** Out of this owner's list of what friends shared; block: nothing more from that person. */
+    async letGo(id: string, block: boolean) { signedIn(); await call(`/shares/${find(id).id}/${block ? 'block' : 'with-me'}`, { method: block ? 'POST' : 'DELETE' }); forget(id); d.changed(); },
+    async unblock(person: number) { signedIn(); await call(`/blocks/${person}`, { method: 'DELETE' }); d.changed(); },
+    async report(id: string, note: string) { signedIn(); if (!note.trim()) throw new Error('Say what is wrong with it'); await post(`/shares/${find(id).id}/report`, { note }); },
+    /** Copies something shared into this owner's library, where it stays whatever happens to it there. */
+    async keep(id: string): Promise<string> {
+      const s = find(id), there = kept([s])[0].saved; if (there) return there; const by = `${s.by ?? 'somebody'}${s.way ? ` (${s.way === 'github' ? 'GitHub' : 'Discord'})` : ''}`, pics = s.files.filter((f) => /^picture-\d\.(png|jpg)$/.test(f.name)); const get = async (l: SharedFile[]) => { const out: string[] = []; for (const f of l) out.push(await fetched(id, f)); return out; };
+      if (s.kind === 'style') return `style-${d.styles.save(null, { name: s.name, about: s.about, guide: s.guide, roles: s.roles, careful: s.careful, by, share: id }, await get(pics)).id}`;
+      const glb = s.files.find((f) => f.name === 'model.glb'), tex = s.files.filter((f) => /^texture-/.test(f.name)), src = s.files.filter((f) => /^source\.(vforge|blend)$/.test(f.name)); if (!glb) throw new Error('This has no model in it'); const [main, textures, sources, pictures] = [await get([glb]), await get(tex), await get(src), await get(pics)];
+      return `model-${d.models.add({ name: s.name, about: s.about, how: s.guide, file: s.file ?? s.name, by, share: id }, { glb: main[0], textures: tex.map((f, i) => ({ as: f.as ?? f.name, path: textures[i] })), sources: src.map((f, i) => ({ type: f.name.split('.').pop()!, path: sources[i] })), pictures }).id}`;
     },
     parcel(item: string): Parcel {
       const p = pack(item), words = [p.about.name, p.about.about, p.about.guide].join('\n');
       return { files: p.files.map(({ label, size }) => ({ label, size })), bytes: p.files.reduce((n, f) => n + f.size, 0), personal: [...new Set(words.match(/[A-Za-z]:\\(?:[^\\"'`<>|\n]+\\)*[^\\\s"'`<>|]+|[\w.+-]+@[\w-]+\.[\w.]+/g) ?? [])].slice(0, 6) };
     },
-    /** Starts sending; how far it is shows in list(). */
-    async share(item: string) {
-      signedIn(); if (sending && !sending.error) throw new Error('Something is being shared already. Wait until it is done.');
-      const p = pack(item), now = sending = { item, sent: 0, total: p.files.reduce((n, f) => n + f.size, 0), error: '' }; let id = '';
-      try { id = ((await (await post('/shares', { ...p.about, files: p.files.map(({ name, size, sha256, as }) => ({ name, size, sha256, as })) })).json()) as { id: string }).id; } catch (e) { sending = null; throw e; }
+    /** Starts sending; how far it is shows in list(). With a friend it goes to them only, and nobody looks at it first. */
+    async share(item: string, friend?: { id: number; name: string }) {
+      signedIn(); const had = friend && [...known.values()].find((s) => s.direct && s.status === 'direct' && s.ref === pack(item).about.ref); if (friend && had) { await post(`/shares/${had.id}/people`, { person: friend.id }); d.changed(); return { done: Promise.resolve() }; }
+      if (sending && !sending.error) throw new Error('Something is being shared already. Wait until it is done.');
+      const p = pack(item), now: Sending = sending = { item, ...(friend ? { person: friend.name } : {}), sent: 0, total: p.files.reduce((n, f) => n + f.size, 0), error: '' }; let id = '';
+      try { id = ((await (await post('/shares', { ...p.about, ...(friend ? { direct: true } : {}), files: p.files.map(({ name, size, sha256, as }) => ({ name, size, sha256, as })) })).json()) as { id: string }).id; } catch (e) { sending = null; throw e; }
       d.changed();
       return { done: (async () => {
         try {
           for (const f of p.files) { await call(`/shares/${id}/files/${f.name}`, { method: 'PUT', body: new Uint8Array(readFileSync(f.path)) }, 20 * 60_000); now.sent += f.size; d.changed(); }
-          await post(`/shares/${id}/done`); sending = null;
+          await post(`/shares/${id}/done`, friend ? { person: friend.id } : {}); sending = null;
         } catch (e: any) { now.error = e.message; await call(`/shares/${id}`, { method: 'DELETE' }).catch(() => {}); }
         d.changed();
       })() };
@@ -79,7 +107,7 @@ export function uploads(d: { ask: Ask; user: () => ShareUser | null; models: Mod
     clear() { if (sending?.error) sending = null; d.changed(); },
     async takeBack(id: string) { signedIn(); await call(`/shares/${find(id).id}`, { method: 'DELETE' }); forget(id); d.changed(); },
     /** An admin's answer. The reason is what the maker gets to read. */
-    async decide(id: string, verdict: 'approve' | 'deny', note: string) { signedIn(); if (verdict === 'deny' && !note.trim()) throw new Error('Say why, so the maker knows what to change'); await post(`/shares/${find(id).id}/verdict`, { verdict, note }); forget(id); d.changed(); },
+    async decide(id: string, verdict: 'approve' | 'deny' | 'keep', note: string) { signedIn(); if (verdict === 'deny' && !note.trim()) throw new Error('Say why, so the maker knows what to change'); await post(`/shares/${find(id).id}/verdict`, { verdict, note }); if (verdict !== 'keep') forget(id); d.changed(); },
     /** A picture or the model, under the name the model knows it by. */
     async file(id: string, name: string) { const f = find(id).files.find((x) => (x.as ?? x.name) === name && !x.name.startsWith('source.')); if (!f) throw new Error('Not found'); return fetched(id, f); },
     async source(id: string) { const f = find(id).files.find((x) => x.name.startsWith('source.')); if (!f) throw new Error('It has no editable file'); return fetched(id, f); },

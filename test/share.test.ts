@@ -25,7 +25,7 @@ const site = createServer(async (q, r) => {
   const u = new URL(q.url!, 'http://x'); let body = ''; for await (const c of q) body += c; const send = (o: object, code = 200) => { r.writeHead(code, { 'Content-Type': 'application/json' }); r.end(JSON.stringify(o)); };
   if (/get-sorts$/.test(u.pathname)) { charts.asked++; return charts.fail ? send({}, 503) : send({ sorts: [{ contentType: 'Filters' }, { contentType: 'Games', games: charts.games }, { contentType: 'Games', games: [...charts.games.slice(0, 1), { universeId: 'x', playerCount: 5 }] }] }); }
   if (/access_token$|\/token$/.test(u.pathname)) { const f = Object.fromEntries(new URLSearchParams(body)); tokenCalls.push(f); return send(f.client_secret === 'shh' && sha(f.code_verifier) === challenges.get(f.code) ? { access_token: `for-${f.code}` } : { error: 'bad' }); }
-  if (/\/user$|@me$/.test(u.pathname)) return q.headers.authorization?.startsWith('Bearer for-') && q.headers['user-agent'] ? send({ id: person.id, login: person.name, username: 'plain', global_name: person.name, email: 'private@example.com' }) : send({}, 401);
+  if (/\/user$|@me$/.test(u.pathname)) return q.headers.authorization?.startsWith('Bearer for-') && q.headers['user-agent'] ? send({ id: person.id, login: person.name, username: person.name.toLowerCase(), global_name: person.name, email: 'private@example.com' }) : send({}, 401);
   send({}, 404);
 });
 before(async () => {
@@ -51,7 +51,7 @@ test('signs in with GitHub and with Discord, stays signed in, and signs out', { 
   for (const [way, admin] of [['github', false], ['discord', true]] as [Way, boolean][]) {
     const saved: (string | null)[] = [], a = account(saved); await a.check(); assert.deepEqual(a.info().ways, ['github', 'discord']); assert.equal(a.info().state, 'out');
     const url = await a.start(way); assert.equal(a.info().state, 'waiting'); const b = await browse(url); assert.equal(b.to.searchParams.get('scope'), way === 'discord' ? 'identify' : null); assert.match(b.home, /^http:\/\/127\.0\.0\.1:\d+\/signed-in\?/);
-    assert.match(await (await fetch(b.home)).text(), /You are signed in/); assert.deepEqual(a.info(), { ready: true, ways: ['github', 'discord'], state: 'in', user: { name: 'Ada', provider: way, account: `${way}:42`, admin }, error: '' });
+    assert.match(await (await fetch(b.home)).text(), /You are signed in/); assert.deepEqual(a.info(), { online: true, ready: true, ways: ['github', 'discord'], state: 'in', user: { name: 'Ada', handle: way === 'github' ? 'Ada' : 'ada', provider: way, account: `${way}:42`, admin }, error: '' });
     await assert.rejects(fetch(b.home), 'the door is closed again');
     const again = account(); await again.restore(saved.at(-1)!); assert.equal(again.info().state, 'in'); await again.signOut(); assert.equal(again.info().state, 'out');
     await a.check(); assert.equal(a.info().state, 'out', 'signed out on the service too'); assert.match(a.info().error, /signed out/); assert.equal(saved.at(-1), null);
@@ -114,6 +114,42 @@ test('something shared is seen by an admin only, who approves it or denies it wi
   const style = await send(eve, 'style-low-poly'); assert.deepEqual([style.kind, style.guide, style.roles], ['style', 'Few faces', ['modeler']]);
 });
 
+test('what is approved can be found, looked at and kept by everybody, without an account', { skip, timeout: 60_000 }, async () => {
+  const cat = await maker('github', 120, 'Cat'), admin = await maker('discord', 42, 'Ada'), lib = join(root, 'nobody'), models = openModels(lib), styles = openStyles(lib), none = shareAccount({ url: at, keep: () => {}, changed: () => {} }), any = uploads({ ask: none.ask, user: () => null, models, styles, dir: join(lib, 'theirs'), changed: () => {} });
+  const m = await send(cat, 'model-crate'), s = await send(cat, 'style-low-poly'); assert.ok(!(await any.everyone('', '', '')).items.some((x) => x.id === m.id), 'not before an admin looked'); assert.equal((await fetch(`${at}/shares/${m.id}/files/model.glb`)).status, 401);
+  await admin.up.list(); await admin.up.decide(m.id, 'approve', ''); await admin.up.decide(s.id, 'approve', ''); const mine = async (find: string, kind = '') => (await any.everyone(find, kind, '')).items.map((x) => x.id);
+  assert.deepEqual(await mine('CAT'), [s.id, m.id], 'newest first, also by maker'); assert.deepEqual(await mine('cat', 'model'), [m.id]); assert.deepEqual(await mine("%' OR 1=1"), []); const got = (await any.everyone('crate', '', '')).items.find((x) => x.id === m.id)!; assert.deepEqual([got.by, got.note, got.ref, got.saved], ['Cat', '', undefined, undefined]);
+  const kept = await any.keep(m.id); assert.equal(kept, 'model-crate'); const c = models.get('crate'); assert.deepEqual([c.name, c.by, c.share, c.game, c.pictures.length, c.how], ['Crate', 'Cat (GitHub)', m.id, '', 1, 'From D:\\My Games\\Mine to here']); assert.deepEqual(readFileSync(join(lib, 'models', 'crate', 'files', 'Wood Color.png')), PNG); assert.ok(existsSync(join(lib, 'models', 'crate', 'source.vforge')));
+  assert.equal(await any.keep(m.id), kept, 'not twice'); assert.equal((await any.everyone('crate', '', '')).items.find((x) => x.id === m.id)!.saved, kept); assert.equal(await any.keep(s.id), 'style-low-poly'); assert.deepEqual([styles.get('low-poly').by, styles.get('low-poly').guide.trim()], ['Cat (GitHub)', 'Few faces']);
+  // A name out of the internet never decides where something is written.
+  const evil = models.add({ name: '../../x', about: '', how: '', file: '..\\..\\con', by: 'E', share: 'e' }, { glb: join(cat.m, 'files', 'Crate.glb'), textures: [], sources: [], pictures: [] }); assert.doesNotMatch(evil.id + evil.file, /[.\\/]/); assert.throws(() => models.add({ name: 'y', about: '', how: '', file: 'y', by: 'E', share: 'f' }, { glb: join(cat.m, 'files', 'Crate.glb'), textures: [{ as: '../y.png', path: join(cat.m, 'files', 'Wood Color.png') }], sources: [], pictures: [] }), /cannot be kept/);
+  // Reported by somebody with an account, looked at by an admin.
+  await assert.rejects(any.report(m.id, 'Mine'), /[Ss]ign in/); const eve = await maker('github', 101, 'Eve'); await eve.up.everyone('', '', ''); await assert.rejects(eve.up.report(m.id, ' '), /what is wrong/); await eve.up.report(m.id, 'It is mine'); await eve.up.report(m.id, 'It is my crate'); assert.equal((await eve.a.ask('/shares/reported')).status, 403);
+  const r = (await admin.up.list()).reported; assert.deepEqual(r.map((x) => [x.id, x.reports]), [[m.id, [{ note: 'It is my crate', by: 'Eve' }]]]); await admin.up.decide(m.id, 'keep', ''); assert.deepEqual((await admin.up.list()).reported, []); assert.ok((await mine('cat')).includes(m.id));
+  await eve.up.report(m.id, 'Still mine'); await admin.up.list(); await admin.up.decide(m.id, 'deny', 'A copy'); assert.deepEqual(await mine('cat'), [s.id]); assert.equal(models.get('crate').name, 'Crate', 'a copy stays'); assert.deepEqual((await admin.up.list()).reported, []);
+  // Page by page, with nothing twice.
+  const rows = Array.from({ length: 60 }, (_, i) => `('${String(i).padStart(24, 'a')}',(SELECT id FROM users WHERE provider_id='120'),'p${i}','style','Paged ${i}','','x','{}','[]',0,1,'approved',${1000 + (i >> 2)})`).join(','); execFileSync(process.execPath, [wrangler, 'd1', 'execute', 'brick-foreman', '--local', '--command', `INSERT INTO shares(id,user_id,ref,kind,name,about,guide,extra,files,bytes,created,status,decided) VALUES ${rows}`, '--config', join(share, 'wrangler.jsonc'), '--persist-to', join(root, 'state')], { env, stdio: 'pipe' });
+  const one = await any.everyone('paged', '', ''), two = await any.everyone('paged', '', one.next!); assert.equal(one.items.length, 48); assert.equal(two.next, null); assert.equal(new Set([...one.items, ...two.items].map((x) => x.id)).size, 60);
+});
+
+test('something for a friend reaches only them, by their username, and either side can end it', { skip, timeout: 60_000 }, async () => {
+  const flo = await maker('github', 130, 'Flo'), gus = await maker('discord', 131, 'Gus'), hal = await maker('github', 132, 'Hal'), admin = await maker('discord', 42, 'Ada'), sent = async () => (await flo.up.list()).mine.filter((x) => x.direct);
+  assert.deepEqual(await flo.up.people('flo'), [], 'not yourself'); assert.deepEqual(await flo.up.people('gu'), [], 'only the whole name'); const [g] = await flo.up.people('@GUS'); assert.deepEqual([g.name, g.handle, g.way], ['Gus', 'gus', 'discord']); assert.equal((await fetch(`${at}/people?name=gus`)).status, 401);
+  await (await flo.up.share('model-crate', g)).done; const [x] = await sent(); assert.deepEqual([x.status, x.to!.map((p) => p.name)], ['direct', ['Gus']]); assert.equal((await gus.up.list()).withMe[0].by, 'Flo'); for (const o of [hal, admin]) { const l = await o.up.list(); assert.ok(![...l.withMe, ...l.waiting, ...l.approved, ...l.reported].some((i) => i.id === x.id)); assert.equal((await o.a.ask(`/shares/${x.id}/files/model.glb`)).status, 404); }
+  assert.ok(!(await flo.up.everyone('', '', '')).items.some((i) => i.id === x.id)); assert.equal((await admin.a.ask(`/shares/${x.id}/verdict`, { method: 'POST', body: '{"verdict":"approve"}' })).status, 409); assert.equal((await fetch(`${at}/shares/${x.id}/files/model.glb`)).status, 401);
+  assert.equal(await gus.up.keep(x.id), 'model-crate-2', 'next to the one they have'); assert.equal((await gus.up.list()).withMe[0].saved, 'model-crate-2');
+  // One more friend, without sending it again; and it can be public as well.
+  const [h] = await flo.up.people('hal'); await (await flo.up.share('model-crate', h)).done; assert.deepEqual((await sent()).map((i) => [i.id, i.to!.length]), [[x.id, 2]]); const pub = await (await flo.up.share('model-crate')).done.then(() => flo.up.list()); assert.equal(pub.mine.filter((i) => i.status === 'pending').length, 1);
+  await flo.up.stop(x.id, h.id); assert.deepEqual((await hal.up.list()).withMe, []); assert.equal((await hal.a.ask(`/shares/${x.id}/files/model.glb`)).status, 404); assert.equal((await hal.a.ask(`/shares/${x.id}/people`, { method: 'POST', body: JSON.stringify({ person: h.id }) })).status, 404, 'only the maker gives it away');
+  // An admin sees it only after a report.
+  await gus.up.report(x.id, 'Rude'); assert.deepEqual((await admin.up.list()).reported.map((i) => i.id), [x.id]); assert.equal((await admin.a.ask(`/shares/${x.id}/files/model.glb`)).status, 200); await admin.up.decide(x.id, 'deny', 'Not nice'); const [down] = await sent(); assert.deepEqual([down.status, down.note], ['removed', 'Not nice']); assert.deepEqual((await gus.up.list()).withMe, []);
+  // Blocked: what is there goes, nothing new comes, and the maker only sees that nobody is found.
+  await (await flo.up.share('style-low-poly', g)).done; const two = (await gus.up.list()).withMe[0]; await gus.up.letGo(two.id, true); const l = await gus.up.list(); assert.deepEqual([l.withMe, l.blocked.map((p) => p.name)], [[], ['Flo']]); assert.deepEqual((await sent()).filter((i) => i.status === 'direct'), []); assert.deepEqual(await flo.up.people('gus'), []); await (await flo.up.share('style-low-poly', g)).done; assert.match((await flo.up.list()).sending!.error, /not here any more/);
+  await gus.up.unblock(l.blocked[0].id); assert.equal((await flo.up.people('gus')).length, 1); await (await flo.up.share('style-low-poly', g)).done; const three = (await gus.up.list()).withMe[0]; await gus.up.letGo(three.id, false); assert.deepEqual([(await gus.up.list()).withMe, (await sent()).filter((i) => i.status === 'direct')], [[], []]);
+  // A name that somebody gave up belongs to the next one alone.
+  await maker('github', 133, 'Hal'); assert.equal((await flo.up.people('hal')).length, 1);
+});
+
 test('files that are not what they say, or too much of them, are refused', { skip, timeout: 60_000 }, async () => {
   const x = await maker('github', 102, 'Mallory'), hash = (b: Buffer) => createHash('sha256').update(b).digest('hex'), post = (path: string, b: object) => x.a.ask(path, { method: 'POST', body: JSON.stringify(b) });
   const f = (name: string, b: Buffer, o = {}) => ({ name, size: b.length, sha256: hash(b), ...o }), V = Buffer.from('{"format":"vertex-forge"}'), G = glb('a.png'), base = { kind: 'model', ref: 'r', name: 'N', about: '', guide: '', file: 'N' };
@@ -139,6 +175,6 @@ test('player counts are noted every hour, kept for graphs, and the app adds what
 
 test('a short hiccup of the sharing service is not noticed when looking, and an answer is never sent twice', async () => {
   let bad = 2; const asked: string[] = [], ask = (async (path: string, o: RequestInit = {}) => { asked.push(`${o.method ?? 'GET'} ${path}`); if (bad > 0) { bad--; return new Response('{"error":"Something went wrong"}', { status: 500 }); } return new Response(JSON.stringify({ items: path === '/shares/waiting' ? [{ id: 'a', files: [] }] : [] })); }) as any;
-  const dir = mkdtempSync(join(tmpdir(), 'rgm-hiccup-')), up = uploads({ ask, user: () => ({ name: 'Ada', admin: true }) as any, models: {} as any, styles: {} as any, dir: join(dir, 'theirs'), changed: () => {} });
+  const dir = mkdtempSync(join(tmpdir(), 'rgm-hiccup-')), up = uploads({ ask, user: () => ({ name: 'Ada', admin: true }) as any, models: { list: () => [] } as any, styles: { list: () => [] } as any, dir: join(dir, 'theirs'), changed: () => {} });
   try { assert.equal((await up.list()).waiting.length, 1); asked.length = 0; bad = 1; await assert.rejects(up.decide('a', 'approve', ''), /had a problem/); assert.deepEqual(asked, ['POST /shares/a/verdict']); bad = 99; await assert.rejects(up.list(), /had a problem/); } finally { rmSync(dir, { recursive: true, force: true }); }
 });

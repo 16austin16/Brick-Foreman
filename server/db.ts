@@ -39,6 +39,7 @@ export function openDb(file: string) {
   CREATE INDEX IF NOT EXISTS events_task ON events(task_id, id);
   CREATE TABLE IF NOT EXISTS decisions(id INTEGER PRIMARY KEY, game_id INT, text TEXT, created INT);
   CREATE TABLE IF NOT EXISTS saved_changes(id INTEGER PRIMARY KEY, game_id INT, store TEXT, key TEXT, scope TEXT, old TEXT, revision TEXT, created INT);
+  CREATE TABLE IF NOT EXISTS releases(game_id INTEGER PRIMARY KEY, plan TEXT, last TEXT);
   CREATE TABLE IF NOT EXISTS rule_changes(id INTEGER PRIMARY KEY, game_id INT, kind TEXT, changes TEXT, created INT, undone INT DEFAULT 0);
   CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
   CREATE TABLE IF NOT EXISTS usage(id INTEGER PRIMARY KEY, game_id INT, task_id INT, who TEXT, name TEXT, provider TEXT, model TEXT, effort TEXT, session TEXT,

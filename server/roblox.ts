@@ -53,6 +53,7 @@ export function roblox({ db, dataDir, build, changed, animations: motions, untou
   const drawnInChat = (id: number) => db.all<{ pictures: string; page: number | null }>(`SELECT pictures, page FROM messages WHERE game_id=? AND role='assistant' AND pictures<>'[]' ORDER BY id DESC LIMIT 40`, id).flatMap((m) => (JSON.parse(m.pictures) as string[]).flatMap((name) => { const file = join(dataDir, 'pasted', String(id), name), size = existsSync(file) && imageSize(readFileSync(file)); return size ? [{ name, file, square: size[0] === size[1], page: !!m.page }] : []; }));
   /** The place the owner saved in Studio. One that is still as the app made it does not count: it may be older than what was approved since. */
   const studioPlace = (g: Game) => { const f = join(g.path, `${basename(g.path)}.rbxl`); return existsSync(f) && !untouched(g) ? f : null; };
+  const noMap = (g: Game) => g.imported && !studioPlace(g) ? `The map of this game is not in its files, so publishing would replace your game with one that has no map. In Studio, open your place, choose File > Download a Copy, and save it as ${join(g.path, `${basename(g.path)}.rbxl`)} first.` : '';
   const saved = (g: Game): Saved => g.roblox ? JSON.parse(g.roblox) : {};
   const keep = (id: number, s: Saved) => { db.update('games', id, { roblox: JSON.stringify(s) }); changed(); };
   const line = (id: number, text: string) => { if (text) busy.set(id, text); else busy.delete(id); changed(); };
@@ -133,6 +134,19 @@ export function roblox({ db, dataDir, build, changed, animations: motions, untou
   };
 
   return {
+    busy: () => busy.size > 0,
+    sending: (id: number) => busy.has(id),
+    /** Why this game could not be published by itself later, empty: it could. */
+    hinders: (id: number, publish: boolean) => !key ? 'Save a Roblox API key first' : !saved(game(id)).universe ? 'Put the game on Roblox once yourself first' : publish ? noMap(game(id)) : '',
+    /** When the game was last published from here, and the place saved in Studio, if that is what goes out. */
+    from: (id: number) => { const g = game(id), f = studioPlace(g); return { pushed: saved(g).pushed?.at ?? 0, place: f ? statSync(f).mtimeMs : null }; },
+    /** Publishes and waits until it arrived. Gives the version. */
+    async publish(id: number): Promise<number> { const before = saved(game(id)).pushed?.at; await this.push(id, true); const p = saved(game(id)).pushed; if (!p || p.at === before) throw new Error(problem.get(id) || 'It did not arrive on Roblox.'); return p.version; },
+    /** Restarts the servers players are in. Nothing of the game changes. minutes 0: at once. */
+    async restart(id: number, { all, minutes }: { all: boolean; minutes: number }) {
+      const { universe } = saved(game(id)); if (!universe) throw new Error('This game is not on Roblox yet'); if (!key) throw new Error('Save a Roblox API key first'); if (!Number.isInteger(minutes) || minutes < 0 || minutes > 60) throw new Error('Choose between 1 and 60 minutes');
+      await call('restart the servers', 'POST', `/cloud/v2/universes/${universe}:restartServers`, { closeAllVersions: all === true, bleedOffServers: minutes > 0, ...(minutes ? { bleedOffDurationMinutes: minutes } : {}) });
+    },
     async page(id: number): Promise<RobloxPage> {
       const g = game(id), s = saved(g), from = studioPlace(g), mine = (x: string): Art => ({ id: x, url: x.startsWith('file:') ? `/art/${id}/${x.slice(5)}` : null });
       const out: RobloxPage = { linked: s.universe ? { universe: s.universe, place: s.place! } : null, title: s.title ?? g.name, about: s.about ?? '', icon: s.icon ? mine(s.icon).url : null, iconWait: false, images: (s.images ?? []).map(mine), made: [...gameImages(g.path).map((x) => ({ name: x.name, square: x.square, page: madeForPage(join(g.path, x.path)), url: `/games/${id}/images/${encodeURIComponent(x.name)}` })), ...drawnInChat(id).map((x) => ({ name: x.name, square: x.square, page: x.page, url: `/pasted/${id}/${x.name}` }))], info: null, visibility: null,
@@ -195,7 +209,6 @@ export function roblox({ db, dataDir, build, changed, animations: motions, untou
       const start = (await look(`https://games.roblox.com/v1/games?universeIds=${universe}`).catch(() => null))?.data?.[0]?.rootPlaceId ?? Number(/\d+$/.exec((key && (await universeOf(universe))?.rootPlace) || '')?.[0]) ?? 0, root = start || Number(place);
       if (!root) throw new Error('Roblox did not say which place this game starts in. Use its roblox.com link.'); problem.delete(id); keep(id, { universe, place: root });
     },
-    sending: (id: number) => busy.has(id),
     unlink(id: number) { if (busy.has(id)) throw new Error('This game is being sent right now'); const { title, about } = saved(game(id)); problem.delete(id); keep(id, { title, about }); },
     addArt(id: number, path: string, square: boolean): Art {
       game(id); if (!/\.(png|jpe?g)$/i.test(path) || !statSync(path, { throwIfNoEntry: false })?.isFile()) throw new Error('Choose a .png or .jpg picture'); if (statSync(path).size > 20e6) throw new Error('That picture is over 20 MB');
@@ -278,8 +291,8 @@ export function roblox({ db, dataDir, build, changed, animations: motions, untou
     push(id: number, replace: boolean) {
       const g = game(id), s0 = saved(g); if (!key) throw new Error('Save a Roblox API key first');
       if (s0.universe && !s0.pushed && !s0.made && !replace) throw new Error('This would replace what is on Roblox now. Confirm that first.'); if (busy.has(id)) throw new Error('This game is already being sent');
-      void work(id, async () => {
-        if (g.imported && !studioPlace(g)) throw new Error(`The map of this game is not in its files, so publishing would replace your game with one that has no map. In Studio, open your place, choose File > Download a Copy, and save it as ${join(g.path, `${basename(g.path)}.rbxl`)} first.`);
+      return work(id, async () => {
+        const no = noMap(g); if (no) throw new Error(no);
         line(id, 'Preparing the place'); const body = readFileSync(studioPlace(g) ?? await build(id)); // before anything is made on Roblox
         if (!saved(game(id)).universe) {
           line(id, 'Making the game on Roblox'); const to = saved(game(id)).group, r = await call(to ? `make a new game in ${to.name}` : 'make a new game', 'POST', `/universes/v1/universes/create${to ? `?groupId=${to.id}` : ''}`, { templatePlaceId: EMPTY_PLACE, isPublish: false }); if (!r.universeId || !r.rootPlaceId) throw new Error('Could not make a new game: Roblox did not say where it is. Look in the Creator Hub.');

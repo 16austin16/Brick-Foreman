@@ -7,7 +7,7 @@ import { slug } from './slug.ts';
 import { addPictures, picturesIn, setCover } from './styles.ts';
 
 /** A finished 3D model kept for any game. Plain files, like styles. */
-export interface SavedModel { id: string; name: string; about: string; how: string; /** What the model is called in a game: ReplicatedStorage.Models.<file>. */ file: string; pictures: string[]; key: string; game: string; created: number; /** The picture chosen as the thumbnail. */ cover?: string; /** Which editable files were saved with it: vforge, blend. */ editable: string[] }
+export interface SavedModel { id: string; name: string; about: string; how: string; /** What the model is called in a game: ReplicatedStorage.Models.<file>. */ file: string; pictures: string[]; key: string; game: string; created: number; /** The picture chosen as the thumbnail. */ cover?: string; /** Who made it, when it came from somebody else. */ by?: string; /** Which shared thing it is a copy of. */ share?: string; /** Which editable files were saved with it: vforge, blend. */ editable: string[] }
 /** A model in a game's folder: Assets/Models/<name>/<name>.glb, with its textures and its Vertex Forge or Blender file beside it. */
 export interface GameModel { name: string; path: string; key: string }
 
@@ -63,6 +63,13 @@ export function openModels(root: string) {
       for (const type of SOURCES) { const source = join(folder.slice(0, folder.lastIndexOf(join('Assets', 'Models'))), 'Assets', 'Source', `${m.name}.${type}`); if (existsSync(source)) cpSync(source, join(d, `source.${type}`)); }
       addPictures(d, pictures); write(d, { name, about: i.about.trim().slice(0, 2000), how: i.how.slice(0, 20_000), file: m.name, key: m.key, game: i.game, created: Date.now() });
       return get(id);
+    },
+    /** Keeps a model somebody else shared. Nothing of theirs decides where it is written. */
+    add(i: { name: string; about: string; how: string; file: string; by: string; share: string }, from: { glb: string; textures: { as: string; path: string }[]; sources: { type: string; path: string }[]; pictures: string[] }): SavedModel {
+      const name = named(i.name), base = slug(name), plain = i.file.replace(/[^A-Za-z0-9_ -]/g, '_').trim().slice(0, 80), file = !/[A-Za-z0-9]/.test(plain) ? 'Model' : /^(con|prn|aux|nul|com\d|lpt\d)$/i.test(plain) ? `Model_${plain}` : plain; let id = base; for (let n = 2; existsSync(join(all, id)); n++) id = `${base}-${n}`;
+      if (from.textures.some((t) => basename(t.as) !== t.as || !/^[\w -][\w .-]*\.(png|jpe?g)$/i.test(t.as)) || from.sources.some((x) => !SOURCES.includes(x.type))) throw new Error('This has a file in it that cannot be kept');
+      const d = join(all, id), files = join(d, 'files'), glb = join(files, `${file}.glb`); mkdirSync(files, { recursive: true }); cpSync(from.glb, glb); for (const t of from.textures) cpSync(t.path, join(files, t.as)); for (const x of from.sources) cpSync(x.path, join(d, `source.${x.type}`));
+      addPictures(d, from.pictures); write(d, { name, about: i.about.trim().slice(0, 2000), how: i.how.slice(0, 20_000), file, key: keyWith(keyOf(glb), partsText(glb)), game: '', by: i.by, share: i.share, created: Date.now() }); return get(id);
     },
     change(id: string, i: { name?: unknown; about?: unknown; how?: unknown }) { const { id: _, pictures: __, editable: ___, ...m } = get(id); write(dir(id), { ...m, name: named(i.name), about: String(i.about ?? '').trim().slice(0, 2000), how: typeof i.how === 'string' ? i.how.trim().slice(0, 20_000) : m.how }); return get(id); },
     /** Puts a copy into a game's folder and says which paths are new. Never over something that is there. */

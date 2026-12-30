@@ -21,7 +21,7 @@ export interface RunResult { ok: boolean; stopped: boolean; error?: string; /** 
 /** When it is back, if they said so, and the one kind of model it is about. */
 export interface Limit { resets: number | null; only?: Family }
 type Family = 'opus' | 'sonnet' | 'fable';
-const family = (s: string) => /opus|sonnet|fable/i.exec(s)?.[0].toLowerCase() as Family | undefined;
+export const family = (s: string) => /opus|sonnet|fable/i.exec(s)?.[0].toLowerCase() as Family | undefined;
 export const USED_UP = /(?:hit|reached) your [\w ,-]{0,40}limit|usage limit (?:has been )?(?:reached|exceeded)|out of (?:extra )?usage/i;
 export const GONE = /no conversation found|no rollout found/i;
 export interface RunHandle { push(text: string): boolean; stop(): void; done: Promise<RunResult> }

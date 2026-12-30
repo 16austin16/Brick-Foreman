@@ -4,7 +4,7 @@
 // takes a one-time code back to the app, which trades it, together with a secret only the app has, for a pass.
 // From the providers only the account number and name are kept: no e-mail address, and none of their tokens.
 
-import { Refused, shares } from './shares.ts';
+import { browse, openFile, people, Refused, shares } from './shares.ts';
 import { collect, trends } from './trends.ts';
 
 export interface Env {
@@ -13,7 +13,7 @@ export interface Env {
   /** Stand-ins for the real sites, for tests on this PC only. */
   GITHUB_SITE?: string; GITHUB_API?: string; DISCORD_SITE?: string; ROBLOX?: string;
 }
-export interface User { id: number; provider: string; provider_id: string; name: string; banned: number }
+export interface User { id: number; provider: string; provider_id: string; name: string; /** What others type to find them; null until a Discord account from before this signs in again. */ handle: string | null; banned: number }
 interface Trip { provider: string; state: string; verifier: string; port: number; challenge: string; back: string }
 
 const MINUTE = 60_000, DAY = 86_400_000, PASS_DAYS = 90, COOKIE = '__Host-trip';
@@ -31,10 +31,10 @@ const page = (title: string, text: string, status = 200) => new Response(`<!DOCT
 const provider = (env: Env, name: string) => {
   if (name === 'github') return { title: 'GitHub', id: env.GITHUB_CLIENT_ID, secret: env.GITHUB_CLIENT_SECRET, scope: '', extra: {},
     authorize: `${env.GITHUB_SITE ?? 'https://github.com'}/login/oauth/authorize`, token: `${env.GITHUB_SITE ?? 'https://github.com'}/login/oauth/access_token`, me: `${env.GITHUB_API ?? 'https://api.github.com'}/user`,
-    who: (u: any) => ({ id: u.id, name: u.login }) };
+    who: (u: any) => ({ id: u.id, name: u.login, handle: u.login }) };
   if (name === 'discord') return { title: 'Discord', id: env.DISCORD_CLIENT_ID, secret: env.DISCORD_CLIENT_SECRET, scope: 'identify', extra: { response_type: 'code' },
     authorize: `${env.DISCORD_SITE ?? 'https://discord.com'}/oauth2/authorize`, token: `${env.DISCORD_SITE ?? 'https://discord.com'}/api/oauth2/token`, me: `${env.DISCORD_SITE ?? 'https://discord.com'}/api/users/@me`,
-    who: (u: any) => ({ id: u.id, name: u.global_name || u.username }) };
+    who: (u: any) => ({ id: u.id, name: u.global_name || u.username, handle: u.username }) };
   return null;
 };
 
@@ -59,16 +59,19 @@ async function callback(env: Env, name: string, url: URL, req: Request): Promise
   if (!trip || trip.provider !== name || trip.state !== url.searchParams.get('state')) return page('That took too long', 'Go back to Brick Foreman and sign in again.', 400);
   const home = (q: Record<string, string>) => redirect(`http://127.0.0.1:${Number(trip!.port)}/signed-in?${new URLSearchParams({ ...q, state: trip!.back })}`, setCookie('', 0));
   const code = url.searchParams.get('code'); if (!code) return home({ error: 'cancelled' });
-  let who: { id: unknown; name: unknown };
+  let who: { id: unknown; name: unknown; handle: unknown };
   try {
     const t: any = await fetch(p.token, { method: 'POST', headers: { Accept: 'application/json', 'User-Agent': 'brick-foreman-share' },
       body: new URLSearchParams({ client_id: p.id, client_secret: p.secret, code, grant_type: 'authorization_code', redirect_uri: `${url.origin}/signin/${name}/callback`, code_verifier: trip.verifier }) }).then((r) => r.json());
     if (typeof t.access_token !== 'string') throw new Error(`no token: ${t.error ?? 'unknown'}`);
     const r = await fetch(p.me, { headers: { Authorization: `Bearer ${t.access_token}`, Accept: 'application/json', 'User-Agent': 'brick-foreman-share' } }); if (!r.ok) throw new Error(`who: ${r.status}`);
-    who = p.who(await r.json()); if (!/^\d{1,25}$/.test(String(who.id)) || typeof who.name !== 'string') throw new Error('who: unexpected answer');
+    who = p.who(await r.json()); if (!/^\d{1,25}$/.test(String(who.id)) || typeof who.name !== 'string' || typeof who.handle !== 'string') throw new Error('who: unexpected answer');
   } catch (e: any) { console.error(`${name}: ${e.message}`); return home({ error: 'provider' }); }
-  const now = Date.now(), user = await env.DB.prepare('INSERT INTO users(provider, provider_id, name, created) VALUES(?,?,?,?) ON CONFLICT(provider, provider_id) DO UPDATE SET name=excluded.name RETURNING *')
-    .bind(name, String(who.id), String(who.name).slice(0, 60), now).first<User>();
+  const now = Date.now(), handle = String(who.handle).slice(0, 60);
+  // A name that somebody gave up can belong to another person now, who then gets it alone.
+  await env.DB.prepare('UPDATE users SET handle=NULL WHERE provider=? AND handle=? COLLATE NOCASE AND provider_id<>?').bind(name, handle, String(who.id)).run();
+  const user = await env.DB.prepare('INSERT INTO users(provider, provider_id, name, handle, created) VALUES(?,?,?,?,?) ON CONFLICT(provider, provider_id) DO UPDATE SET name=excluded.name, handle=excluded.handle RETURNING *')
+    .bind(name, String(who.id), String(who.name).slice(0, 60), handle, now).first<User>();
   if (user!.banned) return home({ error: 'banned' });
   const once = random();
   await env.DB.batch([env.DB.prepare('DELETE FROM codes WHERE expires<?').bind(now), env.DB.prepare('DELETE FROM sessions WHERE expires<?').bind(now),
@@ -76,7 +79,7 @@ async function callback(env: Env, name: string, url: URL, req: Request): Promise
   return home({ code: once });
 }
 
-const shown = (env: Env, u: User) => { const account = `${u.provider}:${u.provider_id}`; return { name: u.name, provider: u.provider, account, admin: (env.ADMINS ?? '').split(/[\s,]+/).includes(account) }; };
+const shown = (env: Env, u: User) => { const account = `${u.provider}:${u.provider_id}`; return { name: u.name, handle: u.handle, provider: u.provider, account, admin: (env.ADMINS ?? '').split(/[\s,]+/).includes(account) }; };
 
 /** One-time code plus the app's secret in, a pass out. A code works once, also when the secret is wrong. */
 async function trade(env: Env, req: Request): Promise<Response> {
@@ -111,9 +114,11 @@ export default {
       if (at === 'POST /token') return await trade(env, req);
       if (at === 'GET /me') { const u = await signedIn(env, req); return u ? json(shown(env, u)) : json({ error: 'Not signed in' }, 401); }
       if (req.method === 'GET' && url.pathname.startsWith('/trends/')) return json(await trends(env, url));
-      if (/^\/shares(\/|$)/.test(url.pathname)) {
+      if (at === 'GET /public') return json(await browse(env, url));
+      if (/^\/(shares|people|blocks)(\/|$)/.test(url.pathname)) {
+        const free = req.method === 'GET' && await openFile(env, url); if (free) return free; // what is approved is there for everybody
         const u = await signedIn(env, req); if (!u) return json({ error: 'Sign in first' }, 401);
-        const v = await shares(env, req, url, u, shown(env, u).admin); return v instanceof Response ? v : json(v);
+        const v = url.pathname.startsWith('/shares') ? await shares(env, req, url, u, shown(env, u).admin) : await people(env, req, url, u); return v instanceof Response ? v : json(v);
       }
       if (at === 'POST /signout') { const hash = await pass(req); if (hash) await env.DB.prepare('DELETE FROM sessions WHERE hash=?').bind(hash).run(); return json({}); }
       return json({ error: 'Not found' }, 404);

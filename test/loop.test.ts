@@ -61,6 +61,12 @@ test('scripters hand in brief summaries, with the rest folded away, unless the o
   const b = x.add(game.id, 'Stubborn'); await x.until(b, 'review'); assert.equal(x.pending(b).summary, long, 'not sent back for ever');
   x.engine.setSettings({ brief: false }); const c = x.add(game.id, 'Free'); await x.until(c, 'review'); assert.equal(x.pending(c).summary, long); assert.deepEqual(said, ['true true', 'true true', 'false false']);
 });
+test('work sent back only for proof can be handed in again with the same files', async () => {
+  let turn = 0; const errors: string[] = [], x = setup(async (o, use) => { turn++; if (turn === 1) { write(o, 'src/shared/A.luau', 'return 1\n'); await use('submit_for_review', SUB); return; }
+    await use('submit_for_review', SUB).catch((e: Error) => errors.push(e.message)); await use('nothing_to_change', { why: 'All there' }).catch((e: Error) => errors.push(e.message)); await use('submit_for_review', { ...SUB, summary: 'Seen on a phone', same_files: 'You only asked to see it on a phone.' }); });
+  const game = await x.engine.createGame('Test Proof'), a = x.add(game.id, 'Line'); await x.until(a, 'review'); await x.engine.decide(x.pending(a).id, 'change', 'Show it on a phone'); await x.until(a, 'review'); const r = x.pending(a);
+  assert.match(errors.join('|'), /No file changed[^|]*same_files[^|]*\|[^|]*same_files/); assert.deepEqual([r.version, r.summary], [2, 'Seen on a phone']); assert.match(r.checks, /Same files as version 1\. You only asked to see it on a phone\./); assert.equal((await x.engine.decide(r.id, 'approve', '')).outcome, 'approved'); assert.equal(readFileSync(join(game.path, 'src/shared/A.luau'), 'utf8'), 'return 1\n');
+});
 test('approve puts exactly the reviewed version in the game, then starts what depended on it', async () => {
   const x = setup(async (o, use) => { write(o, `src/shared/${/Second/.test(o.prompt) ? 'B' : 'A'}.luau`, 'return 1\n'); await use('submit_for_review', SUB); });
   const game = await x.engine.createGame('Test One'), a = x.add(game.id, 'First'), b = x.add(game.id, 'Second', [a]);
@@ -231,6 +237,23 @@ test('a used-up plan pauses agents, the Reviewer and the orchestrator, and every
   out = 'lead'; const n = said.length; again.chat(game.id, 'Make a boat'); await new Promise((r) => setTimeout(r, 50)); assert.equal(said.length, n + 1); assert.match((again.state(game.id).messages.at(-1) as any).text, /usage is used up\. Your message is kept/); out = ''; again.wake(true); await new Promise((r) => setTimeout(r, 50)); assert.equal(said.length, n + 2); assert.match(said.at(-1)!, /Make a boat/);
   // Only one kind of model is used up: others go on.
   (again as any).usedUp('claude', { resets, only: 'opus' }); const p = (model: string) => !!(again as any).paused({ provider: 'claude', model }); assert.deepEqual([p('claude-opus-5-6'), p('claude-sonnet-5-6')], [true, false]); again.wake(true); again.shutdown();
+});
+test('at the percentage the owner set, work stops where it is, waits, and goes on after the reset or when they say so', async () => {
+  const seen: string[] = [], reset = new Date(Date.now() + 3_600_000).toISOString(); let full = 40, asked = 0, name = 'This week', hold = true;
+  const x = setup(async () => {}, { maxAgents: 2 }), d = (x.engine as any).d, e = x.engine as any; d.plan = async (p: string) => { asked++; return p === 'claude' ? [{ name: 'Current 5 hours', percent: 10, resets: null }, { name, percent: full, resets: reset }] : [{ name: 'This week', percent: 5, resets: reset }]; };
+  const as = (p: string): Runner => (r) => { const lead = !r.tools.some((t) => t.name === 'submit_for_review'); seen.push(`${p} ${lead ? 'lead' : 'agent'}`); r.onEvent({ kind: 'session', id: `${p}-1` }); r.onEvent({ kind: 'text', text: 'Hi' }); let stop = () => {}; const stopped = new Promise<boolean>((ok) => { stop = () => ok(true); }); return { push: () => false, stop: () => stop(), done: (async () => { if (hold && await stopped) return { ok: false, stopped: true, undelivered: [] }; if (!lead) { write(r, 'a.txt', String(seen.length)); await r.tools.find((t) => t.name === 'submit_for_review')!.run(SUB); } return { ok: true, stopped: false, undelivered: [] }; })() }; };
+  d.runner = as('claude'); d.codex = as('codex'); const wait = async (f: () => unknown) => { for (let i = 0; i < 300 && !f(); i++) await new Promise((r) => setTimeout(r, 20)); assert.ok(f(), JSON.stringify(seen)); };
+  assert.throws(() => x.engine.setSettings({ stopAt: { claude: 100 } as any }), /percentage/); x.engine.setSettings({ stopAt: { claude: 80 } as any }); assert.deepEqual(x.engine.settings.get().stopAt, { claude: 80, codex: 0 }); await wait(() => asked === 1);
+  const game = await x.engine.createGame('Percent'), a = x.add(game.id, 'Boat'); assert.equal(x.engine.resting(), false); await wait(() => x.engine.task(a).status === 'running' && seen.length === 1); x.engine.chat(game.id, 'Plan'); await wait(() => seen.length === 2); const before = asked; e.watchPlans(); assert.equal(asked, before, 'not asked all the time');
+  full = 81; e.looked = {}; e.watchPlans(); await wait(() => x.engine.task(a).status === 'queued' && !x.engine.state(game.id).leadBusy); assert.match(x.engine.task(a).line, /Waits for your usage/); const p = x.engine.state(game.id).paused; assert.equal(p.length, 1); assert.equal(p[0].at, 80); assert.ok(Math.abs(p[0].until - Date.parse(reset)) < 60_000); assert.ok(x.engine.state(game.id).messages.some((m: any) => /Claude usage reached the 80% you set\./.test(m.text)));
+  assert.equal(x.engine.resting(), false, 'it goes on in an hour'); x.engine.tick(); assert.equal(seen.length, 2, 'nothing starts meanwhile');
+  // Go on anyway: not stopped again before the reset.
+  x.engine.wake(true); await wait(() => seen.length === 4); e.looked = {}; e.watchPlans(); await new Promise((r) => setTimeout(r, 60)); assert.equal(x.engine.task(a).status, 'running');
+  // A lower number is a new decision; the other account takes over when it may, and the owner's own stop stays a stop.
+  d.standby = (q: string) => q === 'codex'; x.engine.stopLead(game.id); await wait(() => !x.engine.state(game.id).leadBusy); hold = true; x.engine.setSettings({ stopAt: { claude: 70 } as any }); await wait(() => seen.at(-1) === 'codex agent'); assert.equal((x.engine.state(game.id).paused[0] as any).by, 'codex');
+  x.engine.stop(a); await wait(() => x.engine.task(a).status === 'stopped'); assert.equal(x.engine.resting(), true);
+  // One kind of model only, and off again.
+  name = 'This week, Opus only'; x.engine.setSettings({ stopAt: { claude: 60 } as any }); await wait(() => e.rest.pauses[0]?.only === 'opus'); assert.ok(!e.paused({ provider: 'claude', model: 'claude-sonnet-5-6' })); x.engine.setSettings({ stopAt: { claude: 0 } as any }); assert.deepEqual(e.rest.pauses, []);
 });
 test('when one plan is used up the other account carries on, and hands back when it returns', async () => {
   const resets = Date.now() + 3_600_000, limit: RunResult = { ok: false, stopped: false, error: "You've hit your session limit", limit: { resets } as any, undelivered: [] }, ok: RunResult = { ok: true, stopped: false, undelivered: [] }, seen: [string, string, RunOptions][] = []; let empty = new Set(['claude']), standby = true;

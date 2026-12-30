@@ -123,3 +123,7 @@ dl{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}dt{font-size:13px;c
 .settings>header{display:grid;gap:14px}.settings>header .tabs{flex-wrap:wrap;overflow:visible}.settings>header .tabs a{white-space:nowrap}.scroll:has(>.settings){scrollbar-gutter:stable}.set-page{display:grid;gap:34px}.set-page[hidden]{display:none}
 .how-many{width:90px}.job .stay{grid-column:1/-1;font-size:14px;color:var(--soft)}
 .said-table{overflow-x:auto}.said-table table{border-collapse:collapse;font-size:14px}.said-table th,.said-table td{padding:7px 16px 7px 0;border-bottom:1px solid var(--line);text-align:left;vertical-align:top;min-width:90px}.said-table th{color:var(--soft);font-weight:600}.said-table .n{text-align:right}
+.off-row{display:grid;gap:4px;margin:0 0 16px}.off-row label{display:flex;gap:9px;align-items:center;width:fit-content;cursor:pointer}.off-row p{margin:0;max-width:70ch}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:10px}.tick{display:flex;gap:9px;align-items:center;width:fit-content;cursor:pointer}
+.seg{display:flex;gap:4px;width:fit-content}.seg button[aria-pressed=true]{border-color:var(--accent);font-weight:600}
+.plain{list-style:none;margin:0;padding:0;display:grid;gap:8px}.plain .row{justify-content:space-between}.pub-find .find{flex:1;min-width:200px}.pub-find select{width:auto}

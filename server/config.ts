@@ -15,7 +15,7 @@ export interface Config {
   maxTurns: number;
   /** mcpServer: only for a Vertex Forge that is run from its source code. Otherwise it is found or chosen in Settings. */
   vertexForge: { mcpServer: string; port: number };
-  /** The sharing service, https://… Empty: sharing is not shown. */
+  /** The sharing service, https://… The public library, sharing with friends and the hourly player counts come from it. Empty: none of that is shown. */
   shareUrl: string;
   dataDir: string;
   /** Styles, shared by all games. */
@@ -31,7 +31,7 @@ const defaults: Config = {
   review: true,
   maxTurns: 150,
   vertexForge: { mcpServer: '', port: 7878 },
-  shareUrl: '',
+  shareUrl: 'https://brick-foreman-share.16austin16.workers.dev',
   dataDir: join(ROOT, 'data'),
   libraryDir: join(ROOT, 'library'),
   gamesDir: join(ROOT, 'games'),
