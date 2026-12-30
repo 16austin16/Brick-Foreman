@@ -128,9 +128,11 @@ Settings > Roblox Studio > Turn on adds a small plugin (`BrickForeman.lua`) to S
 
 ## Releases and updates
 
-1. Raise `version` in `package.json`, for example to `0.1.0-beta.2`, and run `npm install --package-lock-only`.
+Every change adds a line to `CHANGELOG.md`, under "Next version" at the top.
+
+1. Raise `version` in `package.json`, for example to `0.1.0-beta.3`, and run `npm install --package-lock-only`. In `CHANGELOG.md`, put the version in place of "Next version".
 2. `npm run release`.
-3. Make a GitHub release with the tag `v<version>` and `Brick-Foreman-Setup-<version>.exe` as its file. Mark betas as a pre-release.
+3. Make a GitHub release with the tag `v<version>`, that part of `CHANGELOG.md` as its text and `Brick-Foreman-Setup-<version>.exe` as its file. Mark betas as a pre-release.
 
 Installed copies find it by themselves (`desktop/update.mjs`). They read the public list of releases, so the repository has to be public. They only take a file with exactly that name, from this repository, that matches the checksum GitHub lists. Somebody on a beta gets newer betas and finished versions; somebody on a finished version gets only finished ones. The update is installed when the app closes. The installer never closes a running copy by force: `desktop/installer.nsh` makes it wait instead, so that no agent is stopped in the middle of its work.
 

@@ -1,0 +1,43 @@
+# What's new
+
+## 0.1.0 beta 2, 29 December 2026
+
+**Sharing**
+- The public library is open to everyone. Look through it and save things without an account.
+- Send models and design choices to friends by typing their GitHub or Discord username.
+- One search box covers every library page.
+
+**Agents**
+- When your Claude or ChatGPT plan is used up, the other one can take over. You can turn this off for single agents.
+- Up to 20 agents can work at once, and you can limit how many Studio windows are open.
+- Agents can stop at a percentage of your plan that you choose.
+- Agents can write to each other while they work.
+- When two agents change the same file, their work is joined and checked again.
+- Long tasks use less of your plan and no longer stop early.
+
+**The orchestrator**
+- Looks up photos of real things, such as cars, before they are built.
+- Makes icons and other art with GPT, if you have a ChatGPT plan.
+- Can change data your published game saved, after you agree to each change.
+- Can give a started task to another agent.
+- Tables show up properly in the chat.
+
+**Publishing**
+- Restart your game's servers from the Roblox page.
+- Plan an update for later: it publishes and restarts the servers by itself while the app is open.
+
+**Setup and speed**
+- The app downloads Rojo by itself if you do not have it.
+- Large map changes open faster after the first time.
+- It keeps working after Roblox updates Studio.
+- It can shut down your PC when all agents are done.
+
+**Good to know**
+- This is a beta. Restarting servers, planned updates and changing saved data have not been tried on a live game yet, so start with something small.
+- You need Windows 10 or 11, Roblox Studio and Git. The [readme](https://github.com/16austin16/Brick-Foreman#what-you-need) has the full list.
+- Windows may warn you, because the installer is not signed. Choose **More info**, then **Run anyway**.
+- If you already have beta 1, the app finds this update by itself.
+
+## 0.1.0 beta 1, 29 December 2026
+
+The first version for everyone.
