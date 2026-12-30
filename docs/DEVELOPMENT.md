@@ -34,6 +34,7 @@ A game is a Rojo project with git history. Each task gets its own git worktree i
 
 `Assets/Placements.json` in a game says where approved models stand: `{"Lamp1": {"model": "StreetLamp", "at": [10, 0, -20], "turn": 90, "scale": 1}}`. Code: `server/placing.ts` and `placeModels` in `server/studio-plugin.luau`; tests: `test/placing.test.ts`, `test/studio-scenario.luau`.
 
+- Test players that come with a piece of work (`Assets/TestPlayers/<Name>.json`) are taken out of the game right after its approval, in a commit of their own, unless they say `"keep": true` or were in the game before.
 - Agents get the sizes of the models, the space each placed one takes up, and overlaps from the tool `world_models`. A version that names a model the game does not have cannot be handed in.
 - The plugin copies them from ReplicatedStorage.Models to Workspace.PlacedModels. It moves one again only when the game has a new place for it. One the owner deleted stays away, and one the owner changed is left to them when the game no longer has it.
 - Places for trying a version show the real models when the owner's place is beside the game, otherwise grey blocks. The approved place never has those blocks.

@@ -563,6 +563,10 @@ export class Engine extends EventEmitter {
         } },
       { name: 'resume_agents', description: 'Let stopped or failed tasks go on where they were, when the owner wants that.', schema: { ids: ids.min(1) },
         run: ({ ids: want }) => { const out = (want as number[]).map((id) => { mine(id); try { this.resume(id); return `${id} goes on`; } catch (e: any) { return `${id}: ${e.message}`; } }); return out.join('\n'); } },
+      { name: 'list_test_saves', description: 'The test saves (test players) that are in the approved game, which the owner sees under "Play as".', schema: {},
+        run: () => { const { path } = this.game(gameId); return playerNames(path).map((n) => { try { return `${n}: ${openPlayer(path, n).about}`; } catch (e: any) { return `${n}: cannot be read (${e.message})`; } }).join('\n') || 'There are none.'; } },
+      { name: 'remove_test_saves', description: 'Take test saves out of the game, when the owner asks for that or agreed to it. Nothing else changes, and no published data is touched.', schema: { names: z.array(z.string()).min(1).describe('Exactly as list_test_saves names them') },
+        run: async ({ names }) => { const gone = await this.removeSaves(gameId, names); return `Removed: ${gone.join(', ')}. Left: ${playerNames(this.game(gameId).path).join(', ') || 'none'}.`; } },
       { name: 'list_tasks', description: 'All tasks of this game with their status.', schema: {},
         run: () => db.all<Task>('SELECT * FROM tasks WHERE game_id=? ORDER BY id', gameId).map((t) => `${t.id} [${t.status}] ${t.kind ?? t.role}: ${t.title}${t.depends_on !== '[]' ? ` (needs ${t.depends_on})` : ''}${t.urgent && t.status === 'queued' ? ' (goes first)' : ''}${t.status === 'stopped' && t.line === HELD ? ' (handed in; its check is paused)' : ''}`).join('\n') || 'No tasks yet.' },
       { name: 'get_task', description: 'Brief, review summaries and owner notes of one task.', schema: { id: z.number().int() },
@@ -1116,9 +1120,9 @@ export class Engine extends EventEmitter {
         const about = map === 'copy' ? `This is a copy of the owner's real place with the whole map, as they saved it ${new Date(saved!).toLocaleString('en-US')}, ${before ? "with the approved game's scripts" : 'with your work put in'}.${online ? '' : why ? ` It is an older file from their PC, because their place on Roblox could not be fetched: ${why}` : ''}` : map === 'none' ? why ? `This game's map is not here, because the owner's place on Roblox could not be fetched: ${why} Test what works without it, and tell the owner in your summary.` : "This game's map is not here: the owner has not saved a copy of the place next to the game. Test what works without it, and say in your summary that the owner can fix this with File, Download a Copy in Studio, saved as " + basename(game.path) + '.rbxl in the game folder.' : why ? `This place is made from the game's files, because the owner's place on Roblox could not be fetched: ${why}` : '';
         line('Using Studio'); return `${before ? 'The game as it is now is open, without your work' : 'Your version is open'}${s ? `, and everything is loaded (${s.parts} things in the world)` : ''}. ${about}${about ? ' ' : ''}${s?.blocks ? 'Models the owner has not added in Studio yet look real now, but are plain blocks while playing, so picture and judge them with side Edit. ' : ''}${s?.ready && s.ready !== 'ok' ? `${s.ready}, see studio_output. ` : ''}${saves ? `Datastores work here with test data${as ? `, as the test player ${test_player}` : ', which is empty'}. ` : ''}${(() => { const m = desk.memory(2); return `${m.free} GB of memory are free on this PC; a test with 2 players needs ${m.needs}. `; })()}Look around without playing first (side Edit), then studio_play. Call close_studio as soon as you are done.`;
       } },
-      ...(this.d.tests ? [{ name: 'save_test_player', description: `Stop playing and keep what the game saved in your Studio test as a test player: ${PLAYERS}/<name>.json. The account that played is replaced by {player}, so it fits whoever tests with it.`, schema: { name: z.string().regex(PLAYER_NAME).describe('Short and clear, like Rich player'), about: z.string().min(1).max(200).describe('One short sentence for the owner: how far this player is') }, run: async ({ name, about }) => {
+      ...(this.d.tests ? [{ name: 'save_test_player', description: `Stop playing and keep what the game saved in your Studio test as a test player: ${PLAYERS}/<name>.json. The account that played is replaced by {player}, so it fits whoever tests with it.`, schema: { name: z.string().regex(PLAYER_NAME).describe('Short and clear, like Rich player'), about: z.string().min(1).max(200).describe('One short sentence for the owner: how far this player is'), keep: z.boolean().default(false).describe('Only true when the brief asks for a save that stays in the game. Otherwise it is gone once the owner approved your work') }, run: async ({ name, about, keep }) => {
         await use('start_stop_play', { is_start: false }, 90_000).catch(() => {}); playing = false; await new Promise((r) => setTimeout(r, 1500)); // what is saved on leaving arrives a moment later
-        const p = this.d.tests!.saves.capture(slotOf(t.game_id, { task: id }), about), f = `${PLAYERS}/${name}.json`, full = inside(this.dir(id), join(this.dir(id), f)); if (!full) throw new Error('That name cannot be used.');
+        const { about: said, saves } = this.d.tests!.saves.capture(slotOf(t.game_id, { task: id }), about), p = { about: said, ...(keep ? { keep } : {}), saves }, f = `${PLAYERS}/${name}.json`, full = inside(this.dir(id), join(this.dir(id), f)); if (!full) throw new Error('That name cannot be used.');
         mkdirSync(join(this.dir(id), PLAYERS), { recursive: true }); writeFileSync(full, `${JSON.stringify(p, null, 2)}\n`); return `Saved as ${f}, with ${p.saves.length} ${p.saves.length === 1 ? 'thing' : 'things'} the game stored. You can read it and change its values, keeping the layout.`;
       } } satisfies AppTool] : []),
       { name: 'studio_play', description: 'Start or stop playing the game in Studio. Starting waits until the player, the map around it and its textures are loaded and no loading screen covers the view.', schema: { on: z.boolean() }, run: async ({ on }) => {
@@ -1365,7 +1369,7 @@ export class Engine extends EventEmitter {
     const code = files.filter((x) => x.status !== 'D' && /\.luau?$/i.test(x.path) && !isMap(x.path)).map((x) => readFileSync(join(dir, x.path), 'utf8')).join('\n'); for (const s of storeFinds(db).soundsIn(code)) checks.push(`Sound from the Creator Store: ${s.name}, by ${s.creator}. Listen to it: ${storePage(s.id)}`);
     const players = files.filter((x) => x.path.startsWith(`${PLAYERS}/`) && x.status !== 'D').map((x) => x.path.slice(PLAYERS.length + 1));
     for (const f of players) { if (!/^[^/]+\.json$/.test(f)) throw new Error(`${PLAYERS} is only for test players, one .json file each. Remove ${f}.`); openPlayer(dir, f.slice(0, -5)); }
-    if (players.length) checks.push(`${players.length} test player${players.length === 1 ? '' : 's'} to try it as: ${players.map((f) => f.slice(0, -5)).join(', ')}`);
+    if (players.length) checks.push(`${players.length} test player${players.length === 1 ? '' : 's'} to try it as: ${players.map((f) => { const n = f.slice(0, -5); return openPlayer(dir, n).keep ? `${n} (stays in the game)` : n; }).join(', ')}`);
     if (files.some((x) => /\.(luau?|json)$/i.test(x.path)) && this.d.rojo) { await this.buildPlace(dir, join(this.d.cfg.dataDir, 'builds', `check-${taskId}.rbxl`)); checks.push('The project builds into a Roblox place file'); }
     const looked = this.faults.get(taskId); if (looked) checks.push(looked.count < 0 ? 'Studio could not look through the map for holes, floating things and flicker' : looked.count ? `Looked through the map for holes, floating things and flicker: ${looked.count} place${looked.count === 1 ? '' : 's'} left that the agent has to explain` : 'Looked through the map for holes, floating things and flicker: none found');
     const pictures = shown(last); if (!pictures.length && noPictures) checks.push(`No before and after pictures: ${noPictures}`);
@@ -1519,7 +1523,7 @@ export class Engine extends EventEmitter {
     return this.locked(game.id, async () => {
       const { r } = this.reviewable(reviewId); // look again, now that nothing else touches the folder
       await keepUp(game); let back = async () => {}; if (r.large) try { back = await swapLarge(game.path, this.largeDir(r.id), this.largeOf(r), 'in'); } catch (e: any) { throw new UserError(e.message); }
-      const m = await g.mergeInto(game.path, r.sha, `Approved: ${t.title} (task ${t.id}, version ${r.version})`);
+      const was = await g.head(game.path), m = await g.mergeInto(game.path, r.sha, `Approved: ${t.title} (task ${t.id}, version ${r.version})`);
       if (!m.ok) await back();
       if (!m.ok && m.conflict) {
         // Something approved in the meantime touches the same lines: its agent brings the two together and you review the result.
@@ -1529,11 +1533,27 @@ export class Engine extends EventEmitter {
       if (!m.ok) throw new UserError(`Could not add it to the game: ${m.message}`);
       db.update('reviews', reviewId, { status: 'approved', note: note || null });
       this.setTask(t.id, { status: 'approved', line: 'In the game' }); this.event(t, 'owner', `Approved version ${r.version}`);
+      await this.dropBriefSaves(t, game, was).catch((e) => this.event(t, 'problem', `Its test save could not be removed: ${e.message}`));
       await g.dropWorktree(game.path, this.dir(t.id), t.id).catch((e) => this.event(t, 'problem', `Its working copy could not be removed: ${e.message}`));
       const left = db.all<Task>(`SELECT * FROM tasks WHERE game_id=? AND status NOT IN ('approved','undone','denied','unneeded')`, game.id).length;
       this.notifyLead(game.id, `[App] The owner approved task ${t.id} (${t.title}).${note ? ` Note: ${note}` : ''}${left ? '' : ' Nothing else is in progress: suggest the next step to the owner in a sentence or two, and do not create tasks until they agree.'}`, !left || !!note);
       this.tick(); setImmediate(() => { this.combine(game.id); this.tellOthers(t, r).catch(() => {}); });
       return { outcome: 'approved' };
+    });
+  }
+  /** Test players that only came along to check this work are done with. One that was in the game before stays. */
+  private async dropBriefSaves(t: Task, game: Game, was: string) {
+    const names = (await g.changes(game.path, was, await g.head(game.path))).filter((f) => f.status === 'A' && f.path.startsWith(`${PLAYERS}/`)).map((f) => f.path.slice(PLAYERS.length + 1, -5)).filter((n) => { try { return !openPlayer(game.path, n).keep; } catch { return false; } }); if (!names.length) return;
+    await this.dropSaves(game, names, `Test ${names.length === 1 ? 'save' : 'saves'} of "${t.title}" done with`); this.event(t, 'step', `Only for this check, so not kept: ${names.join(', ')}`);
+  }
+  private async dropSaves(game: Game, names: string[], why: string) {
+    const files = names.map((n) => `${PLAYERS}/${n}.json`); await g.git(game.path, 'rm', '-q', '--', ...files.map((f) => `:(literal)${f}`)); await g.git(game.path, 'commit', '-m', why, '--', ...files.map((f) => `:(literal)${f}`));
+  }
+  /** Takes test players out of the approved game, all or none. They stay in its history. */
+  removeSaves(gameId: number, names: string[]) {
+    return this.locked(gameId, async () => {
+      const game = this.game(gameId), all = playerNames(game.path), no = names.filter((n) => !all.includes(n)); if (no.length) throw new UserError(`There is no test save ${no.map((n) => `"${n}"`).join(', ')}.${all.length ? ` There are: ${all.join(', ')}.` : ' There are none.'}`);
+      await keepUp(game); const gone = [...new Set(names)]; await this.dropSaves(game, gone, `Removed test ${gone.length === 1 ? 'save' : 'saves'} ${gone.join(', ')}`); this.changed(gameId); return gone;
     });
   }
   /** Drop a task's work. The game folder never had it, so nothing there changes. */
@@ -1610,10 +1630,11 @@ export class Engine extends EventEmitter {
   }
   private stillOpen(e: any) { return e instanceof UserError ? e : new UserError(/being used|denied|os error (5|32)|EBUSY|EPERM/i.test(e.message) ? 'That place is still open in Studio. Close it there first.' : e.message); }
   /** The saves the owner can try a version with. fresh: made or changed by this work. */
-  async testPlayers(reviewId: number): Promise<{ name: string; about: string; fresh: boolean }[]> {
+  async testPlayers(reviewId: number): Promise<{ name: string; about: string; fresh: boolean; /** Gone once this is approved. */ brief: boolean }[]> {
     const r = this.review(reviewId), dir = this.dir(r.task_id), names = playerNames(dir); if (!names.length) return [];
     const mine = new Set((await g.changes(this.game(this.task(r.task_id).game_id).path, r.base, r.sha)).map((f) => f.path));
-    return names.flatMap((name) => { try { return [{ name, about: openPlayer(dir, name).about, fresh: mine.has(`${PLAYERS}/${name}.json`) }]; } catch { return []; } }).sort((a, b) => Number(b.fresh) - Number(a.fresh));
+    const had = playerNames(this.game(this.task(r.task_id).game_id).path);
+    return names.flatMap((name) => { try { const p = openPlayer(dir, name), fresh = mine.has(`${PLAYERS}/${name}.json`); return [{ name, about: p.about, fresh, brief: fresh && !p.keep && !had.includes(name) }]; } catch { return []; } }).sort((a, b) => Number(b.fresh) - Number(a.fresh));
   }
   /** Whether the owner still has to add this model to their place, so that code finds it in ReplicatedStorage.Models. */
   private missing(game: Game, m: GameModel) {
@@ -1815,6 +1836,7 @@ export function describe(tool: string, i: any, dir: string): string {
     case 'delete_file': return `Deleting ${file(i.path)}`;
     case 'find_photos': return `Looking for photos of ${i.words ?? 'it'}`; case 'keep_photos': return `Saving photos of ${i.of ?? 'it'}`;
     case 'create_task': return `Writing a task: ${i.title ?? ''}`; case 'change_task': return `Changing task ${i.id ?? ''}`; case 'move_task': return `Giving task ${i.id ?? ''} to another agent`; case 'list_tasks': case 'get_task': return 'Looking at the tasks';
+    case 'list_test_saves': return 'Looking at the test saves'; case 'remove_test_saves': return `Removing test saves: ${(i.names ?? []).join(', ')}`;
     case 'pause_agents': return 'Pausing agents'; case 'resume_agents': return 'Starting agents again'; case 'message_agent': return `Writing to the agent of task ${i.id ?? ''}`; case 'request_change': return `Sending task ${i.id ?? ''} back for a change`; case 'cancel_task': return `Cancelling task ${i.id ?? ''}`;
     case 'tag_models': return i.models?.length ? `Tagging ${i.models.length} model${i.models.length === 1 ? '' : 's'}` : 'Looking for models without tags';
     case 'save_agent': return `Setting up the agent ${i.name ?? ''}`; case 'remove_agent': return `Removing the agent ${i.agent ?? ''}`; case 'change_notes': return 'Suggesting a change to the notes'; case 'read_saved_data': return 'Reading what the game saved'; case 'change_saved_data': case 'undo_saved_data': return 'Suggesting a change to what the game saved';

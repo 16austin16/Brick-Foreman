@@ -5,7 +5,7 @@ import { join } from 'node:path';
 export const PLAYERS = 'Assets/TestPlayers', PLAYER_NAME = /^[A-Za-z0-9][\w ()'-]{0,39}$/;
 /** One thing the game had saved. Whoever plays the test takes the place of {player} and {playerName}. */
 export interface Save { store: string; scope?: string; ordered?: boolean; key: string; value: unknown; meta?: unknown }
-export interface TestPlayer { about: string; saves: Save[] }
+export interface TestPlayer { about: string; /** Stays in the game after the approval. Without it, it is only there to check the work it came with. */ keep?: boolean; saves: Save[] }
 export interface Entry { j: string; u?: number[]; m?: unknown; c: number; t: number; n: number }
 export type Stores = Record<string, Record<string, Entry>>;
 const slot = (s: Save) => `${s.ordered ? 'ordered' : 'standard'}/${s.store}/${s.scope ?? 'global'}`, text = (v: unknown): v is string => typeof v === 'string' && !!v;
@@ -15,6 +15,7 @@ export function readPlayer(json: string, name: string): TestPlayer {
   if (!PLAYER_NAME.test(name)) bad('name the file with up to 40 letters, numbers, spaces, dashes or brackets');
   let p: any; try { p = JSON.parse(json); } catch (e: any) { bad(`not valid JSON: ${e.message}`); }
   if (!p || typeof p !== 'object' || !text(p.about) || p.about.length > 200) bad('"about" must say in up to 200 characters who this is, like "Has $50,000 and 10 cars"');
+  if (p.keep !== undefined && typeof p.keep !== 'boolean') bad('"keep" must be true or false');
   if (!Array.isArray(p.saves) || !p.saves.length || p.saves.length > 500) bad('"saves" must be a list of 1 to 500 saves, like {"store": "PlayerData", "key": "Player_{player}", "value": {"cash": 100}}');
   const had = new Set<string>();
   for (const [i, s] of p.saves.entries()) {

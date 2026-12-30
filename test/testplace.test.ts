@@ -114,9 +114,9 @@ test('a game whose map is not in its files is tried in a copy of the place saved
 });
 
 test('an agent keeps what its test saved as a test player, and the owner starts a version as that player', { timeout: 60_000 }, async () => {
-  const x = await setup(47_897, { 'src/server/Save.luau': 'return game:GetService("DataStoreService")', 'Assets/TestPlayers/Old.json': JSON.stringify({ about: 'Just started.', saves: [{ store: 'P', key: 'Player_{player}', value: { cash: 5, owner: '{player:number}', tag: 'by {playerName}' } }, { store: 'Top', ordered: true, key: '{player}', value: 5 }, { store: 'P', key: 'news', value: 'hello' }] }) });
+  const x = await setup(47_897, { 'src/server/Save.luau': 'return game:GetService("DataStoreService")', 'Assets/TestPlayers/Old.json': JSON.stringify({ about: 'Just started.', keep: true, saves: [{ store: 'P', key: 'Player_{player}', value: { cash: 5, owner: '{player:number}', tag: 'by {playerName}' } }, { store: 'Top', ordered: true, key: '{player}', value: 5 }, { store: 'P', key: 'news', value: 'hello' }] }) });
   const r = await x.task(), { saves } = x.s.tests, slot = slotOf(x.game.id, { task: 9 }), code = async (player?: string) => sources(readPlace(readFileSync((await x.engine.tryVersion(r.id, player)).path, 'utf8')).items)['ReplicatedStorage.BrickForemanTestData'];
-  assert.match(r.checks, /1 test player to try it as: Old/); assert.deepEqual(await x.engine.testPlayers(r.id), [{ name: 'Old', about: 'Just started.', fresh: true }]);
+  assert.match(r.checks, /1 test player to try it as: Old/); assert.deepEqual(await x.engine.testPlayers(r.id), [{ name: 'Old', about: 'Just started.', fresh: true, brief: false }]);
   await playWith(await code(), `join() ds:GetDataStore("P"):SetAsync("mine", 1)`);
   // As the test player: the saves belong to whoever plays, and only once they are there.
   const as = await code('Old'); await playWith(as, `
