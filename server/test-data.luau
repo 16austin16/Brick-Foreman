@@ -45,9 +45,11 @@ local function ask(method: string, body: any?): any?
 	end
 	return nil
 end
+local round = "" -- which start of these saves this is, so that a late one does not land in the next
 local before = ask("GET")
 if before then
 	stores = before.stores
+	round = before.round or ""
 	print("[Brick Foreman] This test uses test data instead of real datastores. It is kept between tests.")
 end
 -- saves of a prepared test player. They become the real player's once there is one; until then nobody sees them.
@@ -201,7 +203,7 @@ local function open(kind: string, name: any, scope: any, allScopes: boolean?): a
 		table.insert(unsent, { store = id, key = key, entry = data[key] })
 		local list = unsent
 		unsent = {}
-		if not ask("POST", { changes = list, player = player() }) then
+		if not ask("POST", { changes = list, player = player(), round = round }) then
 			for _, x in unsent do table.insert(list, x) end
 			unsent = list
 		end

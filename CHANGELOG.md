@@ -1,5 +1,9 @@
 # What's new
 
+## Next version
+
+- Fixed: picking another test player while Studio was still open could keep the save of the one before.
+
 ## 0.1.0 beta 3, 30 December 2026
 
 **The app**

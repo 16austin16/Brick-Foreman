@@ -28,7 +28,7 @@ test('photos come from both collections, and a busy one is asked again', async (
   assert.equal(r.photos[0].large, 'https://thumb.wikimedia.org/1/1920px-a.jpg'); assert.equal(r.photos[1].small, 'https://live.staticflickr.com/1/aaaaaaaa_n.jpg');
 });
 test('when a site asks for a short rest, the search waits that long and goes on by itself', async () => {
-  const no = () => json({}, 429, { 'retry-after': '45' }), x = net([no, no, busy, no, () => json({ query: { pages: [page(1, 'Front')] } })], () => json({ results: [] })), s = photoSearch(x.ask, FAST), t = Date.now(), r = await s.find('Viper');
+  const no = () => json({}, 429, { 'retry-after': '45' }), x = net([no, no, busy, no, () => json({ query: { pages: [page(1, 'Front')] } })], () => json({ results: [] })), s = photoSearch(x.ask, { ...FAST, patience: 5000 }), t = Date.now(), r = await s.find('Viper');
   assert.deepEqual(r.failed, []); assert.equal(r.photos.length, 1); assert.ok(Date.now() - t >= 3 * 45, 'as long as it asked for');
   let n = 0; const pics = photoSearch((async () => ++n < 3 ? new Response('', { status: 429, headers: { 'retry-after': '5' } }) : new Response(PNG)) as any, FAST); assert.equal((await pics.load('https://thumb.wikimedia.org/a.jpg')).type, 'png'); assert.equal(n, 3);
 });

@@ -19,8 +19,8 @@ const cleanup: (() => unknown)[] = []; after(async () => { for (const f of clean
 const json = readFileSync(new URL('./json.luau', import.meta.url), 'utf8');
 const app = { ask: async (url: string, method: string, key: string, body: string) => { try { const q = await fetch(url, { method, headers: { 'X-Test-Data': key }, ...(body && { body }) }); return `${q.status}\n${await q.text()}`; } catch { return ''; } }, now: () => Date.now() };
 /** Presses Play: the module starts from nothing, as on a new server. The script calls join() when the player arrives. */
-const playWith = async (code: string, script: string, { client = false, id = 1234567, name = 'Bob_1' } = {}) => {
-    const lua = await LuauState.createAsync({ app_ask: app.ask, app_now: app.now });
+const playWith = async (code: string, script: string, { client = false, id = 1234567, name = 'Bob_1', swap = () => {} } = {}) => {
+    const lua = await LuauState.createAsync({ app_ask: app.ask, app_now: app.now, app_swap: () => { swap(); return ''; } });
     const run = lua.loadstring(`${json}
 local typeof = typeof or type
 local http = { JSONEncode = function(_, v) return json.encode(v) end, JSONDecode = function(_, s) return json.decode(s) end,
@@ -139,6 +139,10 @@ test('an agent keeps what its test saved as a test player, and the owner starts 
   await playWith(mod, `join() local s = ds:GetDataStore("P", "v2") leave() s:SetAsync("Player_1234567", { cash = 9, owner = 1234567, friends = { ["1234567"] = true, ["91234567"] = "Bob_12" }, tag = "Bob_1's lot" }) ds:GetOrderedDataStore("Top"):SetAsync("1234567", 9)`);
   const got = saves.capture(slot, 'Has 9 cash'); assert.deepEqual(got, { about: 'Has 9 cash', saves: [{ store: 'P', scope: 'v2', key: 'Player_{player}', value: { cash: 9, friends: { '{player}': true, 91234567: 'Bob_12' }, owner: '{player:number}', tag: "{playerName}'s lot" } }, { store: 'Top', ordered: true, key: '{player}', value: 9 }] });
   saves.start(slot, readPlayer(JSON.stringify(got), 'Rich')); await playWith(mod, `join() local v = ds:GetDataStore("P", "v2"):GetAsync("Player_42") assert(v.owner == 42 and v.friends["42"] and v.tag == "Ann's lot")`, { id: 42, name: 'Ann' });
+  // Another test player is picked while the game still runs. What it saves when the first one leaves comes too late, and must not take the place of the new one.
+  const rich = (cash: number) => readPlayer(JSON.stringify({ about: 'x', saves: [{ store: 'P', key: 'Player_{player}', value: { cash } }] }), 'x'), late = `join() local s = ds:GetDataStore("P") assert(s:GetAsync("Player_1234567").cash == 5) app_swap() leave() s:SetAsync("Player_1234567", { cash = 6 }) assert(warned == 0, "nothing to worry about")`;
+  saves.start(slot, rich(5)); await playWith(mod, late, { swap: () => saves.start(slot, rich(800)) }); assert.throws(() => saves.capture(slot, 'x'), /not saved anything/); await playWith(mod, 'join() local s = ds:GetDataStore("P") assert(s:GetAsync("Player_1234567").cash == 800, "the new one") s:SetAsync("Player_1234567", { cash = 801 })'); assert.equal((saves.capture(slot, 'x').saves[0].value as any).cash, 801, 'and it saves as usual');
+  saves.start(slot, rich(5)); await playWith(mod, late, { swap: () => saves.startTogether(slot, []) }); await playWith(mod, 'join() assert(ds:GetDataStore("P"):GetAsync("Player_1234567") == nil, "empty stays empty")');
   assert.deepEqual(x.s.state().testData, [x.game.id], 'only the own progress counts as test data of the game'); saves.start(slot);
   for (const [bad, why] of [['{', /not valid JSON/], ['{"saves":[]}', /"about"/], ['{"about":"a","saves":[]}', /"saves"/], ['{"about":"a","saves":[{"store":"P","value":1}]}', /"key"/], ['{"about":"a","saves":[{"store":"P","key":"k"}]}', /"value"/], ['{"about":"a","saves":[{"store":"P","key":"k","ordered":true,"value":1.5}]}', /whole numbers/], ['{"about":"a","saves":[{"store":"P","key":"k","value":1},{"store":"P","key":"k","value":2}]}', /same store and key/]] as const) assert.throws(() => readPlayer(bad, 'A'), why);
 });
