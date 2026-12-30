@@ -27,13 +27,14 @@ test('photos come from both collections, and a busy one is asked again', async (
   assert.deepEqual(r.failed, []); assert.deepEqual(r.photos.map((p) => p.id), ['c1', 'faaaaaaaa', 'c2']); assert.equal(r.photos[0].by, 'Ann & Bo'); assert.equal(r.photos[1].license, 'CC BY-SA 2.0');
   assert.equal(r.photos[0].large, 'https://thumb.wikimedia.org/1/1920px-a.jpg'); assert.equal(r.photos[1].small, 'https://live.staticflickr.com/1/aaaaaaaa_n.jpg');
 });
-test('when a site asks for a rest, the search waits that long and goes on by itself', async () => {
+test('when a site asks for a short rest, the search waits that long and goes on by itself', async () => {
   const no = () => json({}, 429, { 'retry-after': '45' }), x = net([no, no, busy, no, () => json({ query: { pages: [page(1, 'Front')] } })], () => json({ results: [] })), s = photoSearch(x.ask, FAST), t = Date.now(), r = await s.find('Viper');
   assert.deepEqual(r.failed, []); assert.equal(r.photos.length, 1); assert.ok(Date.now() - t >= 3 * 45, 'as long as it asked for');
   let n = 0; const pics = photoSearch((async () => ++n < 3 ? new Response('', { status: 429, headers: { 'retry-after': '5' } }) : new Response(PNG)) as any, FAST); assert.equal((await pics.load('https://thumb.wikimedia.org/a.jpg')).type, 'png'); assert.equal(n, 3);
 });
 test('a search that did not work is not called empty', async () => {
-  const x = net([() => json({}, 429, { 'retry-after': '120' })], () => json({ results: [flick('aaaaaaaa', 'Side')] })), a = await photoSearch(x.ask, FAST).find('Viper'); assert.match(a.failed.join(), /Wikimedia Commons \(it asks for a longer rest\)/); assert.equal(a.photos.length, 1); assert.ok(x.asked.length < 4, 'not asked before the time it named');
+  const x = net([() => json({}, 429, { 'retry-after': '120' })], () => json({ results: [flick('aaaaaaaa', 'Side')] })), a = await photoSearch(x.ask, FAST).find('Viper'); assert.match(a.failed.join(), /Wikimedia Commons \(it asks for a rest\)/); assert.equal(a.photos.length, 1); assert.ok(x.asked.length < 4, 'not asked before the time it named'); assert.ok(a.again > 0);
+  const y = net([() => json({}, 429, { 'retry-after': '120' })], () => json({ results: [] })), s = photoSearch(y.ask, { gap: 1, second: 1000, patience: 300 }), t = Date.now(); for (const w of ['A', 'B', 'C']) assert.equal((await s.find(w)).failed.length, 1); assert.ok(Date.now() - t < 250, 'nobody waits for a site that rests'); assert.equal(y.asked.filter((u) => u.includes('commons')).length, 1);
   const always = await photoSearch(net([busy], () => json({}, 500)).ask, FAST).find('Viper'); assert.equal(always.failed.length, 2);
 });
 test('only real pictures from those places are loaded', async () => {
@@ -47,7 +48,9 @@ test('the orchestrator finds photos, keeps some, shows them, and hands them to a
   const engine = new Engine({ cfg, db, runner, trends: {} as any, vf: {} as any, photos: photoSearch(x.ask, FAST) }), game = await engine.createGame('Cars', undefined, ''); engine.chat(game.id, 'hi');
   assert.match(runs[0].system, /find_photos/); assert.doesNotMatch(runs[0].system, /nobody can look up/); const use = async (n: string, a: any): Promise<any> => runs[0].tools.find((t) => t.name === n)!.run(a);
   await assert.rejects(use('find_photos', { words: 'Viper', from: 0 }), /says nothing about whether there are photos/); down = false;
-  const seen = await use('find_photos', { words: 'Viper', from: 0 }); assert.equal(seen.filter((c: any) => c.type === 'image').length, 2); assert.match(seen[1].text, /^c1: Front/); const n = x.asked.filter((u) => u.includes('commons')).length;
+  for (let i = 0; i < 200 && runs.length < 2; i++) await new Promise((r) => setTimeout(r, 10)); assert.match(runs[1].prompt, /search for "Viper" went through now and has 2 photos/, 'it searched again by itself');
+  runs[1].onEvent({ kind: 'tool', name: 'mcp__app__find_photos', input: { words: 'Viper engine' } }); assert.equal(engine.state(game.id).leadLine!.text, 'Looking for photos of Viper engine');
+  const seen = await use('find_photos', { words: 'Viper', from: 0 }); assert.equal(engine.state(game.id).leadLine, null, 'gone when the tool is done'); assert.equal(seen.filter((c: any) => c.type === 'image').length, 2); assert.match(seen[1].text, /^c1: Front/); const n = x.asked.filter((u) => u.includes('commons')).length;
   assert.match(await use('find_photos', { words: 'viper ', from: 12 }), /No more photos/); assert.equal(x.asked.filter((u) => u.includes('commons')).length, n, 'not asked twice');
   await assert.rejects(use('keep_photos', { of: 'Viper', photos: [{ id: 'c9', view: 'front' }] }), /no photo c9/);
   const told = await use('keep_photos', { of: 'Viper', photos: [{ id: 'c1', view: 'front' }, { id: 'c1', view: 'front' }] }) as string, path = told.match(/- front: (.+)$/m)![1]; assert.ok(existsSync(path)); assert.match(readFileSync(join(engine.pictureDir(game.id), 'photo-sources.txt'), 'utf8'), /Viper, front\tAnn & Bo\tCC BY 4\.0\thttps:/);

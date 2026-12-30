@@ -76,7 +76,9 @@ export async function codexLimits(exe: string, env: Record<string, string | unde
 const OFF = Object.fromEntries(['apps', 'browser_use', 'browser_use_external', 'computer_use', 'goals', 'image_generation', 'memories', 'multi_agent', 'multi_agent_v2', 'plugins', 'shell_tool', 'skills', 'unified_exec', 'code_mode_host', 'tool_suggest', 'view_image', 'sleep_tool'].map((f) => [`features.${f}`, false]));
 
 export const codexRunner = (program: () => string | null, env: () => Record<string, string | undefined>): Runner => (o) => {
-  let stopped = false, open = true, turn: string | null = null, thread = '', calls = 0, used: Total | undefined; const warn = stepWarnings(o.maxTurns, o.nearEnd, 3);
+  let stopped = false, open = true, turn: string | null = null, thread = '', calls = 0, used: Total | undefined; const warn = stepWarnings(o.maxTurns, o.nearEnd);
+  // A step is one answer of the model, however many tools it uses, as with Claude. Its use of tokens is told once for each.
+  let answers = 0, next = true;
   let conn: ReturnType<typeof connect> | undefined, vf: Client | undefined;
   const queue: string[] = []; let finish = (_e?: string) => {};
   const tools = new Map<string, { full: string; spec: { description: string; inputSchema: unknown }; run: (a: any) => Promise<Content[]> }>();
@@ -111,7 +113,7 @@ export const codexRunner = (program: () => string | null, env: () => Record<stri
         gone: (why) => finish(why),
         notify: (method, p) => {
           if (p?.threadId && p.threadId !== thread) return;
-          if (method === 'thread/tokenUsage/updated') { const t = p.tokenUsage.total; used = { cost: null, input: t.inputTokens, cached: t.cachedInputTokens, output: t.outputTokens }; }
+          if (method === 'thread/tokenUsage/updated') { const t = p.tokenUsage.total; if (t.outputTokens !== used?.output) next = true; used = { cost: null, input: t.inputTokens, cached: t.cachedInputTokens, output: t.outputTokens }; }
           if (method === 'turn/started') turn = p.turn.id;
           if (method === 'item/agentMessage/delta') o.onEvent({ kind: 'delta', text: p.delta });
           if (method === 'item/completed' && p.item.type === 'agentMessage' && p.item.text.trim()) o.onEvent({ kind: 'text', text: p.item.text });
@@ -128,11 +130,12 @@ export const codexRunner = (program: () => string | null, env: () => Record<stri
           const reply = (parts: Content[], success: boolean) => ({ success, contentItems: parts.map((c) => c.type === 'image' ? { type: 'inputImage', imageUrl: `data:${c.mime};base64,${c.data}` } : { type: 'inputText', text: c.text }) });
           const t = tools.get(p.tool), problem = (text: string) => { o.onEvent({ kind: 'problem', text: text.slice(0, 600) }); return reply([{ type: 'text', text }], false); };
           if (!t) return problem(`There is no tool ${p.tool}.`);
-          if (++calls > o.maxTurns * 3) { finish(OUT_OF_STEPS); return problem('Reached the step limit.'); }
+          calls++; if (next) { answers++; next = false; } const steps = Math.max(answers, Math.ceil(calls / 20)); // the second only for when that is not told
+          if (steps > o.maxTurns) { finish(OUT_OF_STEPS); return problem('Reached the step limit.'); }
           let args = p.arguments ?? {}; if (typeof args === 'string') try { args = JSON.parse(args); } catch { return problem('The arguments were not valid.'); }
           o.onEvent({ kind: 'tool', name: t.full, input: args });
           const v = o.gate(t.full, args); if (!v.allow) return problem(`Not allowed: ${v.reason}`);
-          const near = warn(calls), more: Content[] = near ? [{ type: 'text', text: near }] : [];
+          const near = warn(steps), more: Content[] = near ? [{ type: 'text', text: near }] : [];
           try { const parts = await t.run(v.input ?? args); for (const c of parts) if (c.type === 'image') o.onEvent({ kind: 'image', data: c.data, mime: c.mime }); return reply([...parts, ...more], true); }
           catch (e: any) { const r = problem(e instanceof z.ZodError ? z.prettifyError(e) : String(e?.message ?? e)); return near ? { ...r, contentItems: [...r.contentItems, ...reply(more, false).contentItems] } : r; }
         },

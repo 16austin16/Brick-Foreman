@@ -10,7 +10,7 @@ import { codexEnv, codexLimits, codexProgram, codexRunner } from '../server/code
 import { codexSaid, codexSessions } from '../server/codexsessions.ts';
 import { ROOT } from '../server/config.ts';
 import { makeGate } from '../server/gate.ts';
-import type { AgentEvent } from '../server/runner.ts';
+import { OUT_OF_STEPS, type AgentEvent } from '../server/runner.ts';
 
 const exe = codexProgram(join(ROOT, 'data')), root = mkdtempSync(join(homedir(), '.rgm-codex-test-')); // Codex refuses a home under the temp folder
 // Windows can hold on to the folder for a while after Codex ended. That says nothing about the app, so the next run tidies up then.
@@ -26,7 +26,7 @@ test('a Codex agent has only our tools, every call passes the gate, and it can b
     asked.push(JSON.parse(s)); if (steps[0] === 'used up') { steps.shift(); r.writeHead(429, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: { type: 'usage_limit_reached', message: 'The usage limit has been reached', plan_type: 'plus', resets_at: 1_900_000_000 } })); return; }
     const item = steps.shift() ?? { type: 'message', role: 'assistant', id: 'm', content: [{ type: 'output_text', text: 'Finished.' }] };
     r.writeHead(200, { 'Content-Type': 'text/event-stream' });
-    for (const e of [{ type: 'response.created', response: { id: 'r' } }, { type: 'response.output_item.done', item }, { type: 'response.completed', response: { id: 'r', usage: { input_tokens: 10, output_tokens: 1, total_tokens: 11 } } }]) r.write(`event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`);
+    for (const e of [{ type: 'response.created', response: { id: 'r' } }, ...[item].flat().map((item: any) => ({ type: 'response.output_item.done', item })), { type: 'response.completed', response: { id: 'r', usage: { input_tokens: 10, output_tokens: 1, total_tokens: 11 } } }]) r.write(`event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`);
     r.end();
   }).listen(0, '127.0.0.1'); await new Promise((ok) => server.once('listening', ok)); after(() => { server.closeAllConnections(); server.close(); });
   const dir = join(root, 'game'); mkdirSync(dir); writeFileSync(join(dir, 'a.luau'), 'return 1\n');
@@ -50,15 +50,19 @@ test('a Codex agent has only our tools, every call passes the gate, and it can b
   assert.deepEqual((asked.at(-1).tools ?? []).map((t: any) => t.name ?? t.type).sort(), names);
   during = () => assert.ok(handle.push('Also make it blue')); steps.push(call('submit_for_review', { summary: 'x' }, 6)); assert.equal((await go('Third', (id as any).id)).error, undefined);
   assert.deepEqual(events.filter((e) => e.kind === 'read'), [{ kind: 'read', texts: ['Also make it blue'] }], 'the app hears that a message sent meanwhile was handed over'); assert.match(JSON.stringify(asked.at(-1).input), /Also make it blue/);
-  const near: string[] = []; for (let i = 0; i < 10; i++) steps.push(call('Read', { file_path: i === 8 ? 'none.luau' : 'a.luau' }, 20 + i)); await run({ cwd: dir, prompt: 'Many', system: 'x', model: 'gpt-test', maxTurns: 4, files: ['Read'], gate: makeGate(dir, { write: true }), tools: [], onEvent: () => {}, nearEnd: (left) => { near.push(`${left}`); return 'Hand in now.'; } }).done; assert.deepEqual(near, ['3']); assert.equal(JSON.stringify(asked.at(-1).input).split('Hand in now.').length, 2, 'told once, also when that call failed');
+  const near: string[] = []; for (let i = 0; i < 10; i++) steps.push(call('Read', { file_path: i === 8 ? 'none.luau' : 'a.luau' }, 20 + i)); await run({ cwd: dir, prompt: 'Many', system: 'x', model: 'gpt-test', maxTurns: 12, files: ['Read'], gate: makeGate(dir, { write: true }), tools: [], onEvent: () => {}, nearEnd: (left) => { near.push(`${left}`); return 'Hand in now.'; } }).done; assert.deepEqual(near, ['3']); assert.equal(JSON.stringify(asked.at(-1).input).split('Hand in now.').length, 2, 'told once, also when that call failed');
+  // Many tools in one answer are one step, and answer after answer runs out.
+  const only = (prompt: string, maxTurns: number) => run({ cwd: dir, prompt, resume: (id as any).id, system: 'x', model: 'gpt-test', maxTurns, files: ['Read'], gate: makeGate(dir, { write: true }), tools: [], onEvent: () => {} }).done, read = (i: number) => call('Read', { file_path: 'a.luau' }, i);
+  steps.push(Array.from({ length: 30 }, (_, i) => read(100 + i))); assert.equal((await only('Wide', 4)).error, undefined); for (let i = 0; i < 6; i++) steps.push(read(200 + i)); assert.equal((await only('Long', 4)).error, OUT_OF_STEPS); steps.length = 0;
   steps.push('used up'); const none = await go('Fourth', (id as any).id); assert.equal(none.ok, false); assert.deepEqual(none.limit, { resets: null }, none.error);
 });
 
 test('sessions Codex itself wrote are read right', { skip: !exe && 'Codex is not downloaded' }, async () => {
   const home = join(root, 'codex'), files = readdirSync(join(home, 'sessions'), { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.jsonl')).map((f) => join(home, 'sessions', f)); assert.equal(files.length, 2);
-  for (const f of files) { const t = readFileSync(f, 'utf8').includes('Do the task') ? 1000 : 2000; utimesSync(f, t, t); } // written within moments of each other, so the order was luck
-  const list = await codexSessions(home); assert.deepEqual(list.map((s) => [s.cwd, s.summary]), [[join(root, 'game'), 'Many'], [join(root, 'game'), 'Do the task']], 'newest first');
-  assert.deepEqual((await codexSaid(list[1].sessionId, home))!.map((x) => `${x.role}: ${x.text}`), ['user: Do the task', 'assistant: Finished.', 'user: One more thing', 'assistant: Finished.', 'user: Third', 'user: Also make it blue', 'assistant: Finished.', 'user: Fourth']);
+  // Written within moments of each other, so the order was luck; and Codex, just closed, may still write the last line.
+  let list = await codexSessions(home); for (let i = 0; i < 30 && list[0]?.summary !== 'Many'; i++) { for (const f of files) { const t = readFileSync(f, 'utf8').includes('Do the task') ? 1000 : 2000; utimesSync(f, t, t); } await new Promise((r) => setTimeout(r, 100)); list = await codexSessions(home); }
+  assert.deepEqual(list.map((s) => [s.cwd, s.summary]), [[join(root, 'game'), 'Many'], [join(root, 'game'), 'Do the task']], 'newest first');
+  assert.deepEqual((await codexSaid(list[1].sessionId, home))!.map((x) => `${x.role}: ${x.text}`), ['user: Do the task', 'assistant: Finished.', 'user: One more thing', 'assistant: Finished.', 'user: Third', 'user: Also make it blue', 'assistant: Finished.', 'user: Wide', 'assistant: Finished.', 'user: Long', 'user: Fourth']);
 });
 
 test('how full the plan is comes from Codex, and an account without a plan has none', { skip: !exe && 'Codex is not downloaded', timeout: 60_000 }, async () => {

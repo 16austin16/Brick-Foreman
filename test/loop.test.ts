@@ -280,11 +280,12 @@ test('work that was handed in just as its agent was stopped still reaches the re
 
 test('an agent near the end of its steps is told to hand in, and one that still runs out says so and can go on', async () => {
   const heard: string[] = []; let again = false; const x = setup(async (o, use) => {
-    write(o, 'a.txt', String(Math.random())); o.onEvent({ kind: 'tool', name: 'Write', input: { file_path: 'a.txt' } }); if (/Slow/.test(o.prompt) && !again) throw new Error(OUT_OF_STEPS); if (again) return void await use('submit_for_review', SUB);
+    write(o, 'a.txt', String(Math.random())); o.onEvent({ kind: 'tool', name: 'Write', input: { file_path: 'a.txt' } }); if ((/Slow/.test(o.prompt) || /new one\. Go on/.test(o.prompt)) && !again) throw new Error(OUT_OF_STEPS); if (again) return void await use('submit_for_review', SUB);
     heard.push(o.nearEnd!(25, false), o.nearEnd!(8, true)); await use('submit_for_review', SUB); heard.push(o.nearEnd!(3, true)); throw new Error(OUT_OF_STEPS); });
-  const game = await x.engine.createGame('Steps'), a = x.add(game.id, 'Quick'); await x.until(a, 'review'); assert.match(heard[0], /about 25 steps[^]*Start nothing new[^]*submit_for_review[^]*still missing/); assert.match(heard[1], /Only about 8 steps[^]*submit_for_review now/); assert.equal(heard[2], '', 'nothing more once it handed in'); assert.equal(x.engine.task(a).error, null, 'what it handed in counts');
+  const game = await x.engine.createGame('Steps'), more = (x.engine as any).more as Map<number, number>, a = x.add(game.id, 'Quick'); more.set(a, 3); await x.until(a, 'review'); assert.match(heard[0], /about 25 steps[^]*Start nothing new[^]*submit_for_review[^]*still missing/); assert.match(heard[1], /Only about 8 steps[^]*submit_for_review now/); assert.equal(heard[2], '', 'nothing more once it handed in'); assert.equal(x.engine.task(a).error, null, 'what it handed in counts');
   assert.equal(x.db.all(`SELECT id FROM events WHERE task_id=? AND text LIKE 'Heard that about%'`, a).length, 2);
-  const b = x.add(game.id, 'Slow'); await x.until(b, 'failed'); assert.match(x.engine.task(b).error!, /used up the steps[^]*kept[^]*resume/); again = true; x.engine.resume(b); await x.until(b, 'review');
+  const c = x.add(game.id, 'Early'); await x.until(c, 'review'); assert.equal(heard[3], ''); assert.match(heard[4], /a new one goes on by itself/);
+  const n = x.runs.length, b = x.add(game.id, 'Slow'); await x.until(b, 'failed'); const own = x.runs.slice(n); assert.equal(own.length, 4, 'three times it goes on by itself'); assert.match(own[1].prompt, /Go on where you stopped/); assert.match(x.engine.task(b).error!, /used up the steps[^]*kept[^]*resume/); again = true; x.engine.resume(b); await x.until(b, 'review');
 });
 test('a run that fails before it starts loses nothing', async () => {
   let down = false;
