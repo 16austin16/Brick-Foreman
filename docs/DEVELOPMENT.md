@@ -62,6 +62,8 @@ Code: `server/desk.ts`; tests: `test/desk.test.ts`. Each agent gets its own Stud
 
 **Several players** (`server/together.ts`): `studio_play_together` calls Studio's own `StudioTestService:ExecuteMultiplayerTestAsync` in the agent's window. Studio then starts one more window for the server and one for each player, as child processes of that window. They have no file name, so each is asked for a random mark that was given to this one test; a window without it is never used. Calls for the server go to the server's window, and calls for a player to the window picked with `studio_player`. The players are -1, -2 and -3, and the picked test save belongs to -1. It needs about 3 GB of free memory for each extra window and is refused without that. When the test ends, only child processes of the agent's own window are closed.
 
+**Models in map changes:** a `copy` step may take one of the game's own models from ReplicatedStorage and stretch it. Copies lose the plugin's marks, so they belong to the map. In test copies map changes come before the models, so `test-place.luau` makes a missing one on demand (`modelAt`), and the key of the change contains the models it uses (`withModels`). In the owner's place the models have to be there first: the plugin adds them before the change, or says which are missing.
+
 **Large map changes** are worked out two files at a time (four were slower than one), with 180 seconds for each. While Studio puts them in, it says how far it is, and the app waits as long as that number moves, up to 12 minutes.
 
 ## Importing a game

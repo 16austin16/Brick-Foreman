@@ -46,10 +46,65 @@ local function named(path: any, root: any): { any }
 	end
 	return at
 end
-local function target(op: any): (any, string?)
+-- What each axis of a piece gets when the whole is stretched along its own axes; nil when the piece leans between them.
+local function along(rel: CFrame, s: Vector3): Vector3?
+	if s.X == s.Y and s.Y == s.Z then return s end
+	local out = {}
+	for i, v in { rel.RightVector, rel.UpVector, rel.LookVector } do
+		out[i] = if math.abs(v.X) > 0.999 then s.X elseif math.abs(v.Y) > 0.999 then s.Y elseif math.abs(v.Z) > 0.999 then s.Z else 0
+		if out[i] == 0 then return nil end
+	end
+	return Vector3.new(out[1], out[2], out[3])
+end
+local function whole(inst: any): { any }
+	local all = inst:GetDescendants()
+	table.insert(all, inst)
+	return all
+end
+local function cannotStretch(inst: any, scale: any): string?
+	local pivot, s = inst:GetPivot(), v3(scale)
+	for _, p in whole(inst) do
+		if not p:IsA("BasePart") then continue end
+		local f = along(pivot:ToObjectSpace(p.CFrame), s)
+		if not f then return "has pieces in it that stand at an angle, so it can only be scaled evenly, with one number" end
+		local size = p.Size * f
+		if math.max(size.X, size.Y, size.Z) > 2048 then return "would get larger than 2048 studs" end
+	end
+	return nil
+end
+-- Makes it longer, wider or higher along its own axes. Its pivot stays where it is.
+local function stretch(inst: any, scale: any)
+	local s = v3(scale)
+	if inst:IsA("Model") and s.X == s.Y and s.Y == s.Z then inst:ScaleTo(inst:GetScale() * s.X) return end
+	local pivot, todo = inst:GetPivot(), {}
+	for _, p in whole(inst) do
+		if p:IsA("BasePart") then
+			local rel, off = pivot:ToObjectSpace(p.CFrame), p.PivotOffset
+			local f = along(rel, s) :: Vector3
+			local size, cf = p.Size * f, pivot * CFrame.new(rel.Position * s) * rel.Rotation
+			table.insert(todo, function()
+				p.Size = size
+				p.CFrame = cf
+				p.PivotOffset = CFrame.new(off.Position * f) * off.Rotation
+				for _, c in p:GetChildren() do
+					if c:IsA("Attachment") then c.Position = c.Position * f elseif c:IsA("SpecialMesh") and c.MeshType == Enum.MeshType.FileMesh then c.Scale = c.Scale * f end
+				end
+			end)
+		elseif p ~= inst and p:IsA("Model") and not p.PrimaryPart then
+			local rel = pivot:ToObjectSpace(p.WorldPivot)
+			table.insert(todo, function() p.WorldPivot = pivot * CFrame.new(rel.Position * s) * rel.Rotation end)
+		end
+	end
+	for _, f in todo do f() end
+end
+
+local function target(op: any, ours: ((path: { string }) -> any)?): (any, string?)
 	local root: any = if op.root then game:GetService(op.root) else world
-	local name, all = (op.root or "Workspace") .. "." .. table.concat(op.path, "."), named(op.path, root)
-	if #all == 0 then return nil, name .. " is not in this place" end
+	local name = (op.root or "Workspace") .. "." .. table.concat(op.path, ".")
+	-- a test copy can make the game's own models that are not in the place yet
+	local own = if ours and op.op == "copy" and op.root == "ReplicatedStorage" then ours(op.path) else nil
+	local all = if own then { own } else named(op.path, root)
+	if #all == 0 then return nil, name .. " is not in this place" .. (if op.op == "copy" and op.root == "ReplicatedStorage" then ". If it is one of the game's models, add that model first" else "") end
 	local inst = all[1]
 	if op.near then
 		local best = 60
@@ -66,9 +121,16 @@ local function target(op: any): (any, string?)
 	if inst:IsA("Terrain") or inst:IsA("Camera") then return nil, name .. " cannot be changed like this" end
 	if op.root and inst:IsA("LuaSourceContainer") then return nil, name .. " is a script, which a map change leaves alone" end
 	if (op.op == "move" or op.op == "copy") and not spot(inst) then return nil, name .. " is a " .. inst.ClassName .. ", which has no place to move from" end
+	if op.op == "copy" then
+		-- a copy leaves the original as it is, so it may also be one of the game's own models
+		for _, p in whole(inst) do if p:IsA("LuaSourceContainer") and p:GetAttribute("GameMakerPath") then return nil, name .. " has scripts of the game in it, which must not run twice" end end
+		local why = if op.scale then cannotStretch(inst, op.scale) else nil
+		if why then return nil, name .. " " .. why end
+		return inst
+	end
 	local up = inst
 	while up and up ~= root do
-		if up:GetAttribute("GameMakerPath") or up:GetAttribute("GameMakerPlaced") or up:GetAttribute("GameMakerModel") then return nil, name .. " comes from the game's files, so it has to be changed there" end
+		if up:GetAttribute("GameMakerPath") or up:GetAttribute("GameMakerPlaced") or up:GetAttribute("GameMakerModel") then return nil, name .. " comes from the game's files, so it has to be changed there. A map change can only copy it" end
 		up = up.Parent
 	end
 	return inst
@@ -132,7 +194,7 @@ local function heights(op: any)
 end
 
 -- Everything it needs is looked up first, so a change that does not fit this place changes nothing.
-return function(change: any, tell: ((number) -> ())?, undo: ((() -> ()) -> ())?)
+return function(change: any, tell: ((number) -> ())?, undo: ((() -> ()) -> ())?, ours: ((path: { string }) -> any)?)
 	log = undo
 	local wrong, found, models, at = {}, {}, {}, 0
 	rested, step = os.clock(), function() if tell then tell(at / #change.changes) end end
@@ -144,7 +206,7 @@ return function(change: any, tell: ((number) -> ())?, undo: ((() -> ()) -> ())?)
 			if not ok then table.insert(wrong, tostring(m)) elseif info.mark ~= op.same then table.insert(wrong, "The Creator Store model " .. op.id .. " is not the same any more: its maker changed it. Ask for the change to be made again") end
 		end
 		if op.path then
-			local inst, why = target(op)
+			local inst, why = target(op, ours)
 			if inst then found[i] = inst elseif #wrong < 8 then table.insert(wrong, why :: string) end
 		end
 	end
@@ -192,7 +254,10 @@ return function(change: any, tell: ((number) -> ())?, undo: ((() -> ()) -> ())?)
 			inst:PivotTo(if op.cf then frame(op.cf) else inst:GetPivot() + v3(op.by))
 		elseif op.op == "copy" then
 			local new = inst:Clone()
-			if op.name then new.Name = op.name end
+			new.Name = op.name or op.path[#op.path]
+			-- the copy belongs to the map: nothing keeps it the same as the model from now on
+			for _, p in whole(new) do for k in pairs(p:GetAttributes()) do if string.find(k, "^GameMaker") or string.find(k, "^BrickForeman") then p:SetAttribute(k, nil) end end end
+			if op.scale then stretch(new, op.scale) end
 			new:PivotTo(frame(op.cf))
 			fresh(new, into())
 		elseif op.op == "store" then

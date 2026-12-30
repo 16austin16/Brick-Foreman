@@ -35,7 +35,7 @@ import { agentsStopAt, atLeastXhigh, EFFORTS, MAX_AGENTS, openSettings, PROVIDER
 import { record, usage, type Used, type PlanLimit } from './usage.ts';
 import { slug } from './slug.ts';
 import { readPlace } from './place.ts';
-import { placeScript, placeWork, slotOf, withAssets, withTestSaves, type Stands, type TestSaves } from './testplace.ts';
+import { placeScript, placeWork, slotOf, withAssets, withModels, withTestSaves, type Stands, type TestSaves } from './testplace.ts';
 import { complete, handed, look, MAX_SHOTS, pairs, settle, viewOf } from './looking.ts';
 import { checkScreen, type Device, DEVICES, leaveDevice, switchDevice } from './devices.ts';
 import { ANIM_IDS, ANIMATING, animationIds, animations, ANIMS, animationProject, isAnim, strip, STRIP_AWAY, STRIP_VIEW } from './animation.ts';
@@ -1653,7 +1653,7 @@ export class Engine extends EventEmitter {
       if (list.length || all.length || existsSync(join(game.path, PLACEMENTS))) stands = { url: tests.url, key: tests.saves.key(slot), models: {}, shelf: [], placed: list.flatMap(({ name, model, cf, scale, as }) => { const f = placed.find((x) => x.name === model); return f ? [{ name, model, key: keys.get(f.path)!, cf, scale, as }] : []; }), parts: split.map((f) => ({ name: f.name, file: keys.get(f.path)!, key: f.key, to: goesTo(f.path)! })) };
       for (const f of all) try { stands!.models[keys.get(f.path)!] = withAssets(await shapes(studio, f.path, f.key), this.d.cfg.dataDir); if (shelf.includes(f)) stands!.shelf.push({ name: f.name, key: keys.get(f.path)! }); } catch { stands!.placed = stands!.placed.filter((p) => p.model !== f.name); stands!.parts = stands!.parts.filter((p) => p.name !== f.name); } // a broken model: the plugin says so as well
     } catch { /* handing in says what is wrong with the list */ }
-    const maps = await mapChanges(dir), anims = await animations(dir), home = quiet && tests ? { url: tests.url, key: tests.saves.key(slot) } : undefined;
+    const maps = (await mapChanges(dir)).map((m) => ({ ...m, key: withModels(m, stands) })), anims = await animations(dir), home = quiet && tests ? { url: tests.url, key: tests.saves.key(slot) } : undefined;
     if (map !== 'copy') { if (found) writeFileSync(`${out}.rbxlx`, xml); if (!stands?.placed.length && !stands?.parts.length && !stands?.shelf.length && !maps.length && !anims.length && !quiet) return { path: `${out}.rbxlx`, saves: found, map, file: own, ...how }; writeFileSync(`${out}.luau`, placeScript(placeWork(name, [], [], false, stands, maps, quiet, anims))); return { path: `${out}.rbxlx`, script: `${out}.luau`, saves: found, map, file: own, ...how }; }
     await this.buildLit(game.path, `${out}-before.rbxlx`); const before = readPlace(readFileSync(`${out}-before.rbxlx`, 'utf8')).items; for (const f of [`${out}-before.rbxlx`, `${out}.rbxlx`]) rmSync(f, { force: true });
     const work = placeWork(name, readPlace(xml).items, before, found, stands, maps, quiet, anims), { mtimeMs: saved, size } = statSync(own), done = { saves: found, map, saved, file: own, ...how, base: `${own}|${saved}|${size}`, maps: maps.map(({ name, key }) => ({ name, key })) };

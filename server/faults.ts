@@ -16,7 +16,7 @@ export function changed(now: MapChange[], was: MapChange[], placed: { name: stri
   for (const m of now) {
     const o = old.get(m.name); if (o?.key === m.key) continue; w.own.push(m.name); const had = new Set((o?.changes ?? []).map((c: any) => JSON.stringify(c)));
     for (const c of m.changes as any[]) {
-      if (had.has(JSON.stringify(c)) || c.root) continue; let b: Box | undefined; const size = c.size ?? c.properties?.Size;
+      if (had.has(JSON.stringify(c)) || c.root && c.op !== 'copy') continue; let b: Box | undefined; const size = c.size ?? c.properties?.Size ?? (Array.isArray(c.scale) ? [20, 20, 20].map((n, i) => n * Math.max(1, c.scale[i])) : undefined);
       if (c.op === 'heights') b = [c.corner[0], c.corner[1], c.corner[0] + (c.rows[0].length - 1) * c.step, c.corner[1] + (c.rows.length - 1) * c.step]; else if (c.op === 'repaint') b = [c.lo[0], c.lo[2], c.hi[0], c.hi[2]];
       else if (c.cf) { const [x, , z, r00, r01, r02, , , , r20, r21, r22] = c.cf, s = size ?? [20, 20, 20], hx = r00 === undefined ? s[0] / 2 : (Math.abs(r00) * s[0] + Math.abs(r01) * s[1] + Math.abs(r02) * s[2]) / 2, hz = r00 === undefined ? s[2] / 2 : (Math.abs(r20) * s[0] + Math.abs(r21) * s[1] + Math.abs(r22) * s[2]) / 2; b = [x - hx, z - hz, x + hx, z + hz]; }
       if (!b) continue; w.boxes.push(b); if (c.op === 'heights' || c.op === 'fill') w.ground.push([b[0] - 4, b[1] - 4, b[2] + 4, b[3] + 4]);

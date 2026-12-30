@@ -74,7 +74,8 @@ export function checkMap(file: string, v: any): { about: string; changes: any[];
       case 'repaint': { only('from_corner', 'to_corner', 'from', 'material'); const a = spot('from_corner'), b = spot('to_corner'), lo = a.map((x, k) => Math.min(x, b[k])), hi = a.map((x, k) => Math.max(x, b[k])); volume += hi.reduce((m, x, k) => m * (x - lo[k]), 1); return { op: 'repaint', lo, hi, from: one(c.from, GROUND, 'from'), material: one(c.material, GROUND) }; }
       case 'remove': only('path', 'near'); return { op: 'remove', ...path() };
       case 'move': only('path', 'near', 'at', 'turn', 'by'); if (c.by !== undefined && c.at !== undefined) bad('give "at" with "turn", or only "by"'); return { op: 'move', ...path(), ...(c.by !== undefined ? { by: spot('by') } : { cf: cf() }) };
-      case 'copy': only('path', 'near', 'at', 'turn', 'name'); if (c.name !== undefined && (typeof c.name !== 'string' || !c.name)) bad('"name" is a text'); return { op: 'copy', ...path(), cf: cf(), ...(c.name ? { name: c.name } : {}) };
+      case 'copy': { only('path', 'near', 'at', 'turn', 'name', 'scale'); if (c.name !== undefined && (typeof c.name !== 'string' || !c.name)) bad('"name" is a text'); const s = c.scale ?? 1, all: any = num(s) ? [s, s, s] : s; if (!three(all, 100) || !all.every((x) => x >= 0.01)) bad('"scale" is a number, or { x, y, z } for each of its own axes, from 0.01 to 100');
+        return { op: 'copy', ...path(), cf: cf(), ...(c.name ? { name: c.name } : {}), ...(all.some((x: number) => x !== 1) ? { scale: all } : {}) }; }
       case 'set': only('path', 'near', 'properties', 'inside'); return { op: 'set', ...path(), properties: props(c.properties, true), ...(c.inside ? { inside: true } : {}) };
       case 'part': only('name', 'shape', 'at', 'size', 'turn', 'properties'); if (typeof c.name !== 'string' || !c.name) bad('"name" is a text'); return { op: 'part', name: c.name, shape: one(c.shape ?? 'Block', ['Block', 'Ball', 'Cylinder', 'Wedge', 'CornerWedge'], 'shape'), cf: cf(), properties: { Material: 'SmoothPlastic', ...props(c.properties ?? {}), Size: size() } };
       case 'store': { only('id', 'same', 'name', 'at', 'turn', 'scale', 'shelf'); if (typeof c.id !== 'string' || !/^\d{4,17}$/.test(c.id)) bad('"id" is the number from store_search as a text, like "8952512774"'); if (typeof c.same !== 'string' || !/^[0-9a-f]{8}$/.test(c.same)) bad('"same" is the mark that store_look gave'); if (typeof c.name !== 'string' || !/^[\w ().-]{1,60}$/.test(c.name)) bad('"name" is a name of up to 60 letters, numbers, spaces, dots, dashes or brackets');
@@ -83,8 +84,9 @@ export function checkMap(file: string, v: any): { about: string; changes: any[];
     }
   });
   if (cells > 1_000_000) top('shapes more than 16 million square studs of ground at once; split it into several files'); if (volume > 8e8) top('fills too much ground at once; split it into several files, or raise "base"');
+  const away = changes.filter((c: any) => c.root && c.op !== 'copy'); // a copy always stands in the map, wherever it was taken from
   const n = (k: string) => count[k] ?? 0, ground = n('fill') + n('heights') + n('repaint'), says = [ground && `changes the ground in ${list(ground, 'step')}`, n('part') && `adds ${list(n('part'), 'part')}`, n('store') && `puts in ${list(n('store'), 'thing')} from the Creator Store`, n('copy') && `copies ${list(n('copy'), 'thing')}`, n('move') && `moves ${list(n('move'), 'thing')}`, n('set') && `changes how ${list(n('set'), 'thing looks', 'things look')}`, n('remove') && `removes ${list(n('remove'), 'thing')}`].filter(Boolean).join(', ')
-    + (changes.some((c: any) => c.root) ? `. ${changes.every((c: any) => c.root) ? 'All' : 'Some'} of it is stored away (${[...new Set(changes.flatMap((c: any) => c.root ?? []))].join(', ')}), so you see it only when the game brings it into the world` : '');
+    + (away.length ? `. ${away.length === changes.length ? 'All' : 'Some'} of it is stored away (${[...new Set(away.map((c: any) => c.root))].join(', ')}), so you see it only when the game brings it into the world` : '');
   return { about: v.about.trim().slice(0, 300), changes, says };
 }
 

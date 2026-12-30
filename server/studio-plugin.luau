@@ -44,6 +44,7 @@ local KEPT = "GameMakerModelsKept" -- on ServerStorage: changed ones the owner l
 local assumed = 0 -- models from before the import, taken as already in this place
 local maps: { any } = {} -- approved changes to the map that are not in this place yet
 local sureMap = "" -- the one the owner clicked once
+local first: { [string]: boolean } = {} -- models a map change waits for
 local nextMap: any = nil -- the one that goes in as soon as nothing else is being added
 local missing: { string } = {} -- placed in the game, but not in this place
 local due = false -- models still have to be put in the world
@@ -367,13 +368,42 @@ local function findMaps()
 	maps = {}
 	for _, m in if latest and latest.maps then latest.maps else {} do if not done[m.name] then table.insert(maps, m) end end
 end
+-- the approved models that a map change copies and that are not in this place yet
+local function lacking(d: any): { any }
+	local out = {}
+	for _, m in waiting do
+		local found = false
+		for _, c in d.changes do
+			if c.op ~= "copy" or c.root ~= "ReplicatedStorage" then continue end
+			for _, to in m.to or { { "ReplicatedStorage", "Models", m.name } } do
+				local fits = to[1] == "ReplicatedStorage" and #c.path >= #to - 1
+				for i = 2, #to do fits = fits and to[i] == c.path[i - 1] end
+				found = found or fits
+			end
+			if found then break end
+		end
+		if found then table.insert(out, m) end
+	end
+	return out
+end
+-- What the owner made is never replaced by itself: such a model waits for a click.
+local function free(m: any): boolean return not refused[m.key] and not m.owners and (m.others or 0) == 0 end
 local function putMap(m: any)
 	if busy then nextMap, sureMap = m, "" render() return end
 	nextMap = nil
 	busy, sureMap, note = true, "", "Changing the map: " .. m.about
 	render()
 	local d, err = get("/map", { game = ServerStorage:GetAttribute(MARK) :: string, name = m.name, key = m.key })
-	if not d then note = err or "" else
+	local need, wait = if d then lacking(d) else {}, auto
+	for _, x in need do wait = wait and free(x) end
+	first = {}
+	if #need > 0 then
+		-- its models go in first; with the switch in Settings that happens by itself
+		local names = {}
+		for _, x in need do table.insert(names, x.name) first[x.key] = wait end
+		note = if wait then "" else "This map change copies models that are not in this place yet: " .. table.concat(names, ", ") .. ". Add them first, then click Put it in again."
+		if wait then nextMap = m end
+	elseif not d then note = err or "" else
 		local ok, done = pcall(record, "Map change " .. m.name, function() applyMap(d) return true end)
 		note = if not ok then "The map was not changed: " .. tostring(done) elseif not done then "Studio was busy with another change. Click again." else ""
 	end
@@ -778,6 +808,9 @@ render = function()
 		end
 		row("TextLabel", "New models: " .. table.concat(names, ", "), true)
 		row("TextLabel", (if whole == #waiting then "They go into ReplicatedStorage, Models." elseif whole == 0 then "Their parts go where your game's code looks for them." else "They go into ReplicatedStorage, Models, and the ones with parts go where your game's code looks for them.") .. (if others > 0 then " " .. others .. (if others == 1 then " model that is there already is" else " models that are there already are") .. " replaced. It is one step in Undo until you close Studio." else "") .. " Their meshes and pictures are uploaded to your Roblox account. If the game does not need some of them, say so in Brick Foreman, under Open game in Studio.")
+		local alone = false
+		for _, m in waiting do alone = alone or free(m) end
+		if auto and alone then row("TextLabel", "They go in by themselves, one after another. Keep this place open until they are in, then save it.") end
 		if not busy then row("TextButton", if #waiting == 1 then "Add 1 model" else "Add " .. #waiting .. " models").Activated:Connect(function() addModels(waiting) end) end
 	end
 	if #changed > 0 then
@@ -806,7 +839,7 @@ render = function()
 			row("TextButton", "I have a copy, change my map").Activated:Connect(function() putMap(m) end)
 			row("TextButton", "Not now").Activated:Connect(function() sureMap = "" render() end)
 		else
-			row("TextLabel", if nextMap and nextMap.name == m.name then "Goes into your map as soon as this model is done." else "Approved, but not in this place yet. Your map only changes when you click Put it in.")
+			row("TextLabel", if nextMap and nextMap.name == m.name then (if next(first) then "Goes into your map as soon as the models it uses are in." else "Goes into your map as soon as this model is done.") else "Approved, but not in this place yet. Your map only changes when you click Put it in.")
 			if not (nextMap and nextMap.name == m.name) then
 				row("TextButton", "Put it in").Activated:Connect(function() sureMap = m.name render() end)
 				row("TextButton", "My map already has this").Activated:Connect(function()
@@ -861,12 +894,14 @@ button.Click:Connect(function()
 end)
 widget:GetPropertyChangedSignal("Enabled"):Connect(function() button:SetActive(widget.Enabled) end)
 
--- What the owner made is never replaced by itself: such a model waits for a click.
 local function addByItself()
 	if not auto or busy or rounds < 3 then return end
 	local list = {}
-	for _, m in waiting do if not refused[m.key] and not m.owners and (m.others or 0) == 0 then table.insert(list, m) end end
-	table.sort(list, function(a, b) return (a.size or 0) < (b.size or 0) end)
+	for _, m in waiting do if free(m) then table.insert(list, m) end end
+	table.sort(list, function(a, b)
+		if (first[a.key] == true) ~= (first[b.key] == true) then return first[a.key] == true end
+		return (a.size or 0) < (b.size or 0)
+	end)
 	if list[1] then addModels({ list[1] }) end -- one each round, so approved scripts still come in between
 end
 

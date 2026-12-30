@@ -35,6 +35,12 @@ function scripts(items: Item[]) { const out = new Map<string, string[]>(), walk 
 /** The game's models as they go into a copy. `models` has the pieces of each .glb by its key; url and key are for shapes that could not be put in a file. */
 export interface Stands { url: string; key: string; models: Record<string, Shaped>; /** Those standing in the world. */ placed: { name: string; model: string; key: string; cf: number[]; scale: number; as: string }[]; /** Those the owner has not added to ReplicatedStorage.Models yet. */ shelf: { name: string; key: string }[]; /** Those that go in as parts: `file` finds the .glb, `key` is what the plugin marks them with, `to` where they go. */ parts: { name: string; file: string; key: string; to: string[][] }[] }
 type MapStep = { name: string; key: string; changes: any[] };
+/** The key of a map change for a copy: with another version of a model it copies, it has to be made again. */
+export function withModels(m: MapStep, s?: Stands): string {
+  const all = s ? [...s.parts.flatMap((p) => p.to.map((to) => ({ key: p.key, at: to }))), ...s.shelf.map((x) => ({ key: x.key, at: ['ReplicatedStorage', 'Models', x.name] })), ...s.placed.map((x) => ({ key: x.key, at: ['ReplicatedStorage', 'Models', x.model] }))] : [];
+  const paths = new Map<string, string[]>(m.changes.filter((c) => c.op === 'copy' && c.root === 'ReplicatedStorage').map((c) => [c.path.join('\0'), [c.root, ...c.path]]));
+  const used = new Set([...paths.values()].flatMap((p) => all.filter((x) => x.at.every((n, i) => p[i] === n)).map((x) => x.key))); return [m.key, ...used].join(' ');
+}
 /** What makes a copy of the owner's place this version. */
 export function placeWork(name: string, items: Item[], approved: Item[], saves: boolean, stands?: Stands, maps: MapStep[] = [], /** No sound, for the copies of agents. */ quiet = false, anims: Anim[] = []) {
   const now = scripts(items); return { name, items, gone: [...scripts(approved)].filter(([k]) => !now.has(k)).map(([, p]) => p), saves: saves && SAVES, stands, maps: maps.map(({ name, key, changes }) => ({ name, key, changes })), ...(quiet && { quiet: file('./mute.luau') }), ...(anims.length && { anims: anims.map(forStudio) }) };

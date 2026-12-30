@@ -58,6 +58,158 @@ local function run(work: any)
 	takeBack(rest)
 	ServerStorage:SetAttribute("BrickForemanBlocks", nil)
 
+	-- making the game's models from its files
+	local function get(model: string, part: string): any
+		HttpService.HttpEnabled = true
+		local r = HttpService:RequestAsync({ Url = stands.url .. "?model=" .. HttpService:UrlEncode(model) .. "&part=" .. HttpService:UrlEncode(part), Method = "GET", Headers = { ["X-Test-Data"] = stands.key } })
+		if not r.Success then error(r.Body, 0) end
+		return HttpService:JSONDecode(r.Body)
+	end
+	local function meshOf(d: any): any
+		local m, V, U, N, T = AssetService:CreateEditableMesh(), d.verts, d.uvs, d.normals, d.tris
+		local vid, uid, nid = {}, {}, {}
+		for i = 0, #V // 3 - 1 do
+			vid[i] = m:AddVertex(Vector3.new(V[3 * i + 1], V[3 * i + 2], V[3 * i + 3]))
+			uid[i] = m:AddUV(Vector2.new(U[2 * i + 1], U[2 * i + 2]))
+			nid[i] = m:AddNormal(Vector3.new(N[3 * i + 1], N[3 * i + 2], N[3 * i + 3]))
+		end
+		for t = 1, #T, 3 do
+			local a, b, c = T[t], T[t + 1], T[t + 2]
+			local f = m:AddTriangle(vid[a], vid[b], vid[c])
+			m:SetFaceUVs(f, { uid[a], uid[b], uid[c] })
+			m:SetFaceNormals(f, { nid[a], nid[b], nid[c] })
+		end
+		return m
+	end
+	local images: { [string]: any } = {}
+	-- One shape: from a file next to Studio's own, from Roblox when the owner added it, or made here. Only the last kind is forgotten when Play starts.
+	local function meshPart(key: string, pc: any): (any, boolean)
+		local how = { CollisionFidelity = (Enum.CollisionFidelity :: any)[pc.shape or "Default"] }
+		local folder = stands.models[key].folder
+		for _, uri in { if folder then "rbxasset://" .. folder .. "/" .. pc.key .. ".mesh" else "", if pc.asset then "rbxassetid://" .. pc.asset else "" } do
+			if uri == "" then continue end
+			local ok, part = pcall(function() return AssetService:CreateMeshPartAsync((Content :: any).fromUri(uri), how) end)
+			if ok then return part, true end
+		end
+		return AssetService:CreateMeshPartAsync((Content :: any).fromObject(meshOf(get(key, pc.key))), how), false
+	end
+	local function paint(key: string, part: any, pc: any)
+		local color, folder = pc.maps.color, stands.models[key].folder
+		if not color then return end
+		if folder then
+			part.TextureContent = (Content :: any).fromUri("rbxasset://" .. folder .. "/" .. color .. ".png")
+			return
+		end
+		if not images[key .. color] then
+			local d = get(key, color)
+			local size = Vector2.new(d.w, d.h)
+			local im: any = AssetService:CreateEditableImage({ Size = size })
+			im:WritePixelsBuffer(Vector2.zero, size, (game:GetService("EncodingService") :: any):Base64Decode(buffer.fromstring(d.rgba)))
+			images[key .. color] = im
+		end
+		part.TextureContent = (Content :: any).fromObject(images[key .. color])
+	end
+	-- All shapes of a model at the same time: each one waits for Studio most of the time.
+	local function shape(key: string, pieces: { any }): ({ [any]: any }, boolean)
+		local parts, open, lasting, wrong = {}, #pieces, true, nil :: any
+		for _, pc in pieces do
+			task.spawn(function()
+				local ok, err = pcall(function()
+					local part, stays = meshPart(key, pc)
+					paint(key, part, pc)
+					parts[pc] = part
+					lasting = lasting and stays
+				end)
+				if not ok then wrong = err end
+				open -= 1
+			end)
+		end
+		while open > 0 do task.wait() end
+		if wrong then error(wrong, 0) end
+		return parts, lasting
+	end
+	local function modelOf(key: string): any
+		if made[key] ~= nil then return made[key] end
+		-- what the owner added already is on Roblox, so it also keeps its shape while playing
+		local shelf = game:GetService("ReplicatedStorage"):FindFirstChild("Models")
+		for _, c in if shelf then shelf:GetChildren() else {} do
+			if c:IsA("Model") and c:GetAttribute("GameMakerModel") == key then
+				made[key] = c
+				return c
+			end
+		end
+		local ok, result = pcall(function()
+			local model, pieces = Instance.new("Model"), stands.models[key].pieces
+			local parts, lasting = shape(key, pieces)
+			for _, pc in pieces do
+				local part = parts[pc]
+				part.Name = pc.name
+				part.Anchored = true
+				part.CFrame = CFrame.new(pc.at[1], pc.at[2], pc.at[3])
+				part.Color = Color3.new(pc.color[1], pc.color[2], pc.color[3])
+				part.Material = if pc.metal then Enum.Material.Metal else Enum.Material.SmoothPlastic
+				part.Transparency = pc.transparency
+				pcall(function() part.DoubleSided = pc.doubleSided end)
+				part.Parent = model
+			end
+			model.WorldPivot = CFrame.new()
+			if not lasting then model:SetAttribute("BrickForemanEditOnly", true) end
+			return model
+		end)
+		if not ok then
+			warn("[Brick Foreman] A model is shown as a plain block: " .. tostring(result))
+			problems += 1
+			return nil
+		end
+		made[key] = result
+		return result
+	end
+	-- One of the game's models by where the game keeps it, below ReplicatedStorage, and what to look for inside it.
+	local function ours(path: { string }): (any, { string }?, { string })
+		local function within(to: { string }, from: number): boolean
+			for i = from, #to do if to[i] ~= path[i - from + 1] then return false end end
+			return #path >= #to - from + 1
+		end
+		if stands then
+			for _, m in stands.parts do for _, to in m.to do if to[1] == "ReplicatedStorage" and within(to, 2) then return m, to, { table.unpack(path, #to) } end end end
+			for _, m in stands.shelf do if within({ "Models", m.name }, 1) then return m, nil, { table.unpack(path, 3) } end end
+			for _, m in stands.placed do if within({ "Models", m.model }, 1) then return m, nil, { table.unpack(path, 3) } end end
+		end
+		return nil, nil, {}
+	end
+	local function kitOf(m: any): any
+		if not kits[m.key] then
+			step("the parts of " .. m.name)
+			local groups, pieces = stands.models[m.file].groups, {}
+			local function gather(g: any)
+				for _, pc in g.pieces do table.insert(pieces, pc) end
+				for _, c in g.models do gather(c) end
+			end
+			for _, g in groups do gather(g) end
+			local parts, lasting = shape(m.file, pieces)
+			local ready = {}
+			for _, g in groups do table.insert(ready, { g, arrange.build(g, function(pc) return parts[pc] end) }) end
+			kits[m.key] = { ready = ready, lasting = lasting }
+		end
+		return kits[m.key]
+	end
+	-- Map changes come before the models, so one that copies a model this copy does not have yet gets it from here.
+	local plain = false
+	local function modelAt(path: { string }): any
+		local m, to, inside = ours(path)
+		if not m or (to and arrange.look({ to }, m.key) == 1) then return nil end
+		local at: any = nil
+		if to then
+			local kit = kitOf(m)
+			for _, x in kit.ready do if x[1].name == to[#to] and table.concat(x[1].path, "\0") == table.concat(to, "\0", 1, #to - 1) then at = x[2] end end
+			plain = plain or not kit.lasting
+		else
+			at = modelOf(m.key)
+			plain = plain or (at ~= nil and at:GetAttribute("BrickForemanEditOnly") == true)
+		end
+		for _, name in inside do at = at and at:FindFirstChild(name) end
+		return at
+	end
 	-- changes to the map that are not in this copy yet. The ones in front that stayed the same are still there.
 	local same = 0
 	while same < #maps and work.maps[same + 1] and maps[same + 1].name == work.maps[same + 1].name and maps[same + 1].key == work.maps[same + 1].key do same += 1 end
@@ -67,21 +219,27 @@ local function run(work: any)
 	end
 	local done: any = {}
 	pcall(function() done = HttpService:JSONDecode(ServerStorage:GetAttribute("GameMakerMaps") or "{}") end)
+	local http = HttpService.HttpEnabled
 	for i = same + 1, #work.maps do
 		local m = work.maps[i]
-		local at = { name = m.name, key = m.key, undo = {} :: Steps, bad = false }
+		local at = { name = m.name, key = m.key, undo = {} :: Steps, bad = false, plain = false }
 		maps[i] = at
 		if done[m.name] then continue end
 		local function tell(part: number) step(string.format("map change %d of %d, %d%%", i, #work.maps, math.floor(part * 100))) end
 		tell(0)
 		task.wait()
-		local ok, err = pcall(applyMap, m, tell, function(f: () -> ()) table.insert(at.undo, f) end)
+		local ok, err = pcall(applyMap, m, tell, function(f: () -> ()) table.insert(at.undo, f) end, modelAt)
+		at.plain, plain = plain, false
 		if ok then print("[Brick Foreman] The map change " .. m.name .. " is in.") else
 			warn("[Brick Foreman] The map change " .. m.name .. " did not work: " .. tostring(err))
 			at.bad = true
 		end
 	end
-	for _, m in maps do if m.bad then problems += 1 end end
+	HttpService.HttpEnabled = http
+	for _, m in maps do
+		if m.bad then problems += 1 end
+		if m.plain then ServerStorage:SetAttribute("BrickForemanBlocks", true) end
+	end
 
 	-- the game's own files
 	local function find(parent: Instance, item: any, used: { [Instance]: boolean }): Instance?
@@ -133,111 +291,6 @@ local function run(work: any)
 	-- models: the real ones, made from the game's files only for this copy
 	if stands then
 		local before = HttpService.HttpEnabled
-		local function get(model: string, part: string): any
-			HttpService.HttpEnabled = true
-			local r = HttpService:RequestAsync({ Url = stands.url .. "?model=" .. HttpService:UrlEncode(model) .. "&part=" .. HttpService:UrlEncode(part), Method = "GET", Headers = { ["X-Test-Data"] = stands.key } })
-			if not r.Success then error(r.Body, 0) end
-			return HttpService:JSONDecode(r.Body)
-		end
-		local function meshOf(d: any): any
-			local m, V, U, N, T = AssetService:CreateEditableMesh(), d.verts, d.uvs, d.normals, d.tris
-			local vid, uid, nid = {}, {}, {}
-			for i = 0, #V // 3 - 1 do
-				vid[i] = m:AddVertex(Vector3.new(V[3 * i + 1], V[3 * i + 2], V[3 * i + 3]))
-				uid[i] = m:AddUV(Vector2.new(U[2 * i + 1], U[2 * i + 2]))
-				nid[i] = m:AddNormal(Vector3.new(N[3 * i + 1], N[3 * i + 2], N[3 * i + 3]))
-			end
-			for t = 1, #T, 3 do
-				local a, b, c = T[t], T[t + 1], T[t + 2]
-				local f = m:AddTriangle(vid[a], vid[b], vid[c])
-				m:SetFaceUVs(f, { uid[a], uid[b], uid[c] })
-				m:SetFaceNormals(f, { nid[a], nid[b], nid[c] })
-			end
-			return m
-		end
-		local images: { [string]: any } = {}
-		-- One shape: from a file next to Studio's own, from Roblox when the owner added it, or made here. Only the last kind is forgotten when Play starts.
-		local function meshPart(key: string, pc: any): (any, boolean)
-			local how = { CollisionFidelity = (Enum.CollisionFidelity :: any)[pc.shape or "Default"] }
-			local folder = stands.models[key].folder
-			for _, uri in { if folder then "rbxasset://" .. folder .. "/" .. pc.key .. ".mesh" else "", if pc.asset then "rbxassetid://" .. pc.asset else "" } do
-				if uri == "" then continue end
-				local ok, part = pcall(function() return AssetService:CreateMeshPartAsync((Content :: any).fromUri(uri), how) end)
-				if ok then return part, true end
-			end
-			return AssetService:CreateMeshPartAsync((Content :: any).fromObject(meshOf(get(key, pc.key))), how), false
-		end
-		local function paint(key: string, part: any, pc: any)
-			local color, folder = pc.maps.color, stands.models[key].folder
-			if not color then return end
-			if folder then
-				part.TextureContent = (Content :: any).fromUri("rbxasset://" .. folder .. "/" .. color .. ".png")
-				return
-			end
-			if not images[key .. color] then
-				local d = get(key, color)
-				local size = Vector2.new(d.w, d.h)
-				local im: any = AssetService:CreateEditableImage({ Size = size })
-				im:WritePixelsBuffer(Vector2.zero, size, (game:GetService("EncodingService") :: any):Base64Decode(buffer.fromstring(d.rgba)))
-				images[key .. color] = im
-			end
-			part.TextureContent = (Content :: any).fromObject(images[key .. color])
-		end
-		-- All shapes of a model at the same time: each one waits for Studio most of the time.
-		local function shape(key: string, pieces: { any }): ({ [any]: any }, boolean)
-			local parts, open, lasting, wrong = {}, #pieces, true, nil :: any
-			for _, pc in pieces do
-				task.spawn(function()
-					local ok, err = pcall(function()
-						local part, stays = meshPart(key, pc)
-						paint(key, part, pc)
-						parts[pc] = part
-						lasting = lasting and stays
-					end)
-					if not ok then wrong = err end
-					open -= 1
-				end)
-			end
-			while open > 0 do task.wait() end
-			if wrong then error(wrong, 0) end
-			return parts, lasting
-		end
-		local function modelOf(key: string): any
-			if made[key] ~= nil then return made[key] end
-			-- what the owner added already is on Roblox, so it also keeps its shape while playing
-			local shelf = game:GetService("ReplicatedStorage"):FindFirstChild("Models")
-			for _, c in if shelf then shelf:GetChildren() else {} do
-				if c:IsA("Model") and c:GetAttribute("GameMakerModel") == key then
-					made[key] = c
-					return c
-				end
-			end
-			local ok, result = pcall(function()
-				local model, pieces = Instance.new("Model"), stands.models[key].pieces
-				local parts, lasting = shape(key, pieces)
-				for _, pc in pieces do
-					local part = parts[pc]
-					part.Name = pc.name
-					part.Anchored = true
-					part.CFrame = CFrame.new(pc.at[1], pc.at[2], pc.at[3])
-					part.Color = Color3.new(pc.color[1], pc.color[2], pc.color[3])
-					part.Material = if pc.metal then Enum.Material.Metal else Enum.Material.SmoothPlastic
-					part.Transparency = pc.transparency
-					pcall(function() part.DoubleSided = pc.doubleSided end)
-					part.Parent = model
-				end
-				model.WorldPivot = CFrame.new()
-				if not lasting then model:SetAttribute("BrickForemanEditOnly", true) end
-				return model
-			end)
-			if not ok then
-				warn("[Brick Foreman] A model is shown as a plain block: " .. tostring(result))
-				problems += 1
-				return nil
-			end
-			made[key] = result
-			return result
-		end
 		local function put(m: any, p: any)
 			m:ScaleTo(p.scale)
 			m:PivotTo(CFrame.new(table.unpack(p.cf)))
@@ -320,21 +373,9 @@ local function run(work: any)
 		for _, m in stands.parts do
 			if arrange.look(m.to, m.key) == #m.to then continue end
 			local ok, err = pcall(function()
-				if not kits[m.key] then
-					step("the parts of " .. m.name)
-					local groups, pieces = stands.models[m.file].groups, {}
-					local function gather(g: any)
-						for _, pc in g.pieces do table.insert(pieces, pc) end
-						for _, c in g.models do gather(c) end
-					end
-					for _, g in groups do gather(g) end
-					local parts, lasting = shape(m.file, pieces)
-					local ready = {}
-					for _, g in groups do table.insert(ready, { g, arrange.build(g, function(pc) return parts[pc] end) }) end
-					kits[m.key] = { ready = ready, lasting = lasting }
-				end
-				for _, x in kits[m.key].ready do later(arrange.put(x[1], x[2], m.key)) end
-				if not kits[m.key].lasting then ServerStorage:SetAttribute("BrickForemanBlocks", true) end
+				local kit = kitOf(m)
+				for _, x in kit.ready do later(arrange.put(x[1], x[2], m.key)) end
+				if not kit.lasting then ServerStorage:SetAttribute("BrickForemanBlocks", true) end
 			end)
 			if not ok then
 				warn("[Brick Foreman] The parts of " .. m.name .. " are not in this copy: " .. tostring(err))
