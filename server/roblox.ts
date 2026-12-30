@@ -1,6 +1,6 @@
 import { gunzipSync } from 'node:zlib';
 import type { Entry, Where } from './savedata.ts';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { basename, extname, join } from 'node:path';
 import type { Db, Game } from './db.ts';
 import { gameImages, imageSize, madeForPage } from './images.ts';
@@ -11,6 +11,8 @@ import { readNumbers, type Numbers } from './numbers.ts';
 export interface Art { id: string; url: string | null }
 /** The place the owner builds in on Roblox. A game this app made there is kept as a file here and only sent there, so that one does not count. */
 export const onlinePlace = (g: Game): { universe: number; place: number } | null => { const s: Saved = g.roblox ? JSON.parse(g.roblox) : {}; return s.universe && s.place && !s.made ? { universe: s.universe, place: s.place } : null; };
+/** The owner's place on Roblox as a file on this PC. why: this is an older one, because the newest could not be fetched. */
+export interface OnlineCopy { file: string; version: number; why?: string }
 /** A version of the place as Roblox keeps it. live: it was published. */
 export interface SavedPlace { version: number; at: number; live: boolean }
 export interface RobloxPage {
@@ -99,7 +101,7 @@ export function roblox({ db, dataDir, build, changed, animations: motions, untou
     if (!r.assetId) throw new Error('Could not upload a picture: Roblox did not say where it went'); return String(r.assetId);
   };
   const allows = (scope: string, op: string) => !!key && scopes.some((x) => x.name === scope && x.operations?.includes(op)), selling = new Set<number>();
-  const FETCH = 'Your Roblox API key may not fetch the game you saved on Roblox yet, so it cannot be published from here. In the Creator Hub, open the API key, add legacy-asset under Access Permissions, tick manage, and save. Then try again. Nothing has to be changed in the app.';
+  const FETCH = 'Your Roblox API key may not fetch the place you saved on Roblox yet. In the Creator Hub, open the API key, add legacy-asset under Access Permissions, tick manage, and save. Then try again. Nothing has to be changed in the app.';
   const mayFetch = () => keyInfo.state === 'unknown' || allows('legacy-asset', 'manage');
   /** The newest version of the place on Roblox. Its docs do not say in which order they come, so one that starts with the oldest is read to the end. */
   async function newest(id: number): Promise<SavedPlace | null> {
@@ -120,6 +122,17 @@ export function roblox({ db, dataDir, build, changed, animations: motions, untou
     if (!url || url.protocol !== 'https:' || !/(^|\.)(rbxcdn|roblox)\.com$/.test(url.hostname)) throw new Error('Could not fetch what you saved on Roblox: Roblox did not say where it is.');
     const r = await ask(url.href, { signal: AbortSignal.timeout(300_000) }).catch(() => null); if (!r?.ok) throw new Error('Could not fetch what you saved on Roblox. Try again.'); let b = Buffer.from(await r.arrayBuffer()); if (b[0] === 0x1f && b[1] === 0x8b) b = gunzipSync(b);
     if (b.subarray(0, 7).toString() !== '<roblox') throw new Error('Could not fetch what you saved on Roblox: that was not a place.'); return b;
+  }
+  // Copies of the owner's place on Roblox, for tests. The date of such a file is when that version was saved.
+  const copies = join(dataDir, 'online'), copyOf = (id: number, place: number) => { const l = (existsSync(copies) ? readdirSync(copies) : []).flatMap((f) => { const m = /^(\d+)-(\d+)-v(\d+)\.rbxl$/.exec(f); return m && Number(m[1]) === id && Number(m[2]) === place ? [{ file: join(copies, f), version: Number(m[3]) }] : []; }); return l.sort((a, b) => b.version - a.version); };
+  const looked = new Map<number, number>(), fetching = new Map<number, Promise<OnlineCopy>>(); let askedKey = 0;
+  async function bring(id: number, place: number): Promise<OnlineCopy> {
+    try {
+      if (!key) throw new Error('Save a Roblox API key first'); if (!mayFetch() && Date.now() - askedKey > 20_000) { askedKey = Date.now(); await api.use(key, true); } if (!mayFetch()) throw new Error(FETCH);
+      const v = await newest(id); if (!v) throw new Error('Roblox has no saved version of this game yet. Save it to Roblox in Studio first.'); const had = copyOf(id, place).find((x) => x.version === v.version); if (had) { looked.set(id, Date.now()); return { file: had.file, version: v.version }; }
+      const b = await placeFile(place, v.version), file = join(copies, `${id}-${place}-v${v.version}.rbxl`); mkdirSync(copies, { recursive: true }); writeFileSync(`${file}.part`, b); if (v.at) utimesSync(`${file}.part`, new Date(v.at), new Date(v.at)); renameSync(`${file}.part`, file);
+      looked.set(id, Date.now()); for (const x of copyOf(id, place).slice(3)) try { rmSync(x.file, { force: true }); } catch { /* next time */ } return { file, version: v.version };
+    } catch (e: any) { const old = copyOf(id, place)[0]; if (old) return { ...old, why: e.message }; throw e; }
   }
   const universeOf = (u: number) => call('read the game', 'GET', `/cloud/v2/universes/${u}`).catch(() => null);
   /** Every image in order, also those Roblox has not approved yet. */
@@ -158,9 +171,14 @@ export function roblox({ db, dataDir, build, changed, animations: motions, untou
     if (e.images && (!Array.isArray(e.images) || e.images.length > 10)) throw new Error('Roblox shows up to 10 images'); return { title, about, icon: e.icon?.startsWith('file:') ? one(e.icon) : undefined, images: e.images?.map(one), text: e.text !== false };
   };
 
-  return {
+  const api = {
     busy: () => busy.size > 0,
     sending: (id: number) => busy.has(id),
+    /** The place as last saved on Roblox, or null when this game is not built there. patience: so long (ms) a copy counts as new without asking again. */
+    async copy(id: number, patience = 0): Promise<OnlineCopy | null> {
+      const at = onlinePlace(game(id)); if (!at) return null; const have = copyOf(id, at.place)[0]; if (have && Date.now() - (looked.get(id) ?? 0) < patience) return have;
+      const now = fetching.get(id); if (now) return now; const p = bring(id, at.place).finally(() => fetching.delete(id)); fetching.set(id, p); return p;
+    },
     /** Why this game could not be published by itself later, empty: it could. */
     hinders: (id: number, publish: boolean, here = false) => !key ? 'Save a Roblox API key first' : !saved(game(id)).universe ? 'Put the game on Roblox once yourself first' : !publish ? '' : onlinePlace(game(id)) && !here ? mayFetch() ? '' : FETCH : noMap(game(id)),
     /** Looks again whether the key may fetch the saved place, after the owner changed it on Roblox. */
@@ -369,5 +387,6 @@ export function roblox({ db, dataDir, build, changed, animations: motions, untou
     },
     async restore(k: string) { if (k) await this.use(k, true); }, forget() { key = owner = ''; scopes = []; known = null; cache.clear(); keyInfo = { state: 'none', name: '', missing: [] }; changed(); },
   };
+  return api;
 }
 export type Roblox = ReturnType<typeof roblox>;

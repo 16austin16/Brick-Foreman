@@ -766,7 +766,7 @@ tick = function()
 	for _, m in maps do table.insert(mapNames, m.name) end
 	local names = {}
 	for i = 1, math.min(#waiting, 150) do names[i] = waiting[i].name end
-	local v, err = get("/sync", { game = mark, rev = rev, edited = table.concat(edited, "\n"), models = tostring(#waiting), waiting = table.concat(names, "\n"), maps = table.concat(mapNames, "\n"), note = note })
+	local v, err = get("/sync", { game = mark, place = tostring(game.PlaceId), rev = rev, edited = table.concat(edited, "\n"), models = tostring(#waiting), waiting = table.concat(names, "\n"), maps = table.concat(mapNames, "\n"), note = note })
 	asking = false
 	if ServerStorage:GetAttribute(MARK) ~= mark or busy then return end
 	if not v then

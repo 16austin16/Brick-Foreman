@@ -103,7 +103,8 @@ Code: `server/importing.ts`, `server/sessions.ts`; tests: `test/import.test.ts`.
 - Connect a game that is already on Roblox by its link; its public details show without a key.
 - Publishing needs a Roblox API key that you make in the Creator Hub. It is kept in `data/roblox-key.bin`, locked by Windows for this user, and only sent to `apis.roblox.com`.
 - A new game can go to your account or to a group. The page lists your groups and checks whether your role there may manage the group's games (`manageGroupUniverses`); that needs `group` (read) on the key. Groups you own always count. Roblox makes the final decision when you publish. Its direct list of groups to publish for (`ownership-transfer`) cannot be added in the key form.
-- What is uploaded: the place saved from Studio (`<game folder>/<name>.rbxl`) if there is one, otherwise a place built from the files, which has no 3D models in it.
+- A game linked to a place that was on Roblox already is built there (`onlinePlace`), and that place comes before any file: "Open game in Studio", publishing, planned updates and tests all use what was last saved there. The app asks for the newest version, fetches that one (needs `legacy-asset` manage) and keeps the last three in `data/online`. Tests fall back to the place file on this PC when it cannot be fetched, and say so.
+- What is uploaded for other games: the place saved from Studio (`<game folder>/<name>.rbxl`) if there is one, otherwise a place built from the files, which has no 3D models in it.
 - Making a new game uses a Roblox call marked experimental. If it stops working, publish once from Studio and connect the game by its link.
 - Code: `server/roblox.ts`. `test/roblox.test.ts` uses a stand-in for Roblox; nothing is published by tests.
 

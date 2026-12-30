@@ -96,6 +96,9 @@ test('only our plugin can read the games, and it can only read', async () => {
   const x = await setup(47_892), s = await x.open(); s.install(); const key = readFileSync(join(x.root, 'plugins', 'BrickForeman.lua'), 'utf8').match(/KEY = "(\w+)"/)![1], at = 'http://localhost:47892/games';
   const code = async (headers: Record<string, string>, method = 'GET') => (await fetch(at, { headers, method })).status;
   assert.deepEqual([await code({}), await code({ 'x-game-maker-key': 'a'.repeat(48) }), await code({ 'x-game-maker-key': key, origin: 'https://example.com' }), await code({ 'x-game-maker-key': key }, 'POST'), await code({ 'x-game-maker-key': key })], [403, 403, 403, 405, 200]);
+  // A game built on Roblox: a copy of it on this PC gets nothing, its real place does.
+  const sync = async (place: string) => (await fetch(`http://localhost:47892/sync?game=${mark}&place=${place}`, { headers: { 'x-game-maker-key': key } })).json() as any, mark = ((await (await fetch(at, { headers: { 'x-game-maker-key': key } })).json()) as any).games[0].id;
+  assert.ok((await sync('0')).items); x.db.update('games', x.game.id, { roblox: JSON.stringify({ universe: 1, place: 200 }) }); assert.match((await sync('0')).error, /copy on your PC/); assert.ok((await sync('200')).items);
   const second = await x.open(); assert.match(second.state().problem, /port 47892/); second.stop(); s.remove(); assert.equal(s.installed(), false); s.stop();
 });
 

@@ -5,6 +5,7 @@
 - Fixed: large models, such as detailed engines, could freeze the app for many seconds while Studio windows loaded them. They are now read outside the app itself, and about three times as fast.
 - Fixed: building a new version while the app was open could stop agents from testing until the app was opened again.
 - Games you build in their place on Roblox can be published from the app: it publishes what you last saved there, right away or as a planned update. The API key needs one more permission for this, legacy-asset (manage).
+- Tests use that place too: agents and "Try this version in Studio" now start from the map you last saved on Roblox, not from an older file on your PC.
 - Fixed: a planned update for such a game could have published an old place file from your PC. That file now only goes out if you choose it.
 - Every picture a task names now lands in the agent's photo folder. Some were left out when the task was older or only gave the file name.
 - You can keep a part of your ChatGPT plan for making pictures. Agents stop using it before that point.

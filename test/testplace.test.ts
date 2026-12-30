@@ -106,7 +106,11 @@ test('a game whose map is not in its files is tried in a copy of the place saved
   writeFileSync(own, 'the owner\'s place'); const t = await x.engine.tryVersion(r.id); assert.equal(t.map, 'copy'); assert.ok(t.path !== own && t.saved); assert.ok(!readFileSync(t.script!, 'utf8').includes('"quiet":'), 'the owner hears their own tests'); assert.equal(readFileSync(t.path, 'utf8'), 'the owner\'s place'); assert.equal(readFileSync(own, 'utf8'), 'the owner\'s place');
   const code = readFileSync(t.script!, 'utf8'), eq = /JSONDecode\(\[(=+)\[/.exec(code)![1], work = JSON.parse(code.slice(code.indexOf(`[${eq}[`) + eq.length + 2, code.indexOf(`]${eq}]`)));
   assert.deepEqual(work.gone, [['ServerScriptService', 'Server', 'Old']]); assert.equal(work.saves, SAVES); const s = sources(work.items); assert.equal(s['ServerScriptService.Server.Main'], `print(${SAVES}, "]] ]=]")`); assert.ok(s['ReplicatedStorage.BrickForemanTestData']);
-  writeFileSync(`${t.path}.lock`, ''); await assert.rejects(x.engine.tryVersion(r.id), /still open in Studio/);
+  writeFileSync(`${t.path}.lock`, ''); await assert.rejects(x.engine.tryVersion(r.id), /still open in Studio/); rmSync(`${t.path}.lock`);
+  // The place on Roblox comes first. The file here only stands in for it, and that is said.
+  const there = join(x.root, 'there.rbxl'); writeFileSync(there, 'as saved on Roblox'); const deps = (x.engine as any).d; deps.online = async () => ({ file: there, version: 9 }); let o = await x.engine.tryVersion(r.id); assert.deepEqual([o.map, o.online, o.why, readFileSync(o.path, 'utf8')], ['copy', true, undefined, 'as saved on Roblox']);
+  assert.equal(readFileSync((await x.engine.tryGame(x.game.id)).path, 'utf8'), 'as saved on Roblox'); assert.equal(readFileSync(own, 'utf8'), 'the owner\'s place'); deps.online = async () => { throw new Error('No permission.'); }; o = await x.engine.tryVersion(r.id); assert.deepEqual([o.map, o.online, o.why, readFileSync(o.path, 'utf8')], ['copy', undefined, 'No permission.', 'the owner\'s place']);
+  rmSync(own); o = await x.engine.tryVersion(r.id); assert.deepEqual([o.map, o.why], ['none', 'No permission.']); x.db.update('games', x.game.id, { imported: null }); deps.online = async () => ({ file: there, version: 9 }); assert.equal((await x.engine.tryVersion(r.id)).map, 'copy', 'also for a game that was made here and moved there');
 });
 
 test('an agent keeps what its test saved as a test player, and the owner starts a version as that player', { timeout: 60_000 }, async () => {

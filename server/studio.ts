@@ -1,4 +1,5 @@
 // Keeps open places in Roblox Studio up to date. A small Studio plugin asks this server, on this PC only, what the approved game looks like.
+import { onlinePlace } from './roblox.ts';
 import { openInStudio } from './desk.ts';
 import { mapApply } from './store.ts';
 import { testSaves, uploaded } from './testplace.ts';
@@ -174,6 +175,8 @@ export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; p
       if (url.pathname === '/games') return json(res, 200, { games: db.all<Game>('SELECT * FROM games ORDER BY id DESC').map((x) => ({ id: mark(x.id), name: x.name })) });
       const x = game(q.get('game')); if (!x) return json(res, 404, { error: 'This place belongs to a game that is not in this copy of Brick Foreman', unknown: true });
       if (url.pathname === '/sync') {
+        // A file on this PC of a game that is built on Roblox is only a copy, such as one for a test. Approved work goes into the real place.
+        if (q.get('place') === '0' && onlinePlace(x)) return json(res, 200, { error: 'This is a copy on your PC. Work you approve goes into your place on Roblox: use "Open game in Studio" in the app.' });
         const v = await version(x), old = seen.get(x.id), give = offered(x.id, v);
         const now: Seen = { at: Date.now(), edited: (q.get('edited') ?? '').split('\n').filter(Boolean).slice(0, 50), models: Math.max(0, Number(q.get('models')) || 0), waiting: (q.get('waiting') ?? '').split('\n').filter((n) => give.models.some((m) => m.name === n)), maps: (q.get('maps') ?? '').split('\n').filter((n) => v.maps.some((m) => m.name === n)), note: (q.get('note') ?? '').slice(0, 300) };
         seen.set(x.id, now); if (!old || JSON.stringify({ ...old, at: 0 }) !== JSON.stringify({ ...now, at: 0 })) d.onChange();

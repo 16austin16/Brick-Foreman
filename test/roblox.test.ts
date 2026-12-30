@@ -1,8 +1,8 @@
 // The Roblox page against a stand-in for Roblox that answers as its documentation says. Nothing reaches the real one.
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
 import { loadConfig } from '../server/config.ts';
 import { openDb } from '../server/db.ts';
@@ -155,6 +155,16 @@ test('a game built in its place on Roblox goes out as last saved there, never fr
   live.versions = [[1, true], [2, false]]; await r.publish(id, true); assert.equal(out().at(-1), 'an old copy'); let now = Date.UTC(2027, 0, 5); const said: string[] = [], plan = releases({ db: x.db, now: () => now, hinders: (i, q, h) => r.hinders(i, q, h), busy: (i) => r.sending(i), fresh: (i, h) => r.fresh(i, h, async () => 0), publish: (i, h) => r.publish(i, h), restart: (i, o) => r.restart(i, o), say: (_i, t) => { said.push(t); }, changed: () => {} });
   const go = async (b: object) => { const k = said.length; plan.set(id, { at: now + 1000, publish: true, restart: 'old', minutes: 0, every: 0, ...b }); now += 1000; plan.look(); for (let i = 0; i < 200 && (said.length === k || plan.busy()); i++) await new Promise((ok) => setTimeout(ok, 5)); return said.at(-1)!; };
   assert.match(await go({}), /is live as version 3\. Roblox is restarting/); assert.equal(out().at(-1), '<roblox! version 2'); await go({ here: true }); assert.equal(out().at(-1), 'an old copy'); live.versions.push([3, true]); const many = out().length; assert.match(await go({}), /^Players already had version 3, the last one saved, so nothing had to be published\. Roblox is restarting/); assert.equal(out().length, many);
+});
+test('tests get the place as last saved on Roblox, an older one only when the newest cannot be fetched', async () => {
+  const x = setup(), { r, id, live } = x, got = () => x.sent(/GET .*asset-delivery/).length, read = (c: any) => [readFileSync(c.file, 'utf8'), c.version, !!c.why]; live.versions = [[1, true], [2, false]]; assert.equal(await r.copy(id), null, 'not built there');
+  await r.link(id, 'https://www.roblox.com/games/200/x'); await assert.rejects(r.copy(id), /API key first/); assert.equal(await r.use(KEY), ''); await assert.rejects(r.copy(id), /add legacy-asset/); assert.equal(got(), 0);
+  // The permission is noticed without saving the key again, and one version is fetched once.
+  x.scopes([['universe-places', 'write'], ['asset', 'read'], ['legacy-asset', 'manage']]); await r.recheck(id); const [a, b] = await Promise.all([r.copy(id), r.copy(id)]); assert.deepEqual(read(a), ['<roblox! version 2', 2, false]); assert.equal(a!.file, b!.file); assert.equal(got(), 1); assert.equal(statSync(a!.file).mtimeMs, 1.79e12 + 2 * 60_000, 'its date is when it was saved');
+  await r.copy(id); assert.equal(got(), 1); live.versions.push([3, false]); assert.equal((await r.copy(id, 60_000))!.version, 2, 'new enough'); assert.deepEqual(read(await r.copy(id)), ['<roblox! version 3', 3, false]);
+  // Roblox does not answer: the last one, with the reason. Only a few are kept.
+  live.versions.push([4, false]); x.fail.set(/asset-delivery/, [500, {}]); assert.deepEqual(read(await r.copy(id)), ['<roblox! version 3', 3, true]); x.fail.clear(); for (const n of [5, 6]) { live.versions.push([n, false]); await r.copy(id); } assert.deepEqual(readdirSync(dirname(a!.file)).sort(), [3, 5, 6].map((n) => `${id}-200-v${n}.rbxl`));
+  assert.equal(x.sent(/POST .*versions/).length, 0, 'nothing is published by this'); r.unlink(id); assert.equal(await r.copy(id), null);
 });
 test('a game that is already on Roblox is connected, shown without a key, and only replaced after a yes', async () => {
   const x = setup(), { r, id } = x; Object.assign(x.live, { displayName: 'Old Game', description: 'Hi', previews: [{ asset: 'assets/5', altText: 'Hall' }, { asset: 'assets/6' }] });
