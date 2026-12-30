@@ -393,7 +393,7 @@ local function free(m: any): boolean return not refused[m.key] and not m.owners 
 local function putMap(m: any)
 	if busy then nextMap, sureMap = m, "" render() return end
 	nextMap = nil
-	busy, sureMap, note = true, "", "Changing the map: " .. m.about
+	busy, sureMap, note = true, "", "Changing the map, " .. m.name .. ": " .. m.about
 	render()
 	local d, err = get("/map", { game = ServerStorage:GetAttribute(MARK) :: string, name = m.name, key = m.key })
 	local need, wait = if d then lacking(d) else {}, auto
@@ -407,7 +407,7 @@ local function putMap(m: any)
 		if wait then nextMap = m end
 	elseif not d then note = err or "" else
 		local ok, done = pcall(record, "Map change " .. m.name, function() applyMap(d) return true end)
-		note = if not ok then "The map was not changed: " .. tostring(done) elseif not done then "Studio was busy with another change. Click again." else ""
+		note = if not ok then m.name .. ": the map was not changed: " .. tostring(done) elseif not done then "Studio was busy with another change. Click again." else ""
 	end
 	busy = false
 	if note ~= "" then warn("[Brick Foreman] " .. note) end
@@ -842,7 +842,7 @@ render = function()
 		end
 	end
 	for _, m in maps do
-		row("TextLabel", "Map change: " .. m.about, true)
+		row("TextLabel", "Map change " .. m.name .. ": " .. m.about, true) -- the name of its file, which is what agents call it
 		if sureMap == m.name then
 			row("TextLabel", "Save a copy of your place first: File, Download a Copy. This " .. m.says .. ". It is one step in Undo until you close Studio.")
 			row("TextButton", "I have a copy, change my map").Activated:Connect(function() putMap(m) end)

@@ -2,6 +2,7 @@
 
 ## Next version
 
+- The Studio panel shows the file name of each map change, such as 01-CityHill, next to what it does.
 - Fixed: picking another test player while Studio was still open could keep the save of the one before.
 
 ## 0.1.0 beta 3, 30 December 2026
