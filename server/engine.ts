@@ -31,7 +31,7 @@ import { luauTool, runLuau } from './luau.ts';
 import { isMap, mapChanges, MAPS } from './mapchange.ts';
 import { openRules, type Rule, type RulePlan } from './rules.ts';
 import type { Painting } from './codex.ts';
-import { atLeastXhigh, EFFORTS, MAX_AGENTS, openSettings, PROVIDER_NAMES, type Ai, type Kind, type Model, type Provider, type Settings, type Who } from './settings.ts';
+import { agentsStopAt, atLeastXhigh, EFFORTS, MAX_AGENTS, openSettings, PROVIDER_NAMES, type Ai, type Kind, type Model, type Provider, type Settings, type Who } from './settings.ts';
 import { record, usage, type Used, type PlanLimit } from './usage.ts';
 import { slug } from './slug.ts';
 import { readPlace } from './place.ts';
@@ -69,7 +69,7 @@ export interface Deps { /** The game's page on Roblox, what is in one of its pic
 export interface GameItem { id: string; kind: 'model' | 'style'; name: string; about: string; guide: string; pictures: string[]; roles: Role[]; careful: boolean; saved: string | null; /** Words to find a model by. */ tags?: string[]; /** Tells which model it is, whatever it is called. */ key?: string }
 export interface Study { id: number; folder: string; about: string; line: string; error: string | null; style: string | null }
 /** No new runs for this account until then. `only`: just for models of this kind. */
-export interface Pause { provider: Provider; until: number; /** False: nobody said when, so this is only the next try. */ sure: boolean; only?: string; /** The owner's own stop at this percentage, not the end of the plan. */ at?: number }
+export interface Pause { provider: Provider; until: number; /** False: nobody said when, so this is only the next try. */ sure: boolean; only?: string; /** The owner's own stop at this percentage, not the end of the plan. */ at?: number; /** The rest of it is kept for making pictures. */ pictures?: true }
 /** Starts every note about changed rules. */
 const RULES = '[App] What is settled about the game changed.';
 const PLAN: Record<Provider, string> = { claude: 'Claude', codex: 'ChatGPT' };
@@ -150,22 +150,24 @@ export class Engine extends EventEmitter {
   }
   // The owner's own stop, before the plan itself says no.
   private running = new Map<object, { provider: Provider; model: string; halt: () => void }>();
+  /** No pictures before then: the ChatGPT plan reached the owner's own percentage. */ private noPaint = 0;
   private looked: Partial<Record<Provider, number>> = {}; private lookOut?: NodeJS.Timeout;
   /** Asks how full the plans in use are, at most every two minutes for each. */
   private watchPlans() {
     if (!this.running.size) { clearInterval(this.lookOut); this.lookOut = undefined; return; } if (!this.lookOut) { this.lookOut = setInterval(() => this.watchPlans(), 30_000); this.lookOut.unref(); }
-    for (const p of new Set([...this.running.values()].map((r) => r.provider))) if (this.settings.get().stopAt[p] && Date.now() - (this.looked[p] ?? 0) > 115_000) void this.weigh(p);
+    for (const p of new Set([...this.running.values()].map((r) => r.provider))) if (agentsStopAt(this.settings.get(), p) && Date.now() - (this.looked[p] ?? 0) > 115_000) void this.weigh(p);
   }
   private async weigh(p: Provider) {
-    this.looked[p] = Date.now(); const list = await this.d.plan?.(p).catch(() => null) ?? []; if (!list.length) return; const at = this.settings.get().stopAt[p], now = Date.now(), had = this.rest.pauses.filter((x) => x.provider === p && x.at);
-    const over = !at || (this.rest.anyway?.[p] ?? 0) > now ? [] : list.flatMap((x): Pause[] => { const one = / only$/.test(x.name), only = one ? family(x.name) : undefined; if (x.percent < at || (one && (p === 'codex' || !only))) return []; const back = x.resets ? Date.parse(x.resets) : 0; return [{ provider: p, at, sure: back > now, until: back > now ? back + 20_000 : now + SOON, ...(only ? { only } : {}) }]; });
+    this.looked[p] = Date.now(); const list = await this.d.plan?.(p).catch(() => null) ?? []; if (!list.length) return; const s = this.settings.get(), at = agentsStopAt(s, p), pictures = at !== s.stopAt[p], now = Date.now(), free = (this.rest.anyway?.[p] ?? 0) > now, had = this.rest.pauses.filter((x) => x.provider === p && x.at);
+    if (p === 'codex') this.noPaint = s.stopAt.codex && !free ? Math.max(0, ...list.filter((x) => x.percent >= s.stopAt.codex).map((x) => x.resets ? Date.parse(x.resets) : now + SOON)) : 0;
+    const over = !at || free ? [] : list.flatMap((x): Pause[] => { const one = / only$/.test(x.name), only = one ? family(x.name) : undefined; if (x.percent < at || (one && (p === 'codex' || !only))) return []; const back = x.resets ? Date.parse(x.resets) : 0; return [{ provider: p, at, ...(pictures ? { pictures } : {}), sure: back > now, until: back > now ? back + 20_000 : now + SOON, ...(only ? { only } : {}) }]; });
     const next = over.filter((x) => !over.some((y) => y !== x && y.only === x.only && (y.until > x.until || y.until === x.until && over.indexOf(y) < over.indexOf(x)))), used = this.rest.pauses.filter((x) => !had.includes(x)); // the one that comes back last counts
     if (JSON.stringify(had) !== JSON.stringify(next)) { this.rest.pauses = [...used, ...next]; this.keepRest(); }
     for (const r of this.running.values()) if (r.provider === p && this.paused(r)?.at) r.halt();
     if (had.length && had.some((x) => !next.some((y) => y.only === x.only))) this.wake();
   }
   /** Why nothing of this plan is used now, for a sentence that starts with "Your". */
-  private spent(p: Provider) { const x = this.rest.pauses.find((x) => x.provider === p && x.until > Date.now()); return x?.at ? `${PLAN[p]} usage reached the ${x.at}% you set` : `${PLAN[p]} usage is used up`; }
+  private spent(p: Provider) { const x = this.rest.pauses.find((x) => x.provider === p && x.until > Date.now()); return x?.pictures ? `${PLAN[p]} usage reached ${x.at}%, and you keep the rest for pictures` : x?.at ? `${PLAN[p]} usage reached the ${x.at}% you set` : `${PLAN[p]} usage is used up`; }
   /** Ends the pauses that are over, or all of them when the owner wants to try now, and goes on with what waited. */
   wake(all = false) {
     if (all) for (const x of this.rest.pauses) if (x.at) this.rest.anyway = { ...this.rest.anyway, [x.provider]: Math.max(x.until, this.rest.anyway?.[x.provider] ?? 0) };
@@ -223,8 +225,8 @@ export class Engine extends EventEmitter {
   // ---------------------------------------------------------------- settings
   getSettings() { return this.settings.get(); }
   setSettings(p: Partial<Settings>) {
-    const was = this.settings.get().stopAt; try { this.settings.set(p); } catch (e: any) { throw new UserError(e.message); }
-    for (const x of ['claude', 'codex'] as const) { const at = this.settings.get().stopAt[x]; if (at === was[x]) continue; if (this.rest.anyway) delete this.rest.anyway[x]; if (at) void this.weigh(x); else this.rest.pauses = this.rest.pauses.filter((y) => y.provider !== x || !y.at); this.keepRest(); }
+    const limits = (x: Provider) => { const s = this.settings.get(); return `${agentsStopAt(s, x)} ${s.stopAt[x]}`; }, was = { claude: limits('claude'), codex: limits('codex') }; try { this.settings.set(p); } catch (e: any) { throw new UserError(e.message); }
+    for (const x of ['claude', 'codex'] as const) { if (limits(x) === was[x]) continue; if (x === 'codex') this.noPaint = 0; if (this.rest.anyway) delete this.rest.anyway[x]; if (agentsStopAt(this.settings.get(), x)) void this.weigh(x); else this.rest.pauses = this.rest.pauses.filter((y) => y.provider !== x || !y.at); this.keepRest(); }
     this.emit('settings', {}); this.wake(); return this.settings.get();
   }
   saveKind(k: Parameters<ReturnType<typeof openSettings>['saveKind']>[0]) {
@@ -971,7 +973,8 @@ export class Engine extends EventEmitter {
   private painting = new Map<number, number>();
   /** Makes it, then brings it to the exact size Roblox wants. */
   private async paint({ picture, use, from, transparent }: { picture: string; use: string; from: string[]; transparent: boolean }) {
-    if (this.paused({ provider: 'codex', model: '' })?.at) throw new Error(`The owner's ${this.spent('codex')}, so no pictures are painted until it resets. Draw it with make_image, or go on without it.`); if (this.settings.get().stopAt.codex && Date.now() - (this.looked.codex ?? 0) > 115_000) void this.weigh('codex');
+    const { codex: at } = this.settings.get().stopAt; if (at && Date.now() - (this.looked.codex ?? 0) > 115_000) await this.weigh('codex');
+    if (at && this.noPaint > Date.now()) throw new Error(`The owner's ChatGPT usage reached the ${at}% they set, so no pictures are painted until it resets. Draw it with make_image, or go on without it.`);
     const [w, h] = PAINT_SIZES[use] ?? [0, 0], made = await this.d.paint!({ prompt: `${picture}\n\n${use === 'icon' ? 'Square picture. It has to read well when it is very small.' : use === 'page' ? 'Wide picture, 16 to 9.' : ''}`.trim(), from, transparent }); if (!w) return made;
     return this.d.draw!({ svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}"><image href="picture:0" width="${w}" height="${h}" preserveAspectRatio="xMidYMid slice"/></svg>`, width: w, height: h, pictures: [{ data: made.toString('base64'), mime: made[0] === 0x89 ? 'image/png' : 'image/jpeg', cut: false }] });
   }
