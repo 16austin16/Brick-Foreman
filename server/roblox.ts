@@ -1,3 +1,4 @@
+import { gunzipSync } from 'node:zlib';
 import type { Entry, Where } from './savedata.ts';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename, extname, join } from 'node:path';
@@ -10,11 +11,13 @@ import { readNumbers, type Numbers } from './numbers.ts';
 export interface Art { id: string; url: string | null }
 /** The place the owner builds in on Roblox. A game this app made there is kept as a file here and only sent there, so that one does not count. */
 export const onlinePlace = (g: Game): { universe: number; place: number } | null => { const s: Saved = g.roblox ? JSON.parse(g.roblox) : {}; return s.universe && s.place && !s.made ? { universe: s.universe, place: s.place } : null; };
+/** A version of the place as Roblox keeps it. live: it was published. */
+export interface SavedPlace { version: number; at: number; live: boolean }
 export interface RobloxPage {
   linked: { universe: number; place: number } | null; title: string; about: string; icon: string | null; /** Roblox does not show the new icon yet. */ iconWait: boolean; images: Art[]; /** Made by agents and approved. */ made: { name: string; url: string; square: boolean; /** Meant for the Roblox page; the others can still be the icon of a pass or product. */ page: boolean }[];
   info: { by: string; players: number; visits: number; favorites: number; updated: string } | null; visibility: 'public' | 'private' | null;
   /** What would be pushed: the place kept for Studio, or one built from the files when there is none. */
-  place: { from: 'studio' | 'files'; saved: number | null; models: number }; pushed: { at: number; version: number } | null; /** Built in its place on Roblox, so publishing from here would replace that; possible is false when there is no map here to replace it with. */ online: { possible: boolean } | null;
+  place: { from: 'studio' | 'files'; saved: number | null; models: number }; pushed: { at: number; version: number } | null; /** Built in its place on Roblox, so publishing from here would replace that; possible is false when there is no map here to replace it with. */ online: { possible: boolean; /** The newest version saved there, and whether players have it. null: not known. */ saved: SavedPlace | null; /** The key may fetch it, so it can be published from here. */ may: boolean } | null;
   key: RobloxKey; busy: string; problem: string;
   /** The group a new game goes to, or null for the owner's own account. */
   group: Group | null;
@@ -96,6 +99,28 @@ export function roblox({ db, dataDir, build, changed, animations: motions, untou
     if (!r.assetId) throw new Error('Could not upload a picture: Roblox did not say where it went'); return String(r.assetId);
   };
   const allows = (scope: string, op: string) => !!key && scopes.some((x) => x.name === scope && x.operations?.includes(op)), selling = new Set<number>();
+  const FETCH = 'Your Roblox API key may not fetch the game you saved on Roblox yet, so it cannot be published from here. In the Creator Hub, open the API key, add legacy-asset under Access Permissions, tick manage, and save. Then try again. Nothing has to be changed in the app.';
+  const mayFetch = () => keyInfo.state === 'unknown' || allows('legacy-asset', 'manage');
+  /** The newest version of the place on Roblox. Its docs do not say in which order they come, so one that starts with the oldest is read to the end. */
+  async function newest(id: number): Promise<SavedPlace | null> {
+    const { place } = saved(game(id)); let best: SavedPlace | null = null, token = '';
+    for (let i = 0; i < 80; i++) {
+      const r = await call('see what you saved on Roblox', 'GET', `/assets/v1/assets/${place}/versions?maxPageSize=50${token && `&pageToken=${encodeURIComponent(token)}`}`);
+      const l: SavedPlace[] = (r.assetVersions ?? []).map((x: any) => ({ version: Number(/\/versions\/(\d+)$/.exec(x.path ?? '')?.[1] ?? 0), at: Date.parse(x.createTime) || 0, live: x.published === true })).filter((x: SavedPlace) => x.version > 0);
+      for (const x of l) if (!best || x.version > best.version) best = x;
+      token = r.nextPageToken ?? ''; if (!token || (l.length > 1 && l[0].version > l.at(-1)!.version)) return best;
+    }
+    throw new Error('Could not see what you saved on Roblox: it has too many versions. Publish it in Studio.');
+  }
+  const seen = new Map<string, { at: number; value: Promise<SavedPlace | null> }>();
+  const lastSave = (id: number) => { const k = `${id} ${saved(game(id)).place}`, hit = seen.get(k); if (hit && Date.now() - hit.at < 60_000) return hit.value; const value = newest(id); value.catch(() => seen.delete(k)); seen.set(k, { at: Date.now(), value }); return value; };
+  /** The file of one version, exactly as Roblox keeps it. */
+  async function placeFile(place: number, version: number): Promise<Buffer> {
+    const v = await call('fetch what you saved on Roblox', 'GET', `/asset-delivery-api/v1/assetId/${place}/version/${version}`); let url: URL | null = null; try { url = new URL(v.location); } catch { /* none */ }
+    if (!url || url.protocol !== 'https:' || !/(^|\.)(rbxcdn|roblox)\.com$/.test(url.hostname)) throw new Error('Could not fetch what you saved on Roblox: Roblox did not say where it is.');
+    const r = await ask(url.href, { signal: AbortSignal.timeout(300_000) }).catch(() => null); if (!r?.ok) throw new Error('Could not fetch what you saved on Roblox. Try again.'); let b = Buffer.from(await r.arrayBuffer()); if (b[0] === 0x1f && b[1] === 0x8b) b = gunzipSync(b);
+    if (b.subarray(0, 7).toString() !== '<roblox') throw new Error('Could not fetch what you saved on Roblox: that was not a place.'); return b;
+  }
   const universeOf = (u: number) => call('read the game', 'GET', `/cloud/v2/universes/${u}`).catch(() => null);
   /** Every image in order, also those Roblox has not approved yet. */
   const previews = async (place: number): Promise<{ asset: string; altText?: string }[]> => (await call('read the images', 'GET', `/assets/v1/assets/${place}?readMask=previews`)).previews ?? [];
@@ -137,11 +162,18 @@ export function roblox({ db, dataDir, build, changed, animations: motions, untou
     busy: () => busy.size > 0,
     sending: (id: number) => busy.has(id),
     /** Why this game could not be published by itself later, empty: it could. */
-    hinders: (id: number, publish: boolean) => !key ? 'Save a Roblox API key first' : !saved(game(id)).universe ? 'Put the game on Roblox once yourself first' : publish ? noMap(game(id)) : '',
+    hinders: (id: number, publish: boolean, here = false) => !key ? 'Save a Roblox API key first' : !saved(game(id)).universe ? 'Put the game on Roblox once yourself first' : !publish ? '' : onlinePlace(game(id)) && !here ? mayFetch() ? '' : FETCH : noMap(game(id)),
+    /** Looks again whether the key may fetch the saved place, after the owner changed it on Roblox. */
+    async recheck(id: number) { if (key && onlinePlace(game(id)) && !mayFetch()) await this.use(key, true); },
+    /** Something newer than what players have can be published. */
+    async fresh(id: number, here: boolean, files: () => Promise<number>): Promise<boolean> { if (onlinePlace(game(id)) && !here) return (await newest(id))?.live === false; const { pushed, place } = this.from(id); return (place ?? await files()) > pushed; },
     /** When the game was last published from here, and the place saved in Studio, if that is what goes out. */
     from: (id: number) => { const g = game(id), f = studioPlace(g); return { pushed: saved(g).pushed?.at ?? 0, place: f ? statSync(f).mtimeMs : null }; },
-    /** Publishes and waits until it arrived. Gives the version. */
-    async publish(id: number): Promise<number> { const before = saved(game(id)).pushed?.at; await this.push(id, true); const p = saved(game(id)).pushed; if (!p || p.at === before) throw new Error(problem.get(id) || 'It did not arrive on Roblox.'); return p.version; },
+    /** Publishes and waits until it arrived. A game the owner builds on Roblox goes out as last saved there, unless they chose the file here. was: players had that version already. */
+    async publish(id: number, here = false): Promise<{ version: number; was: boolean }> {
+      if (onlinePlace(game(id)) && !here) { let got: { version: number; was: boolean } | undefined; await this.pushSaved(id, (x) => { got = x; }); if (!got) throw new Error(problem.get(id) || 'It did not arrive on Roblox.'); return got; }
+      const before = saved(game(id)).pushed?.at; await this.push(id, true); const p = saved(game(id)).pushed; if (!p || p.at === before) throw new Error(problem.get(id) || 'It did not arrive on Roblox.'); return { version: p.version, was: false };
+    },
     /** Restarts the servers players are in. Nothing of the game changes. minutes 0: at once. */
     async restart(id: number, { all, minutes }: { all: boolean; minutes: number }) {
       const { universe } = saved(game(id)); if (!universe) throw new Error('This game is not on Roblox yet'); if (!key) throw new Error('Save a Roblox API key first'); if (!Number.isInteger(minutes) || minutes < 0 || minutes > 60) throw new Error('Choose between 1 and 60 minutes');
@@ -150,10 +182,11 @@ export function roblox({ db, dataDir, build, changed, animations: motions, untou
     async page(id: number): Promise<RobloxPage> {
       const g = game(id), s = saved(g), from = studioPlace(g), mine = (x: string): Art => ({ id: x, url: x.startsWith('file:') ? `/art/${id}/${x.slice(5)}` : null });
       const out: RobloxPage = { linked: s.universe ? { universe: s.universe, place: s.place! } : null, title: s.title ?? g.name, about: s.about ?? '', icon: s.icon ? mine(s.icon).url : null, iconWait: false, images: (s.images ?? []).map(mine), made: [...gameImages(g.path).map((x) => ({ name: x.name, square: x.square, page: madeForPage(join(g.path, x.path)), url: `/games/${id}/images/${encodeURIComponent(x.name)}` })), ...drawnInChat(id).map((x) => ({ name: x.name, square: x.square, page: x.page, url: `/pasted/${id}/${x.name}` }))], info: null, visibility: null,
-        place: { from: from ? 'studio' : 'files', saved: from ? statSync(from).mtimeMs : null, models: gameModels(g.path).length }, pushed: s.pushed ?? null, online: onlinePlace(g) && { possible: !g.imported || !!from }, key: keyInfo, busy: busy.get(id) ?? '', problem: problem.get(id) ?? '', group: s.group ?? null, animations: motions ? await motions.list(id).catch(() => []) : [], unsent: !!s.universe && (s.title !== undefined || !!s.icon || !!s.images), known: !s.universe };
+        place: { from: from ? 'studio' : 'files', saved: from ? statSync(from).mtimeMs : null, models: gameModels(g.path).length }, pushed: s.pushed ?? null, online: onlinePlace(g) && { possible: !g.imported || !!from, saved: null, may: mayFetch() }, key: keyInfo, busy: busy.get(id) ?? '', problem: problem.get(id) ?? '', group: s.group ?? null, animations: motions ? await motions.list(id).catch(() => []) : [], unsent: !!s.universe && (s.title !== undefined || !!s.icon || !!s.images), known: !s.universe };
       if (!s.universe) return out;
-      const u = s.universe, [info, icon, shown, own, order] = await Promise.all([look(`https://games.roblox.com/v1/games?universeIds=${u}`).then((r) => r.data?.[0]?.id === 0 ? null : r.data?.[0], () => null), look(iconUrl(u), s.sent ? 10_000 : undefined).then((r) => r.data?.[0], () => null),
-        look(`https://thumbnails.roblox.com/v1/games/multiget/thumbnails?universeIds=${u}&countPerUniverse=10&defaults=false&size=768x432&format=Png&isCircular=false`).then((r) => r.data?.[0]?.thumbnails ?? [], () => []), key ? universeOf(u) : null, key ? previews(s.place!).catch(() => null) : null]);
+      const u = s.universe, [info, icon, shown, own, order, last] = await Promise.all([look(`https://games.roblox.com/v1/games?universeIds=${u}`).then((r) => r.data?.[0]?.id === 0 ? null : r.data?.[0], () => null), look(iconUrl(u), s.sent ? 10_000 : undefined).then((r) => r.data?.[0], () => null),
+        look(`https://thumbnails.roblox.com/v1/games/multiget/thumbnails?universeIds=${u}&countPerUniverse=10&defaults=false&size=768x432&format=Png&isCircular=false`).then((r) => r.data?.[0]?.thumbnails ?? [], () => []), key ? universeOf(u) : null, key ? previews(s.place!).catch(() => null) : null, key && out.online ? lastSave(id).catch(() => null) : null]);
+      if (out.online) out.online.saved = last;
       if (info) out.info = { by: info.creator?.name ?? '', players: info.playing ?? 0, visits: info.visits ?? 0, favorites: info.favoritedCount ?? 0, updated: info.updated ?? '' };
       const live = own ? [own.displayName, own.description] : info ? [info.name, info.description] : null;
       out.known = !!live || s.title !== undefined; if (live && s.title === undefined) { out.title = live[0] ?? g.name; out.about = live[1] ?? ''; }
@@ -307,6 +340,22 @@ export function roblox({ db, dataDir, build, changed, animations: motions, untou
         const s = saved(game(id)); line(id, 'Uploading the place'); const v = await call('upload the game', 'POST', `/universes/v1/${s.universe}/places/${s.place}/versions?versionType=Published`, body);
         keep(id, { ...saved(game(id)), pushed: { at: Date.now(), version: v.versionNumber ?? 0 } });
         return s.made && !s.pushed || s.title !== undefined ? sendPage(id, { title: (s.title ?? g.name).slice(0, 50), about: s.about ?? '', icon: s.icon, images: s.images }) : [];
+      });
+    },
+    /** Publishes what the owner last saved in the place on Roblox: that very version, fetched and sent back as published. Nothing from this PC is in it. */
+    pushSaved(id: number, tell: (x: { version: number; was: boolean }) => void = () => {}) {
+      const g = game(id), at = onlinePlace(g); if (!key) throw new Error('Save a Roblox API key first'); if (!at) throw new Error('This game is not built in its place on Roblox'); if (busy.has(id)) throw new Error('This game is already being sent');
+      return work(id, async () => {
+        line(id, 'Looking at what you saved on Roblox'); await this.recheck(id); if (!mayFetch()) throw new Error(FETCH);
+        let v = await newest(id), body: Buffer | undefined; seen.clear(); if (!v) throw new Error('Roblox has no saved version of this game yet. Save it to Roblox in Studio first.');
+        for (let i = 0; !v.live; i++) { // what goes out becomes the newest version, so nothing saved meanwhile may end up behind it
+          line(id, `Fetching version ${v.version}`); body = await placeFile(at.place, v.version); const now: SavedPlace | null = await newest(id); if (!now || now.version === v.version) break;
+          if (i >= 2) throw new Error('Somebody keeps saving the game in Studio, so it was not published. Close it there, then try again.'); v = now;
+        }
+        if (v.live || !body) { tell({ version: v.version, was: true }); return []; }
+        line(id, 'Publishing it'); const r = await call('publish the game', 'POST', `/universes/v1/${at.universe}/places/${at.place}/versions?versionType=Published`, body), version = Number(r.versionNumber) || 0;
+        seen.clear(); keep(id, { ...saved(game(id)), pushed: { at: Date.now(), version } }); tell({ version, was: false });
+        return version > v.version + 1 ? [`The game was saved in Studio while version ${v.version} was being published. That newer save is in Studio's Version History, just before version ${version}.`] : [];
       });
     },
     // ------------------------------------------------------------ key

@@ -107,8 +107,8 @@ process.on('message', async (m: any) => {
 const sharing = shareAccount({ url: cfg.shareUrl, keep: (saved) => { process.send?.({ keep: 'share', saved }); }, changed: () => { send('auth', {}); send('shares', {}); } });
 const shared = uploads({ ask: sharing.ask, user: () => sharing.info().user, models: engine.models, styles: engine.styles, dir: join(cfg.dataDir, 'shared'), changed: () => send('shares', {}) });
 const wrapAsync = <T>(fn: () => T | Promise<T>): Promise<T> => (async () => fn())().catch((e) => { throw e instanceof UserError ? e : new UserError(e.message); });
-const planned = releases({ db, hinders: (id, publish) => onRoblox.hinders(id, publish), busy: (id) => onRoblox.sending(id), publish: (id) => onRoblox.publish(id), restart: (id, o) => onRoblox.restart(id, o), say: (id, text) => engine.tell(id, text), changed: () => send('roblox', {}),
-  fresh: async (id) => { const { pushed, place } = onRoblox.from(id); return (place ?? Number(await git(engine.game(id).path, 'log', '-1', '--format=%ct')) * 1000) > pushed; } });
+const planned = releases({ db, hinders: (id, publish, here) => onRoblox.hinders(id, publish, here), busy: (id) => onRoblox.sending(id), publish: (id, here) => onRoblox.publish(id, here), restart: (id, o) => onRoblox.restart(id, o), say: (id, text) => engine.tell(id, text), changed: () => send('roblox', {}),
+  fresh: (id, here) => onRoblox.fresh(id, here, async () => Number(await git(engine.game(id).path, 'log', '-1', '--format=%ct')) * 1000) });
 /** The desktop app closes itself first, so that nothing is cut off. */
 const power = powerOff({ can: process.platform === 'win32' && !!process.send, resting: () => engine.resting() && !shared.busy() && !imports.busy() && !onRoblox.busy() && !planned.busy() && !((planned.next() ?? Infinity) < Date.now() + 12 * 3_600_000), off: () => process.send!({ powerOff: true }), changed: () => send('poweroff', {}),
   ...(process.env.GAME_MAKER_OFF ? { quiet: 500, countdown: 2500, every: 250 } : {}) }); // for tests, where the PC stays on
@@ -189,7 +189,7 @@ const routes: [string, RegExp, Handler][] = [
   ['POST', /^\/api\/poweroff$/, async (q) => { const b = await body(q); wrap(() => power.set(b.on === true)); return power.info(); }],
   ['GET', /^\/api\/busy$/, () => ({ busy: engine.busy(), importing: imports.busy(), release: planned.next() })],
   ['GET', /^\/api\/games\/(\d+)\/release$/, (_q, _r, id) => planned.get(engine.game(id).id)],
-  ['POST', /^\/api\/games\/(\d+)\/release$/, async (q, _r, id) => { const b = await body(q); engine.game(id); wrap(() => b.cancel === true ? planned.cancel(id) : planned.set(id, b)); return planned.get(id); }],
+  ['POST', /^\/api\/games\/(\d+)\/release$/, async (q, _r, id) => { const b = await body(q); engine.game(id); if (b.publish === true && b.here !== true) await onRoblox.recheck(id); wrap(() => b.cancel === true ? planned.cancel(id) : planned.set(id, b)); return planned.get(id); }],
   ['GET', /^\/api\/games$/, () => db.all('SELECT * FROM games ORDER BY id DESC')],
   ['POST', /^\/api\/games$/, async (q) => {
     const b = await body(q); if (typeof b.name !== 'string') throw new UserError('Give the game a name');
@@ -213,7 +213,7 @@ const routes: [string, RegExp, Handler][] = [
   ['POST', /^\/api\/games\/(\d+)\/roblox\/(link|unlink|save|push|picture|owner|animate)$/, async (q, _r, id, url) => {
     const b = await body(q); try {
       switch (url.pathname.split('/').pop()) {
-        case 'link': await onRoblox.link(id, text(b.link)); break; case 'unlink': onRoblox.unlink(id); planned.cancel(id); break; case 'animate': onRoblox.animate(id, text(b.name)); break; case 'owner': await onRoblox.owner(id, Number.isSafeInteger(b.group) ? b.group : null); break; case 'save': onRoblox.save(id, b); break; case 'push': void onRoblox.push(id, b.replace === true); break;
+        case 'link': await onRoblox.link(id, text(b.link)); break; case 'unlink': onRoblox.unlink(id); planned.cancel(id); break; case 'animate': onRoblox.animate(id, text(b.name)); break; case 'owner': await onRoblox.owner(id, Number.isSafeInteger(b.group) ? b.group : null); break; case 'save': onRoblox.save(id, b); break; case 'push': void (b.saved === true ? onRoblox.pushSaved(id) : onRoblox.push(id, b.replace === true)); break;
         case 'picture': return b.made !== undefined ? onRoblox.addMade(id, text(b.made), b.square === true) : onRoblox.addArt(id, text(b.path), b.square === true);
       } return {};
     } catch (e: any) { throw new UserError(e.message); }
