@@ -19,7 +19,7 @@ import { drawing, IMAGES, imageSize, madeForPage, smaller, type Drawing } from '
 import { bigFiles, keepLarge, LEFT_OUT, leftOut, lostWork, type Large, largeWork, sizeOf, swapLarge } from './leftout.ts';
 import { PLAYERS, PLAYER_NAME, openPlayer, playerNames, readPlayer } from './testplayers.ts';
 import { deskFile, openInStudio, type Desk } from './desk.ts';
-import { shapesOf } from './shapes.ts';
+import { pieces, shapes } from './reading.ts';
 import { changed as changedMap, faultsInWords, findFaults, type Work } from './faults.ts';
 import { driveRoute, LONGEST_DRIVE } from './driving.ts';
 import { testFile } from './testfile.ts';
@@ -44,7 +44,6 @@ import { starterFiles } from './starter.ts';
 import { PLACEMENTS, checkPlacements, describe as describeWorld, placeable, placementsIn, withStandIns, world } from './placing.ts';
 import { SOURCES, cleanTags, gameModels, inParts, modelsBefore, openModels, type GameModel, type Models } from './models.ts';
 import { arrange, goesTo, isPartsFile, partsFile, readParts, whereTo } from './arrange.ts';
-import { readGlb } from './glb.ts';
 import { openStyles, type Style, type Styles } from './styles.ts';
 import type { TrendsApi } from './trends.ts';
 import type { VertexForge } from './vforge.ts';
@@ -1319,7 +1318,7 @@ export class Engine extends EventEmitter {
     const lists = new Set(files.filter((x) => x.status !== 'D' && (isPartsFile(x.path) || /\.glb$/i.test(x.path))).map((x) => x.path.replace(/(\.parts\.json|\.glb)$/i, '.glb')));
     for (const f of lists) { // the list may be new for a model whose large file is not in this copy
       const here = join(dir, f), glb = existsSync(here) ? here : join(this.game(t.game_id).path, f); if (!existsSync(partsFile(here))) continue; if (!existsSync(glb)) throw new Error(`${partsFile(f)} belongs to ${basename(f)}, which does not exist.`);
-      const text = readFileSync(partsFile(here), 'utf8'), name = basename(partsFile(f)), groups = arrange(name, readParts(name, text), readGlb(readFileSync(glb)).pieces); checks.push(`${basename(f, '.glb')} goes into the game in parts: ${whereTo(groups)}`);
+      const text = readFileSync(partsFile(here), 'utf8'), name = basename(partsFile(f)), groups = arrange(name, readParts(name, text), (await pieces(glb, `${sha}:${f}`)).pieces); checks.push(`${basename(f, '.glb')} goes into the game in parts: ${whereTo(groups)}`);
     }
     if (t.role === 'modeler' && checks.length === (same ? 1 : 0)) { // sometimes pictures of models are the whole job
       const made = files.filter((x) => x.status !== 'D' && x.path.startsWith(`${IMAGES}/`)).flatMap((x) => { const size = imageSize(readFileSync(join(dir, x.path))); return size ? [`${basename(x.path)}: ${size[0]} by ${size[1]}`] : []; });
@@ -1595,7 +1594,7 @@ export class Engine extends EventEmitter {
       const files = [...gameModels(dir), ...gameModels(game.path)].filter((f, i, all) => all.findIndex((x) => x.name === f.name) === i), split = files.filter((f) => { try { return inParts(f) && goesTo(f.path); } catch { return false; } }); // a list with a mistake: handing in says so
       const list = placementsIn(dir), placed = files.filter((f) => !split.includes(f) && list.some((p) => p.model === f.name)), shelf = files.filter((f) => !split.includes(f) && !placed.includes(f) && this.missing(game, f)), all = [...placed, ...shelf, ...split], keys = tests.saves.offer(slot, all.map((f) => f.path)), studio = this.d.desk?.folder() ?? null;
       if (list.length || all.length || existsSync(join(game.path, PLACEMENTS))) stands = { url: tests.url, key: tests.saves.key(slot), models: {}, shelf: [], placed: list.flatMap(({ name, model, cf, scale, as }) => { const f = placed.find((x) => x.name === model); return f ? [{ name, model, key: keys.get(f.path)!, cf, scale, as }] : []; }), parts: split.map((f) => ({ name: f.name, file: keys.get(f.path)!, key: f.key, to: goesTo(f.path)! })) };
-      for (const f of all) try { stands!.models[keys.get(f.path)!] = withAssets(shapesOf(studio, f.path, f.key), this.d.cfg.dataDir); if (shelf.includes(f)) stands!.shelf.push({ name: f.name, key: keys.get(f.path)! }); } catch { stands!.placed = stands!.placed.filter((p) => p.model !== f.name); stands!.parts = stands!.parts.filter((p) => p.name !== f.name); } // a broken model: the plugin says so as well
+      for (const f of all) try { stands!.models[keys.get(f.path)!] = withAssets(await shapes(studio, f.path, f.key), this.d.cfg.dataDir); if (shelf.includes(f)) stands!.shelf.push({ name: f.name, key: keys.get(f.path)! }); } catch { stands!.placed = stands!.placed.filter((p) => p.model !== f.name); stands!.parts = stands!.parts.filter((p) => p.name !== f.name); } // a broken model: the plugin says so as well
     } catch { /* handing in says what is wrong with the list */ }
     const maps = await mapChanges(dir), anims = await animations(dir), home = quiet && tests ? { url: tests.url, key: tests.saves.key(slot) } : undefined;
     if (map !== 'copy') { if (found) writeFileSync(`${out}.rbxlx`, xml); if (!stands?.placed.length && !stands?.parts.length && !stands?.shelf.length && !maps.length && !anims.length && !quiet) return { path: `${out}.rbxlx`, saves: found, map, file: own }; writeFileSync(`${out}.luau`, placeScript(placeWork(name, [], [], false, stands, maps, quiet, anims))); return { path: `${out}.rbxlx`, script: `${out}.luau`, saves: found, map, file: own }; }

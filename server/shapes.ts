@@ -21,11 +21,18 @@ export function pngFile(im: Image): Buffer {
 /** What Studio needs to build one model: its pieces, or its parts when it has a list. `folder` is where the shapes lie, or null when they could not be written; then Studio asks for them one by one. */
 export interface Shaped { pieces?: any[]; groups?: any[]; folder: string | null }
 const known = new Map<string, Shaped>();
+function at(studio: string | null, key: string) {
+  const home = studio && existsSync(join(studio, 'content')) ? join(studio, 'content', SHAPES) : null, id = `${home}|${key}`;
+  return { home, id, list: home && join(home, `${key}.json`), remember: (s: Shaped) => { if (known.size > 300) known.clear(); known.set(id, s); return s; } };
+}
+/** The same without reading the model, when its shapes were written before. */
+export function shapesKnown(studio: string | null, key: string): Shaped | undefined {
+  const { id, list, remember } = at(studio, key), old = known.get(id); if (old && (!list || existsSync(list))) { if (list) touch(list); return old; }
+  if (list) try { const s = JSON.parse(readFileSync(list, 'utf8')); touch(list); return remember({ ...s, folder: SHAPES }); } catch { /* not there yet */ }
+}
 /** `studio`: the folder of the Studio that will open the copy. `key`: stands for the .glb and its list. */
 export function shapesOf(studio: string | null, path: string, key: string): Shaped {
-  const home = studio && existsSync(join(studio, 'content')) ? join(studio, 'content', SHAPES) : null, id = `${home}|${key}`, list = home && join(home, `${key}.json`), old = known.get(id); if (old && (!list || existsSync(list))) { if (list) touch(list); return old; }
-  const remember = (s: Shaped) => { if (known.size > 300) known.clear(); known.set(id, s); return s; };
-  if (list) try { const s = JSON.parse(readFileSync(list, 'utf8')); touch(list); return remember({ ...s, folder: SHAPES }); } catch { /* not there yet */ }
+  const { home, list, remember } = at(studio, key), old = shapesKnown(studio, key); if (old) return old;
   const m = readGlb(readFileSync(path)), groups = arranged(path, m.pieces), out = groups ? { groups } : { pieces: m.pieces };
   if (home && list) try {
     mkdirSync(home, { recursive: true }); const put = (name: string, make: () => Buffer) => { const f = join(home, name); if (existsSync(f)) return touch(f); writeFileSync(`${f}.new`, make()); renameSync(`${f}.new`, f); };

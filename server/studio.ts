@@ -10,8 +10,8 @@ import { createServer, type ServerResponse } from 'node:http';
 import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import type { Config } from './config.ts';
 import type { Db, Game } from './db.ts';
-import { arranged, arrangeLuau, goesTo, keyWith, partsText, type Group } from './arrange.ts';
-import { readGlb, type Model } from './glb.ts';
+import { arrangeLuau, goesTo, keyWith, partsText } from './arrange.ts';
+import { part as readPart, pieces } from './reading.ts';
 import * as g from './git.ts';
 import { readPlace, type Item } from './place.ts';
 import { mapChanges, type MapChange } from './mapchange.ts';
@@ -156,12 +156,10 @@ export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; p
     const no = unneeded(id), stands = new Set(v.placed?.map((p) => p.model)), out = v.models.filter((m) => no[m.name] === m.key && !stands.has(m.name));
     return { rev: out.length ? `${v.rev}-${createHash('sha1').update(out.map((m) => m.name + m.key).join()).digest('hex').slice(0, 12)}` : v.rev, models: v.models.filter((m) => !out.includes(m)), out: out.map((m) => m.name) };
   }
-  let opened: { key: string; model: Model & { groups: Group[] | null } } | undefined;
-  async function model(x: Game, key: string) {
-    if (opened?.key === key) return opened.model;
+  /** Reads something of one of the game's models. */
+  async function model<T>(x: Game, key: string, read: (path: string) => Promise<T>) {
     const m = (await version(x)).models.find((y) => y.key === key); if (!m) throw new Error('That model changed in the meantime. Try again.');
-    try { const read = readGlb(readFileSync(m.path)); opened = { key, model: { ...read, groups: arranged(m.path, read.pieces) } }; } catch (e: any) { throw new Error(`${m.name} cannot be added: ${e.message}`); }
-    return opened.model;
+    try { return await read(m.path); } catch (e: any) { throw new Error(`${m.name} cannot be added: ${e.message}`); }
   }
 
   const json = (res: ServerResponse, code: number, v: unknown) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(v)); };
@@ -183,11 +181,10 @@ export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; p
       }
       const key = q.get('key') ?? '', part = q.get('part') ?? '';
       if (url.pathname === '/map') { const m = (await version(x)).maps.find((y) => y.name === q.get('name') && y.key === key); return m ? json(res, 200, { name: m.name, key: m.key, changes: m.changes }) : json(res, 404, { error: 'That map change is no longer the same. Try again.' }); }
-      if (url.pathname === '/model') { const m = await model(x, key); return json(res, 200, m.groups ? { groups: m.groups } : { pieces: m.pieces }); }
+      if (url.pathname === '/model') { const m = await model(x, key, (p) => pieces(p, key)); return json(res, 200, m.groups ? { groups: m.groups } : { pieces: m.pieces }); }
       // Shapes the owner put on Roblox: test copies can use them, so they also show while playing.
       if (url.pathname === '/added') { uploaded(cfg.dataDir).add(q.get('ids') ?? ''); return json(res, 200, { ok: true }); }
-      if (url.pathname === '/mesh') { const m = (await model(x, key)).meshes.get(part); return m ? json(res, 200, m) : json(res, 404, { error: 'No such mesh' }); }
-      if (url.pathname === '/image') { const m = (await model(x, key)).images.get(part); return m ? json(res, 200, { w: m.w, h: m.h, rgba: m.rgba.toString('base64') }) : json(res, 404, { error: 'No such picture' }); }
+      if (url.pathname === '/mesh' || url.pathname === '/image') { const m = await model(x, key, (p) => readPart(p, key, part)); if (m === null) return json(res, 404, { error: `No such ${url.pathname === '/mesh' ? 'mesh' : 'picture'}` }); res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); return void res.end(m); }
       json(res, 404, { error: 'Not found' });
     } catch (e: any) { if (!res.headersSent) json(res, 500, { error: e.message }); else res.destroy(); }
   });

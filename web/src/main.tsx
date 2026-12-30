@@ -978,7 +978,7 @@ function Chat({ s, stream, asks, draft, setDraft, pics, setPics }: { pics: strin
       <div className="composer" {...paste.on}>{a.note}
         {paste.shown}
         <textarea ref={input} aria-label="Message to the orchestrator" rows={Math.min(8, Math.max(2, draft.split('\n').length))} placeholder="Tell the orchestrator what you want. You can paste pictures too." value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={enterSends(send)} />
-        <div className="row"><button className="primary" disabled={a.busy || !(draft.trim() || pics.length)} onClick={send}>Send</button>{s.leadBusy && <button onClick={() => api(`/games/${s.game.id}/chat/stop`, {}).catch(() => {})}>Stop</button>}</div></div>
+        <div className="row"><button className="primary" disabled={a.busy || !(draft.trim() || pics.length)} onClick={send}>{a.busy ? 'Sending…' : 'Send'}</button>{s.leadBusy && <button onClick={() => api(`/games/${s.game.id}/chat/stop`, {}).catch(() => {})}>Stop</button>}</div></div>
     </section>
     <aside className="plan">
       <h2>In progress</h2>

@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { arrangeLuau } from './arrange.ts';
 import type { Item } from './place.ts';
 import { keyOf } from './models.ts';
-import { readGlb, type Model } from './glb.ts';
+import { part as readPart } from './reading.ts';
 import type { Shaped } from './shapes.ts';
 import { capture, playerStores, togetherStores, type Entry, type Stores, type TestPlayer } from './testplayers.ts';
 
@@ -63,7 +63,7 @@ export const slotOf = (game: number, of?: 'player' | { task: number }) => !of ? 
 /** What games saved while they were tried, one file for each set of saves. Only a place made for a test knows the key to it. */
 export function testSaves(dataDir: string, secret: string, changed: () => void = () => {}) {
   const dir = join(dataDir, 'test-data'), path = (id: string) => join(dir, `${id}.json`), key = (id: string) => `${id}.${createHmac('sha256', secret).update(`test-data ${id}`).digest('hex')}`;
-  const who = new Map<string, { id: number; name: string }>(), offered = new Map<string, Map<string, string>>(); let opened: { key: string; model: Model } | undefined; const nexts = new Map<string, { token: string; work: string }>();
+  const who = new Map<string, { id: number; name: string }>(), offered = new Map<string, Map<string, string>>(), nexts = new Map<string, { token: string; work: string }>();
   const write = (id: string, all: Stores) => { mkdirSync(dir, { recursive: true }); writeFileSync(`${path(id)}.new`, JSON.stringify(all)); renameSync(`${path(id)}.new`, path(id)); };
   const read = (id: string): Stores => { try { return JSON.parse(readFileSync(path(id), 'utf8')); } catch { return {}; } };
   return {
@@ -85,9 +85,7 @@ export function testSaves(dataDir: string, secret: string, changed: () => void =
       if (next) { const n = nexts.get(id); if (n?.token !== next) return say(404, { error: 'No such version' }); nexts.delete(id); res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); return void res.end(n.work); }
       if (want) {
         const path = offered.get(id)?.get(want), part = q.get('part') ?? ''; if (!path) return say(404, { error: 'No such model' });
-        try { if (opened?.key !== want) opened = { key: want, model: readGlb(readFileSync(path)) }; } catch (e: any) { return say(422, { error: e.message }); }
-        const { meshes, images } = opened.model, im = images.get(part);
-        return meshes.has(part) ? say(200, meshes.get(part)) : im ? say(200, { w: im.w, h: im.h, rgba: im.rgba.toString('base64') }) : say(404, { error: 'No such part' });
+        try { const text = await readPart(path, want, part); if (text === null) return say(404, { error: 'No such part' }); res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); return void res.end(text); } catch (e: any) { return say(422, { error: e.message }); }
       }
       if (req.method === 'GET') return say(200, { stores: read(id) }); if (req.method !== 'POST') return say(405, { error: 'Unknown request' });
       const parts: Buffer[] = []; let size = 0; for await (const c of req) { size += c.length; if (size > MAX) return say(413, { error: 'Too much at once' }); parts.push(c); }

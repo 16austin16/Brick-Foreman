@@ -57,7 +57,7 @@ function shrink(im: Image, max: number): Image {
 const small = (im: Image): Image => { for (let i = 4; i < im.rgba.length; i++) if (Math.abs(im.rgba[i] - im.rgba[i % 4]) > 3) return im; return { w: 8, h: 8, rgba: Buffer.concat(Array(64).fill(im.rgba.subarray(0, 4))) }; };
 type Table = [/** which channel */ number, (v: number) => number];
 /** Each channel comes from one channel of the picture, so 256 answers are enough for all its pixels. */
-const map = (im: Image, ...f: Table[]): Image => { const rgba = Buffer.alloc(im.rgba.length); f.forEach(([from, g], c) => { const t = Uint8Array.from({ length: 256 }, (_, v) => Math.max(0, Math.min(255, Math.round(g(v))))); for (let i = 0; i < rgba.length; i += 4) rgba[i + c] = t[im.rgba[i + from]]; }); return { ...im, rgba }; };
+const map = (im: Image, ...f: Table[]): Image => { const s = im.rgba, rgba = Buffer.allocUnsafe(s.length), [r, g, b, a] = f.map(([, g]) => Uint8Array.from({ length: 256 }, (_, v) => Math.max(0, Math.min(255, Math.round(g(v)))))), [x, y, z, w] = f.map(([from]) => from); for (let i = 0; i < s.length; i += 4) { rgba[i] = r[s[i + x]]; rgba[i + 1] = g[s[i + y]]; rgba[i + 2] = b[s[i + z]]; rgba[i + 3] = a[s[i + w]]; } return { ...im, rgba }; };
 const grey = (from: number, by: number): Table[] => [...Array<Table>(3).fill([from, (v) => v * by]), [from, () => 255]];
 const toSrgb = (v: number) => v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055, toLinear = (v: number) => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
 
@@ -92,7 +92,7 @@ export function readGlb(b: Buffer): Model {
     const bytes = ({ 5121: 1, 5123: 2, 5125: 4, 5126: 4 } as Record<number, number>)[a.componentType], v = view(a.bufferView), step = j.bufferViews[a.bufferView].byteStride ?? bytes * size, scale = a.normalized ? 1 / (bytes === 1 ? 255 : 65535) : 1;
     if (!bytes) throw new Error('its geometry is stored in a way this app cannot read');
     const one = (o: number) => (a.componentType === 5126 ? v.readFloatLE(o) : bytes === 4 ? v.readUInt32LE(o) : bytes === 2 ? v.readUInt16LE(o) : v[o]) * scale;
-    return Array.from({ length: a.count }, (_, k) => Array.from({ length: size }, (_, c) => one((a.byteOffset ?? 0) + k * step + c * bytes)));
+    const out: number[][] = new Array(a.count), from = a.byteOffset ?? 0; for (let k = 0; k < a.count; k++) { const o = from + k * step, l: number[] = new Array(size); for (let c = 0; c < size; c++) l[c] = one(o + c * bytes); out[k] = l; } return out;
   };
   const pixels = new Map<number, Image>(), images = new Map<string, Image>(), meshes = new Map<string, Mesh>(), pieces: Piece[] = [];
   const texture = (t: any): Image | undefined => {

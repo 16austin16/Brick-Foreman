@@ -40,6 +40,8 @@ A game is a Rojo project with git history. Each task gets its own git worktree i
 
 ## Models that go in as parts
 
+Reading a detailed .glb takes seconds, so the app never does it itself: `server/reading.ts` asks `server/reading-worker.ts`, a program of its own that keeps the last four models.
+
 Test copies: `server/shapes.ts` writes the shapes and textures of a game's models into `content/brick-foreman` of the installed Studio, so they show in Edit and while playing without being on Roblox (unused ones go after two weeks). `server/test-place.luau` puts a version into the copy and keeps a list of how to take it back, so an agent's open window goes on to the next version by itself; if that fails, a new window opens. `server/find-faults.luau` looks for map mistakes, `server/drive-route.luau` drives a car along a route.
 
 `Assets/Models/<Name>/<Name>.parts.json` beside a .glb says which models it becomes: names, folders in ReplicatedStorage or ServerStorage, attributes, Roblox materials and collisions. The format is in the Modeler's instructions in `server/prompts.ts`. Code: `server/arrange.ts` reads and checks it, `server/arrange.luau` builds it, for the plugin and for test copies; tests: `test/studio.test.ts`, `test/studio-scenario.luau`.
