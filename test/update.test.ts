@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 // @ts-ignore plain JavaScript, because Electron loads it as it is
-import { compare, newer, updater } from '../desktop/update.mjs';
+import { compare, newer, newsOf, updater } from '../desktop/update.mjs';
 import { claudeAccount } from '../server/claude.ts';
 import { openDb } from '../server/db.ts';
 
@@ -23,6 +23,12 @@ test('only a newer release that fits is taken', () => {
   assert.equal(v([release('0.2.0-beta.1')], '0.1.0'), null, 'a finished version is not moved to a beta'); assert.equal(v([release('0.0.9')], '0.1.0'), null, 'never back');
   for (const bad of [release('0.2.0', { draft: true }), release('0.2.0', {}, { digest: undefined }), release('0.2.0', {}, { browser_download_url: 'https://example.com/Brick-Foreman-Setup-0.2.0.exe' }), release('0.2.0', {}, { name: 'Other-Setup-0.2.0.exe' }), { draft: false }]) assert.equal(v([bad], '0.1.0'), null);
   assert.equal(newer({ message: 'rate limit' }, '0.1.0'), null);
+});
+test('the notes of every version in between are shown, newest first', async () => {
+  const list = ['0.1.0-beta.1', '0.1.0-beta.3', '0.1.0-beta.2', '0.1.0-beta.4'].map((v) => release(v, { body: `**${v}**\r\n- x` })), v = (l: any, a: string, b: string) => newsOf(l, a, b).map((n: any) => n.version);
+  assert.deepEqual(newsOf(list, '0.1.0-beta.1', '0.1.0-beta.3'), [{ version: '0.1.0-beta.3', text: '**0.1.0-beta.3**\n- x' }, { version: '0.1.0-beta.2', text: '**0.1.0-beta.2**\n- x' }]);
+  assert.deepEqual(v([...list, release('0.1.1', { body: 'y' }), release('0.1.2', { body: 'z', draft: true }), release('0.1.3', { body: null })], '0.1.0', '0.2.0'), ['0.1.1'], 'a finished version hears nothing of betas, drafts or empty notes'); assert.deepEqual(newsOf({ message: 'rate limit' }, '0.1.0', '0.2.0'), []);
+  const d = dir(), exe = Buffer.from('new'), u = updater({ version: '0.1.0-beta.1', dir: d, start: START, changed: () => {}, ask: async (url: string) => String(url).includes('api.github') ? new Response(JSON.stringify([release('0.1.0-beta.2', { body: 'Better' }, { digest: `sha256:${sha(exe)}` })])) : new Response(exe) }); await u.check(); assert.deepEqual([u.info().state, u.info().news], ['ready', [{ version: '0.1.0-beta.2', text: 'Better' }]]);
 });
 test('an update is downloaded, checked, kept over a restart, and never used when it is damaged', async () => {
   const d = join(dir(), 'updates'), exe = Buffer.alloc(300_000, 'new version'), seen: string[] = []; let list: any[] = [], status = 200, body = exe, loads = 0;

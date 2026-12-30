@@ -9,6 +9,7 @@ A Windows app for making Roblox games with a team of AI agents. You talk to an o
 ## What it does
 
 - **Orchestrator:** describe your game in a chat, paste pictures, and answer its questions by clicking a card. It can change work that is still waiting, pause agents for you, and correct a line in your notes after you agree.
+- **Reminders:** tell the orchestrator about a deadline and it reminds you in time, with a Windows notification while the app is open.
 - **Saved data:** if you allow it, the orchestrator can look at one thing your published game saved, such as a list of notes from your admin menu. It asks once for each data store. It can also change something there, such as ticking off a note: you see the old and new values first, agree each time, and can bring the old version back.
 - **Agents:** see what each one is doing, step by step. Message, stop or resume them. Make your own kinds, such as four car modelers on a stronger model.
 - **Review:** look at finished work, with 3D models you can turn and code shown as changes. Approve it, deny it, or ask for a change. An optional reviewer agent checks it for bugs first. Agents add pictures and short videos from the game, also at phone size.

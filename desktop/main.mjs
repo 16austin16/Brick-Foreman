@@ -36,6 +36,7 @@ function startServer() {
     server.on('message', (m) => { if (m.port) ok(m.port);
       if (m.keep === 'share') { if (m.saved === null) rmSync(passFile, { force: true }); else if (safeStorage.isEncryptionAvailable()) writeFileSync(passFile, safeStorage.encryptString(m.saved)); }
       if (m.powerOff === true) void leaveFor?.();
+      if (m.note) { if (process.env.GAME_MAKER_NOTED) writeFileSync(process.env.GAME_MAKER_NOTED, JSON.stringify(m.note)); /* for tests */ else { const w = BrowserWindow.getAllWindows()[0], n = new Notification({ title: String(m.note.title), body: String(m.note.body) }); n.on('click', () => { if (!w || w.isDestroyed()) return; if (w.isMinimized()) w.restore(); w.show(); w.focus(); }); n.show(); if (w && !w.isDestroyed() && !w.isFocused()) w.flashFrame(true); } }
       if (typeof m.show === 'string') shell.showItemInFolder(m.show);
       if (typeof m.browse === 'string' && /^(https:\/\/|http:\/\/(127\.0\.0\.1|localhost):)/.test(m.browse)) { if (process.env.GAME_MAKER_BROWSED) writeFileSync(process.env.GAME_MAKER_BROWSED, m.browse); /* for tests */ else shell.openExternal(m.browse); }
       if (m.draw) draw(m.job).then((data) => ({ data }), (e) => ({ error: e.message })).then((r) => { if (server.connected) server.send({ drawn: m.draw, ...r }); }); if (m.keyAnswer) { answers.get(m.keyAnswer)?.(m.error); answers.delete(m.keyAnswer); } });
@@ -77,7 +78,7 @@ async function start() {
   const near = /^http:\/\/127\.0\.0\.1:\d+\//.exec(process.env.GAME_MAKER_UPDATES ?? '')?.[0];
   const updates = installed ? updater({ version: app.getVersion(), dir: join(data, 'updates'), changed: (now) => { if (!win.isDestroyed()) win.webContents.send('update', now); }, ...(near ? { feed: process.env.GAME_MAKER_UPDATES, start: near } : {}) }) : null;
   if (updates) { setTimeout(() => void updates.check(), near ? 0 : 10_000); setInterval(() => void updates.check(), 4 * 3_600_000); }
-  ipcMain.handle('update', (e) => ours(e) ? updates?.info() ?? { state: 'off', version: app.getVersion(), next: '', percent: null, error: '' } : null);
+  ipcMain.handle('update', (e) => ours(e) ? updates?.info() ?? { state: 'off', version: app.getVersion(), next: '', percent: null, error: '', news: [] } : null);
   ipcMain.handle('check-update', (e) => { if (ours(e)) void updates?.check(); });
   ipcMain.handle('install-update', (e) => { if (ours(e) && updates?.info().state === 'ready') void leave(true); });
   let asked = 0;

@@ -21,22 +21,26 @@ export function newer(releases, version, start = `${REPO}/releases/download/`) {
   }
   return best;
 }
+/** What the releases after this version up to that one say about themselves, newest first. */
+export function newsOf(releases, version, upTo) {
+  return (Array.isArray(releases) ? releases : []).flatMap((r) => { const v = r.draft ? undefined : (r.assets ?? []).map((a) => FILE.exec(a.name)?.[1]).find(Boolean), text = typeof r.body === 'string' ? r.body.replace(/\r/g, '').trim().slice(0, 20_000) : ''; return v && text && compare(v, version) > 0 && compare(v, upTo) <= 0 && (!v.includes('-') || version.includes('-')) ? [{ version: v, text }] : []; }).sort((a, b) => compare(b.version, a.version));
+}
 const sum = (file) => new Promise((ok, no) => { const h = createHash('sha256'); createReadStream(file).on('data', (d) => h.update(d)).on('error', no).on('end', () => ok(h.digest('hex'))); });
 
 /** state: idle (nothing looked for yet), looking, newest, loading, ready, failed. */
 export function updater({ version, dir, changed, feed = FEED, start, ask = fetch }) {
-  let now = { state: 'idle', version, next: '', percent: null, error: '' }, busy = null, ready = null;
+  let now = { state: 'idle', version, next: '', percent: null, error: '', news: [] }, busy = null, ready = null;
   const set = (x) => { now = { ...now, ...x }; changed(now); };
   async function look() {
     if (!ready) set({ state: 'looking', error: '' });
     const res = await ask(feed, { headers: { 'User-Agent': 'brick-foreman', Accept: 'application/vnd.github+json' }, signal: AbortSignal.timeout(20_000) });
     if (!res.ok) throw new Error(res.status === 404 ? 'there are no releases to see' : `GitHub answered ${res.status}`);
-    const got = newer(await res.json(), version, start), file = got && join(dir, got.name);
+    const list = await res.json(), got = newer(list, version, start), news = got ? newsOf(list, version, got.version) : [], file = got && join(dir, got.name);
     if (existsSync(dir)) for (const f of readdirSync(dir)) if (f !== got?.name) rmSync(join(dir, f), { force: true }); // older ones, and halves of a download
-    if (!got) { ready = null; return set({ state: 'newest', next: '' }); }
+    if (!got) { ready = null; return set({ state: 'newest', next: '', news }); }
     if (ready?.version === got.version && existsSync(file)) return;
-    if (existsSync(file) && await sum(file) === got.sha256) { ready = { ...got, file }; return set({ state: 'ready', next: got.version, percent: null }); }
-    ready = null; set({ state: 'loading', next: got.version, percent: 0 }); mkdirSync(dir, { recursive: true });
+    if (existsSync(file) && await sum(file) === got.sha256) { ready = { ...got, file }; return set({ state: 'ready', next: got.version, percent: null, news }); }
+    ready = null; set({ state: 'loading', next: got.version, percent: 0, news }); mkdirSync(dir, { recursive: true });
     const part = `${file}.part`, r = await ask(got.url); if (!r.ok || !r.body) throw new Error(`GitHub answered ${r.status}`);
     const size = Number(r.headers.get('content-length')) || 0, out = createWriteStream(part), h = createHash('sha256'); let done = 0, broken = null; out.on('error', (e) => { broken = e; });
     for await (const c of r.body) { if (broken) break; h.update(c); done += c.length; if (!out.write(c)) await once(out, 'drain').catch(() => {}); const percent = size ? Math.floor(done / size * 100) : null; if (percent !== now.percent) set({ percent }); }

@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { after, describe, test } from 'node:test';
+import { reminders } from '../server/reminders.ts';
 import { programSignIn, type SignIn } from '../server/auth.ts';
 import { claudeAccount, older } from '../server/claude.ts';
 import { loadConfig } from '../server/config.ts';
@@ -797,6 +798,13 @@ test('a Reviewer that fails, is stopped or is cut off by closing the app never b
   x.engine.setSettings({ review: true }); hang = true; const d = x.add(game.id, 'D'); await checking(d); const again = new Engine({ cfg: x.cfg, db: (x.engine as any).d.db, runner: (() => {}) as any, trends: {} as any, vf: {} as any }); assert.equal(again.task(d).status, 'review'); x.engine.stop(d); await x.until(d, 'review');
 });
 
+test('the orchestrator sets, lists and removes reminders of its own game, and the state says what runs it', async () => {
+  const x = setup(async () => {}), said: string[] = []; (x.engine as any).d.remind = reminders({ db: x.db, say: (_id, t) => said.push(t), show: () => {}, changed: () => {} }); const { id } = await x.engine.createGame('Clock'), other = await x.engine.createGame('Other'); x.engine.chat(id, 'hi'); x.engine.chat(other.id, 'hi');
+  const tool = async (i: number, n: string, a: any = {}) => String(await x.runs[i].tools.find((t) => t.name === n)!.run(a));
+  assert.match(await tool(0, 'list_reminders'), /^It is \w+day, .* now\.\nNo reminders are set\.$/); assert.match(await tool(0, 'set_reminder', { text: 'Ship it', in_minutes: 90 }), /^Reminder 1 is set for .* It is .* now\.$/); assert.match(await tool(0, 'list_reminders'), /\n1: .*: Ship it$/); assert.match(await tool(1, 'list_reminders'), /No reminders/);
+  await assert.rejects(tool(0, 'set_reminder', { text: 'x' }), /either/); await assert.rejects(tool(0, 'set_reminder', { text: 'x', at: '2020-01-01 10:00' }), /time is over\. It is/); await assert.rejects(tool(1, 'remove_reminder', { id: 1 }), /no reminder 1/); assert.equal(await tool(0, 'remove_reminder', { id: 1 }), 'Removed: Ship it');
+  assert.deepEqual(x.engine.state(id).leadOn, { provider: x.engine.settings.get().ai.orchestrator.provider, model: x.engine.settings.get().ai.orchestrator.model });
+});
 test('a test save is gone after the approval unless it is to stay, and the orchestrator can remove saves', async () => {
   let mine: Record<string, object> = {}; const save = (about: string, more = {}) => ({ about, ...more, saves: [{ store: 'P', key: '{player}', value: 1 }] }), x = setup(async (o, use) => { if (o.tools.some((t) => t.name === 'submit_for_review')) { write(o, `${basename(o.cwd)}.txt`, String(Math.random())); for (const [n, v] of Object.entries(mine)) write(o, `Assets/TestPlayers/${n}.json`, JSON.stringify(v)); await use('submit_for_review', SUB); } });
   const game = await x.engine.createGame('Saves'), id = game.id; x.engine.chat(id, 'hi'); const tool = async (n: string, a: any = {}) => String(await x.runs[0].tools.find((t) => t.name === n)!.run(a)), names = () => x.engine.gamePlayers(id).map((p) => p.name), go = async (saves: typeof mine) => { mine = saves; const t = x.add(id, 'T'); await x.until(t, 'review'); return t; };

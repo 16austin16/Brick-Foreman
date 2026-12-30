@@ -27,6 +27,7 @@ import { CLAUDE_MODELS, MAX_AGENTS, type Model, type Provider } from './settings
 import { studio } from './studio.ts';
 import { trends } from './trends.ts';
 import type { PlanLimit } from './usage.ts';
+import { reminders } from './reminders.ts';
 import { releases } from './releases.ts';
 import { powerOff } from './poweroff.ts';
 import { preload } from './preload.ts';
@@ -46,7 +47,8 @@ const drawings = new Map<number, (m: { data?: string; error?: string }) => void>
 const draw = process.send && ((job: Drawing) => new Promise<Buffer>((ok, no) => { const id = ++drawn, late = setTimeout(() => { drawings.delete(id); no(new Error('The drawing took too long. Try again.')); }, 60_000); drawings.set(id, (m) => { clearTimeout(late); drawings.delete(id); if (m.data) ok(Buffer.from(m.data, 'base64')); else no(new Error(m.error ?? 'It could not be drawn')); }); process.send!({ draw: id, job }); }));
 // A plan only: an API key costs money for every run, so nothing moves to one by itself.
 const standby = (p: Provider) => p === 'codex' ? accounts.codex.info().state === 'in' : accounts.claude.info().state === 'in' && !accounts.claude.info().payPerUse;
-const engine = new Engine({ standby, paint: codexPainter(() => codexProgram(cfg.dataDir), () => codexEnv(cfg.dataDir)), cfg, db, desk, draw, photos: photoSearch(), plan: async (p) => (await planLimits(p))?.list ?? null, store: (id, fresh) => onRoblox.store(id, fresh), page: { read: (id) => onRoblox.page(id), picture: (id, url) => onRoblox.picture(id, url), planned: (id) => planned.get(id) }, online: (id, patience) => onRoblox.copy(id, patience), sell: (id, x) => onRoblox.sell(id, x), numbers: (id) => onRoblox.numbers(id), saved: (id, what) => onRoblox.read(id, what), entry: (id, what) => onRoblox.entry(id, what, true), save: (id, what, was, value) => onRoblox.write(id, what, was, value), sellIcon: (id, name) => onRoblox.addMade(id, name, true), runner: claudeRunner(() => accounts.claude.program()), codex: codexRunner(() => codexProgram(cfg.dataDir), () => codexEnv(cfg.dataDir)), trends: charts, vf: vertexForge(cfg.vertexForge.port, () => made3d.mcpServer()), vfServer: () => made3d.mcpServer(), get tests() { return studioSync.tests; }, blender: (keep) => { const exe = made3d.blender(); if (!exe) throw new Error('Blender was not found. Get it or choose its folder in Settings, then press Resume.'); return openBlender(exe, join(cfg.dataDir, 'tools'), keep); }, get rojo() { return made3d.rojo(); },
+const remind = reminders({ db, say: (id, text) => engine.tell(id, text), show: (title, body) => process.send?.({ note: { title, body } }), changed: () => send('reminders', {}) });
+const engine = new Engine({ remind, standby, paint: codexPainter(() => codexProgram(cfg.dataDir), () => codexEnv(cfg.dataDir)), cfg, db, desk, draw, photos: photoSearch(), plan: async (p) => (await planLimits(p))?.list ?? null, store: (id, fresh) => onRoblox.store(id, fresh), page: { read: (id) => onRoblox.page(id), picture: (id, url) => onRoblox.picture(id, url), planned: (id) => planned.get(id) }, online: (id, patience) => onRoblox.copy(id, patience), sell: (id, x) => onRoblox.sell(id, x), numbers: (id) => onRoblox.numbers(id), saved: (id, what) => onRoblox.read(id, what), entry: (id, what) => onRoblox.entry(id, what, true), save: (id, what, was, value) => onRoblox.write(id, what, was, value), sellIcon: (id, name) => onRoblox.addMade(id, name, true), runner: claudeRunner(() => accounts.claude.program()), codex: codexRunner(() => codexProgram(cfg.dataDir), () => codexEnv(cfg.dataDir)), trends: charts, vf: vertexForge(cfg.vertexForge.port, () => made3d.mcpServer()), vfServer: () => made3d.mcpServer(), get tests() { return studioSync.tests; }, blender: (keep) => { const exe = made3d.blender(); if (!exe) throw new Error('Blender was not found. Get it or choose its folder in Settings, then press Resume.'); return openBlender(exe, join(cfg.dataDir, 'tools'), keep); }, get rojo() { return made3d.rojo(); },
   models: () => ({ claude: accounts.claude.info().state === 'in' ? claudeList : [], codex: accounts.codex.info().state === 'in' ? codexList : [] }) });
 
 const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.glb': 'model/gltf-binary', '.mp4': 'video/mp4' };
@@ -189,6 +191,8 @@ const routes: [string, RegExp, Handler][] = [
   ['POST', /^\/api\/studio\/free$/, async (q) => { const { task } = await body(q); engine.freeStudio(typeof task === 'number' ? task : undefined); return {}; }],
   ['GET', /^\/api\/poweroff$/, () => power.info()],
   ['POST', /^\/api\/poweroff$/, async (q) => { const b = await body(q); wrap(() => power.set(b.on === true)); return power.info(); }],
+  ['GET', /^\/api\/reminders$/, () => remind.all()],
+  ['POST', /^\/api\/reminders\/(\d+)$/, async (q, _r, id) => { const b = await body(q); wrap(() => { if (b.minutes === undefined) remind.remove(id); else remind.again(id, b.minutes); }); return remind.all(); }],
   ['GET', /^\/api\/busy$/, () => ({ busy: engine.busy(), importing: imports.busy(), release: planned.next() })],
   ['GET', /^\/api\/games\/(\d+)\/release$/, (_q, _r, id) => planned.get(engine.game(id).id)],
   ['POST', /^\/api\/games\/(\d+)\/release$/, async (q, _r, id) => { const b = await body(q); engine.game(id); if (b.publish === true && b.here !== true) await onRoblox.recheck(id); wrap(() => b.cancel === true ? planned.cancel(id) : planned.set(id, b)); return planned.get(id); }],
@@ -316,9 +320,9 @@ server.listen(cfg.port, '127.0.0.1', () => {
   const { port } = server.address() as { port: number };
   own.add(`localhost:${port}`).add(`127.0.0.1:${port}`);
   if (process.send) process.send({ port }); else console.log(`Brick Foreman: http://localhost:${port}`);
-  engine.oldDrawings(); engine.oldVideos(); engine.wake(); planned.start(); void studioSync.start(); void studioSync.lookBack(); engine.tick(); accounts.claude.check(); accounts.codex.check(); if (!process.send) void sharing.check();
+  engine.oldDrawings(); engine.oldVideos(); engine.wake(); planned.start(); remind.start(); void studioSync.start(); void studioSync.lookBack(); engine.tick(); accounts.claude.check(); accounts.codex.check(); if (!process.send) void sharing.check();
 });
 let closing = false;
-const close = () => { if (closing) return; closing = true; planned.stop(); sharing.stop(); accounts.claude.stop(); ahead.stop(); studioSync.stop(); engine.shutdown(); const t0 = Date.now(); setInterval(() => { if (engine.idle() || Date.now() - t0 > 6000) process.exit(0); }, 100); };
+const close = () => { if (closing) return; closing = true; planned.stop(); remind.stop(); sharing.stop(); accounts.claude.stop(); ahead.stop(); studioSync.stop(); engine.shutdown(); const t0 = Date.now(); setInterval(() => { if (engine.idle() || Date.now() - t0 > 6000) process.exit(0); }, 100); };
 for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(s, close);
 process.on('disconnect', close); // the desktop window closed, or crashed

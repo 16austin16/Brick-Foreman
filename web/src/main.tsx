@@ -2,7 +2,7 @@ import { tableAt, type Table } from './table.ts';
 import type { Difference } from '../../server/savedata.ts';
 import { Fragment, lazy, StrictMode, Suspense, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { api, deskOf, type PowerOff, type Release, type Releases, sendPicture, num, ROLE, span, STATUS, statusOf, useLoad, useStream, type AgentEvent, type Account, type ClaudeInfo, type ShareInfo, type Game, type Kind, type LiveTask, type Model, type Modeling, type ProgramInfo, type Tool, type Provider, type Settings, type Study, type Style, type SavedModel, type Look, type Progress, type SessionInfo, type Parcel, type Sending, type Shared, type Shares, type PublicPage, type Person, type GameItem, type RobloxPage, type Art, type Owners, type Who, type Ai, type Question, type Review, type ReviewFile, type State, type TrendGame, type Trends, type PlanLimit, type Usage, type UsageRow, type Store, type ForSale, type History, type RulePlan, type SellRow } from './api.ts';
+import { api, deskOf, type PowerOff, type Release, type Releases, type Reminder, sendPicture, num, ROLE, span, STATUS, statusOf, useLoad, useStream, type AgentEvent, type Account, type ClaudeInfo, type ShareInfo, type Game, type Kind, type LiveTask, type Model, type Modeling, type ProgramInfo, type Tool, type Provider, type Settings, type Study, type Style, type SavedModel, type Look, type Progress, type SessionInfo, type Parcel, type Sending, type Shared, type Shares, type PublicPage, type Person, type GameItem, type RobloxPage, type Art, type Owners, type Who, type Ai, type Question, type Review, type ReviewFile, type State, type TrendGame, type Trends, type PlanLimit, type Usage, type UsageRow, type Store, type ForSale, type History, type RulePlan, type SellRow } from './api.ts';
 import { slug } from '../../server/slug.ts';
 import type { LineId } from '../../server/numbers.ts';
 import type { NumbersPage } from '../../server/roblox.ts';
@@ -92,10 +92,10 @@ function App() {
         <button className="quiet" onClick={() => setCreating(true)}>New game</button>
       </div>
       <nav aria-label="Screens">{PAGES.map(([p, label]) => <a key={p} href={`#${p}`} aria-current={route.page === p ? 'page' : undefined} onClick={() => setCreating(false)}><span>{label}</span>{badge[p]}</a>)}</nav>
-      <div className="side-foot">{s && <><OpenGame key={id} id={id!} place={place} noMap={() => setOnline(true)}><StudioLine id={id!} s={studio.data} there={builtOnline(s.game)} online={() => setOnline(true)} /></OpenGame>{place.note}</>}<UsageRing accounts={auth.data} /></div>
+      <div className="side-foot">{s && <><OpenGame key={id} id={id!} place={place} noMap={() => setOnline(true)}><StudioLine id={id!} s={studio.data} there={builtOnline(s.game)} online={() => setOnline(true)} /></OpenGame>{place.note}</>}<UsageRing accounts={auth.data} lead={s?.leadOn ?? set.data.ai.orchestrator} /></div>
     </header>
     <main>
-      <UpdateBar /><BuilderBar /><PowerBar /><SignInBar accounts={auth.data} set={set.data} />{st.data?.paused.map((p) => <PausedBar key={p.provider + p.only} p={p} />)}
+      <ReminderBar game={id} /><UpdateBar /><BuilderBar /><PowerBar /><SignInBar accounts={auth.data} set={set.data} />{st.data?.paused.map((p) => <PausedBar key={p.provider + p.only} p={p} />)}
       {lost && <p className="lost" role="status">The app is not responding. If this stays, close it and open it again.</p>}
       {(games.error || st.error) && <p className="error pad">{games.error || st.error}</p>}
       {!creating && route.page === 'trends' ? <TrendsPage onUse={(t) => { setDraft(t); go('chat'); }} />
@@ -176,16 +176,33 @@ function SignInBar({ accounts, set }: { accounts: Accounts; set: SettingsData })
   return <>{out.map((p) => <section key={p} className="signin" role="status" aria-label={`${PLAN[p]} sign-in`}><p><strong>{p === 'claude' ? claudeTrouble[accounts.claude.state] : 'You are not signed in to ChatGPT.'}</strong> The orchestrator and agents need it to work.</p>
     {p === 'codex' ? <AccountAction p={p} a={accounts.codex} main /> : accounts.claude.mode === 'key' ? <a className="button primary" href="#settings/accounts">Open Settings</a> : <ClaudeAction a={accounts.claude} main />}</section>)}</>;
 }
-interface Update { state: 'off' | 'idle' | 'looking' | 'newest' | 'loading' | 'ready' | 'failed'; version: string; next: string; percent: number | null; error: string }
+interface Update { state: 'off' | 'idle' | 'looking' | 'newest' | 'loading' | 'ready' | 'failed'; version: string; next: string; percent: number | null; error: string; /** What the versions since this one bring, newest first. */ news: { version: string; text: string }[] }
 /** What the desktop app says about its own version. Null in a browser. */
 function useUpdate() {
   const [u, setU] = useState<Update | null>(null);
   useEffect(() => { const d = window.desktop; if (!d?.update) return; void d.update().then(setU); return d.onUpdate(setU); }, []);
   return u;
 }
+/** The patch notes of the versions that are new. */
+function News({ news, open }: { news: Update['news']; open?: boolean }) {
+  if (!news.length) return null;
+  return <details className="news" open={open}><summary>What's new</summary><div tabIndex={0} role="group" aria-label="What's new">{news.map((n) => <Fragment key={n.version}>{news.length > 1 && <h3>{n.version}</h3>}<Rich text={n.text} /></Fragment>)}</div></details>;
+}
+const useReminders = () => { const l = useLoad<Reminder[]>(() => api('/reminders'), 'reminders'); useStream((k) => { if (k === 'reminders' || k === 'open') l.reload(); }); return l.data ?? []; };
+/** What was due, until the owner says they saw it. */
+function ReminderBar({ game }: { game: number | null }) {
+  const a = useAct(), due = useReminders().filter((r) => r.fired !== null); if (!due.length) return null;
+  return <>{due.map((r) => <section key={r.id} className="signin" role="status" aria-label="Reminder"><p><strong>Reminder{r.game_id !== game && ` for ${r.name}`}:</strong> {r.text} <span className="muted small">Set for {when(r.at)}</span></p>
+    <div className="row"><button className="primary" disabled={a.busy} onClick={() => a.act(() => api(`/reminders/${r.id}`, {}))}>Done</button><button disabled={a.busy} onClick={() => a.act(() => api(`/reminders/${r.id}`, { minutes: 60 }))}>Again in an hour</button></div></section>)}{a.note}</>;
+}
+/** What the orchestrator will remind the owner of in this game. */
+function ReminderList({ game }: { game: number }) {
+  const a = useAct(), list = useReminders().filter((r) => r.game_id === game && r.fired === null); if (!list.length) return a.note;
+  return <><h2>Reminders</h2><ul className="decisions">{list.map((r) => <li key={r.id}><span>{r.text}<small className="muted"> {when(r.at)}</small></span><button className="quiet" disabled={a.busy} aria-label={`Remove reminder: ${r.text}`} title="Remove this reminder" onClick={() => a.act(() => api(`/reminders/${r.id}`, {}))}><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 2l8 8M10 2l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg></button></li>)}</ul>{a.note}</>;
+}
 function UpdateBar() {
   const u = useUpdate(), [later, setLater] = useState(''); if (u?.state !== 'ready' || later === u.next) return null;
-  return <section className="signin" role="status" aria-label="Update"><p><strong>Brick Foreman {u.next} is ready.</strong> It is installed when you close the app.</p><div className="row"><button className="primary" onClick={() => void window.desktop!.installUpdate()}>Restart now</button><button onClick={() => setLater(u.next)}>Later</button></div></section>;
+  return <section className="signin update" role="status" aria-label="Update"><div><p><strong>Brick Foreman {u.next} is ready.</strong> It is installed when you close the app.</p><News news={u.news} open /></div><div className="row"><button className="primary" onClick={() => void window.desktop!.installUpdate()}>Restart now</button><button onClick={() => setLater(u.next)}>Later</button></div></section>;
 }
 const useBuilder = () => { const l = useLoad<Record<Tool, ProgramInfo>>(() => api('/programs'), 'programs'); useStream((k) => { if (k === 'programs' || k === 'open') l.reload(); }); return l.data?.rojo; };
 /** Without Rojo no game can be built, so the app fetches it and says so until it is there. */
@@ -197,7 +214,7 @@ function BuilderBar() {
 const ISSUES = 'https://github.com/16austin16/Brick-Foreman/issues/new/choose';
 function AboutSection() {
   const u = useUpdate(), rojo = useBuilder(), says: Record<Update['state'], string> = { off: 'This copy was built from the source code, so it does not update itself.', idle: 'New versions are downloaded by themselves and installed when you close the app.', looking: 'Looking for a new version…', newest: 'This is the newest version.', loading: `Downloading ${u?.next}${u?.percent != null ? `, ${u.percent}%` : ''}…`, ready: `Version ${u?.next} is ready. It is installed when you close the app.`, failed: `Could not look for a new version: ${u?.error}.` };
-  return <><section><h2>Brick Foreman</h2>{u && <div className="set-row"><div><strong>Version {u.version}</strong><p className="muted" role="status">{says[u.state]}</p></div>
+  return <><section><h2>Brick Foreman</h2>{u && <div className="set-row"><div><strong>Version {u.version}</strong><p className="muted" role="status">{says[u.state]}</p><News news={u.news} /></div>
     {u.state === 'ready' ? <button className="primary" onClick={() => void window.desktop!.installUpdate()}>Restart now</button> : u.state !== 'off' && <button disabled={['looking', 'loading'].includes(u.state)} onClick={() => void window.desktop!.checkUpdate()}>Check now</button>}</div>}
     {rojo && <div className="set-row"><div><strong>Rojo{rojo.version && ` ${rojo.version}`}</strong><p className="muted" title={rojo.folder}>{rojo.state === 'ready' ? 'Builds your games into Roblox places. If you have none of your own, the app downloads one.' : 'Builds your games into Roblox places. It is not here yet.'}</p></div></div>}</section>
     <section><h2>Problems and ideas</h2><div className="set-row"><div><strong>Tell us on GitHub</strong><p className="muted">Report something that does not work, or suggest something new. It needs a free GitHub account, and everybody can read it.</p></div><a className="button" href={ISSUES} target="_blank" rel="noreferrer">Open the Issues page</a></div></section></>;
@@ -576,18 +593,18 @@ function usePlans(accounts: Accounts) {
   const c = onPlan(accounts.claude), x = accounts.codex.state === 'in', a = useLoad<Limits>(c ? () => api('/usage/limits?who=claude') : null, c), b = useLoad<Limits>(x ? () => api('/usage/limits?who=codex') : null, x), ra = a.reload, rb = b.reload;
   return { reload: useCallback(() => { ra(); rb(); }, [ra, rb]), list: PLANS.map((p, i) => ({ ...p, on: i ? x : c, data: (i ? b : a).data, error: (i ? b : a).error })).filter((p) => p.on && !(p.data && !p.data.list.length)) }; // no limits: an API key
 }
-/** The small ring at the bottom left: how full the fullest limit of any plan is. A click shows them all. */
-function UsageRing({ accounts }: { accounts: Accounts }) {
-  const { list, reload } = usePlans(accounts), [open, setOpen] = useState(false), box = useRef<HTMLDivElement>(null);
+/** The small ring at the bottom left: how full the plan is that the orchestrator runs on, by its fullest limit. A click shows every plan. */
+function UsageRing({ accounts, lead }: { accounts: Accounts; lead: { provider: Provider; model: string } }) {
+  const { list: plans, reload } = usePlans(accounts), [open, setOpen] = useState(false), box = useRef<HTMLDivElement>(null);
   useStream((k) => { if (k === 'usage' || k === 'open') reload(); });
   // Asking starts Claude Code or Codex for a moment, so not too often, and not while nobody looks.
   useEffect(() => { const t = setInterval(() => { if (!document.hidden) reload(); }, 5 * 60_000); return () => clearInterval(t); }, [reload]);
   useEffect(() => { if (!open) return; reload(); const off = (e: PointerEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false); }; addEventListener('pointerdown', off); return () => removeEventListener('pointerdown', off); }, [open, reload]);
-  if (!list.length) return null;
-  const top = list.flatMap((p) => p.data?.list.map((x) => ({ ...x, plan: p.name })) ?? []).reduce<(PlanLimit & { plan: string }) | null>((a, x) => !a || x.percent > a.percent ? x : a, null), text = top ? `${top.plan} plan: ${Math.round(top.percent)}% used (${top.name.toLowerCase()})` : 'Plan usage';
+  if (!plans.length) return null; const own = plans.find((p) => p.who === lead.provider), list = own ? [own, ...plans.filter((p) => p !== own)] : plans, counts = (x: PlanLimit) => { const one = /(?:^|, )([^,]+) only$/.exec(x.name)?.[1]; return !one || lead.model.toLowerCase().includes(one.toLowerCase()); }; // a limit of one model counts when the orchestrator uses that one
+  const top = (own ? [{ ...own, data: own.data && { ...own.data, list: own.data.list.filter(counts) } }] : list).flatMap((p) => p.data?.list.map((x) => ({ ...x, plan: p.name })) ?? []).reduce<(PlanLimit & { plan: string }) | null>((a, x) => !a || x.percent > a.percent ? x : a, null), text = top ? `${own ? 'Orchestrator, ' : ''}${top.plan} plan: ${Math.round(top.percent)}% used (${top.name.toLowerCase()})` : 'Plan usage';
   return <div className="ring-box" ref={box} onKeyDown={(e) => { if (e.key === 'Escape' && open) { setOpen(false); box.current?.querySelector('button')?.focus(); } }}>
     <button className={`ring ${top ? level(top.percent) : ''}`} aria-expanded={open} aria-label={text} title={open ? undefined : text} onClick={() => setOpen(!open)}><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5" />{top && top.percent > 0 && <circle className="used" cx="10" cy="10" r="7.5" pathLength={100} strokeDasharray={`${Math.min(100, Math.max(3, top.percent))} 100`} transform="rotate(-90 10 10)" />}</svg></button>
-    {open && <div className="ring-pop" role="group" aria-label="Your plans">{list.map((p) => <Fragment key={p.who}><strong>Your {p.name} plan</strong>{p.data ? <LimitBars list={p.data.list} /> : <p>{p.error || `Asking ${p.asks}…`}</p>}</Fragment>)}<a href="#usage" onClick={() => setOpen(false)}>Open Usage</a></div>}</div>;
+    {open && <div className="ring-pop" role="group" aria-label="Your plans">{list.map((p) => <Fragment key={p.who}><strong>Your {p.name} plan{p === own && <span className="muted small"> runs the orchestrator</span>}</strong>{p.data ? <LimitBars list={p.data.list} /> : <p>{p.error || `Asking ${p.asks}…`}</p>}</Fragment>)}<a href="#usage" onClick={() => setOpen(false)}>Open Usage</a></div>}</div>;
 }
 function PlanLimits({ accounts }: { accounts: Accounts }) {
   const { list, reload } = usePlans(accounts), c = accounts.claude;
@@ -996,6 +1013,7 @@ function Chat({ s, stream, asks, draft, setDraft, pics, setPics }: { pics: strin
     <aside className="plan">
       <h2>In progress</h2>
       {active.length ? <ul className="mini">{active.map((t) => <li key={t.id}><a href={t.status === 'review' && !t.busy ? `#review/${t.id}` : `#agents/${t.id}`}><span className={`dot ${t.status}`} /><span><strong>{t.title}</strong><small>{statusOf(t)}{t.busy && <>, <Clock since={t.since} before={t.run_ms} /></>}</small></span></a></li>)}</ul> : <p className="muted">Nothing yet.</p>}
+      <ReminderList game={s.game.id} />
       <Settled s={s} ask={(t) => { setDraft(draft.trim() ? `${draft}\n${t}` : t); input.current?.focus(); }} />
     </aside>
   </div>;

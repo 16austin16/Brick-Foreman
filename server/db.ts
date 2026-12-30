@@ -47,6 +47,7 @@ export function openDb(file: string) {
     cost REAL, input INT DEFAULT 0, cached INT DEFAULT 0, output INT DEFAULT 0, ms INT DEFAULT 0, created INT);
   CREATE INDEX IF NOT EXISTS usage_session ON usage(session);
   CREATE TABLE IF NOT EXISTS store_finds(id TEXT PRIMARY KEY, kind TEXT, name TEXT, creator TEXT, mark TEXT, parts INT, scripts INT, found INT);
+  CREATE TABLE IF NOT EXISTS reminders(id INTEGER PRIMARY KEY, game_id INT, text TEXT, at INT, created INT, fired INT);
   CREATE TABLE IF NOT EXISTS trend_snaps(id INTEGER PRIMARY KEY, created INT, players TEXT);`);
   // Columns that came later, for databases made by an earlier version.
   for (const [table, name, type] of [['messages', 'pictures', `TEXT DEFAULT '[]'`], ['messages', 'page', 'INT'], ['games', 'provider', 'TEXT'], ['games', 'imported', 'TEXT'], ['tasks', 'provider', 'TEXT'], ['tasks', 'styles', `TEXT DEFAULT '[]'`], ['tasks', 'notes', `TEXT DEFAULT '[]'`], ['tasks', 'careful', 'INT DEFAULT 0'], ['tasks', 'urgent', 'INT DEFAULT 0'], ['reviews', 'large', 'TEXT'], ['reviews', 'method', 'TEXT'], ['reviews', 'details', 'TEXT'], ['questions', 'action', 'TEXT'], ['tasks', 'check_cost', 'REAL DEFAULT 0'], ['reviews', 'report', 'TEXT'], ['reviews', 'sent_back', 'INT DEFAULT 0'], ['tasks', 'kind', 'TEXT'], ['games', 'roblox', 'TEXT'], ['games', 'unread', 'TEXT'], ['tasks', 'pictures', 'TEXT'], ['reviews', 'pictures', 'TEXT'], ['reviews', 'note_pics', 'TEXT'], ['reviews', 'joined', 'TEXT'], ['reviews', 'checked', 'TEXT']])
