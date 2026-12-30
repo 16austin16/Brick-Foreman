@@ -49,13 +49,25 @@ local function folderOf(path: { string }, make: boolean): any
 	end
 	return at
 end
+-- What the owner put on the old version, or inside one of its parts, moves to the same place in the new one. Gives back what moved, and from where.
+local function carry(old: any, new: any, moved: { { any } })
+	for _, c in old:GetChildren() do
+		if c:GetAttribute(PIECE) then
+			local twin = new:FindFirstChild(c.Name)
+			carry(c, if twin and twin:GetAttribute(PIECE) then twin else new, moved)
+		elseif not (old:GetAttribute(PIECE) and c.ClassName == "SurfaceAppearance") then
+			table.insert(moved, { c, old })
+			c.Parent = new
+		end
+	end
+end
 -- Gives back how to take it out again.
 local function put(g: any, model: any, key: string): () -> ()
 	local folder = folderOf(g.path, true)
 	local old, moved = folder:FindFirstChild(g.name), {}
 	if old then
 		-- things the owner added to a version from here move along; a model that was never from here is replaced as a whole
-		if old:GetAttribute(MODEL) then for _, c in old:GetChildren() do if not c:GetAttribute(PIECE) then c.Parent = model table.insert(moved, c) end end end
+		if old:GetAttribute(MODEL) then carry(old, model, moved) end
 		old.Parent = nil -- not Destroy, which Undo could not bring back
 	end
 	model:SetAttribute(MODEL, key)
@@ -63,7 +75,7 @@ local function put(g: any, model: any, key: string): () -> ()
 	return function()
 		model.Parent = nil
 		if old then
-			for _, c in moved do c.Parent = old end
+			for _, c in moved do c[1].Parent = c[2] end
 			old.Parent = folder
 		end
 	end
@@ -78,4 +90,4 @@ local function look(to: { { string } }, key: string): (number, number)
 	end
 	return here, others
 end
-return { build = build, put = put, look = look }
+return { build = build, put = put, carry = carry, look = look }

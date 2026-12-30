@@ -88,6 +88,8 @@ export function studioDesk(d: DeskDeps) {
   }, Math.min(5000, idleMs / 2)); watch.unref();
   return {
     available: d.found ?? (() => !!studioFolder()),
+    /** A window could open now, without taking anybody's turn. */
+    room: () => !waiting.length && !full(),
     state: (): DeskState => ({ using: using.filter((t) => !t.over).map(brief), waiting: waiting.map(brief) }),
     /** Opens this agent's version, once there is room for its window. Called again, it opens the newest version instead. */
     async open(seat: Seat, build: () => Promise<string | { path: string; script?: string }>, onWait?: (why: string) => void) {

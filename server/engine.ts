@@ -162,7 +162,7 @@ export class Engine extends EventEmitter {
   }
   private async weigh(p: Provider) {
     this.looked[p] = Date.now(); const list = await this.d.plan?.(p).catch(() => null) ?? []; if (!list.length) return; const s = this.settings.get(), at = agentsStopAt(s, p), pictures = at !== s.stopAt[p], now = Date.now(), free = (this.rest.anyway?.[p] ?? 0) > now, had = this.rest.pauses.filter((x) => x.provider === p && x.at);
-    if (p === 'codex') this.noPaint = s.stopAt.codex && !free ? Math.max(0, ...list.filter((x) => x.percent >= s.stopAt.codex).map((x) => x.resets ? Date.parse(x.resets) : now + SOON)) : 0;
+    if (p === 'codex') this.noPaint = s.stopAt.codex && !free ? Math.max(0, ...list.filter((x) => !/ only$/.test(x.name) && x.percent >= s.stopAt.codex).map((x) => x.resets ? Date.parse(x.resets) : now + SOON)) : 0;
     const over = !at || free ? [] : list.flatMap((x): Pause[] => { const one = / only$/.test(x.name), only = one ? family(x.name) : undefined; if (x.percent < at || (one && (p === 'codex' || !only))) return []; const back = x.resets ? Date.parse(x.resets) : 0; return [{ provider: p, at, ...(pictures ? { pictures } : {}), sure: back > now, until: back > now ? back + 20_000 : now + SOON, ...(only ? { only } : {}) }]; });
     const next = over.filter((x) => !over.some((y) => y !== x && y.only === x.only && (y.until > x.until || y.until === x.until && over.indexOf(y) < over.indexOf(x)))), used = this.rest.pauses.filter((x) => !had.includes(x)); // the one that comes back last counts
     if (JSON.stringify(had) !== JSON.stringify(next)) { this.rest.pauses = [...used, ...next]; this.keepRest(); }
@@ -548,7 +548,7 @@ export class Engine extends EventEmitter {
           if (!['queued', 'running', 'stopped', 'failed'].includes(t.status)) throw new Error(`Task ${id} is ${t.status}. ${t.status === 'review' ? 'It waits for the owner. If something has to change, use request_change first and move it then.' : t.status === 'checking' ? 'Wait until the Reviewer is done.' : t.status === 'waiting' ? 'Its agent waits for an answer of the owner. Move it after that.' : 'It is finished, so create a new one.'}`);
           if (t.role === role && t.kind === (kind?.id ?? null)) throw new Error(`${to} has this task already.`); if (this.moving.has(id)) throw new Error('It is being handed over already.');
           if (role === 'modeler' && t.role !== 'modeler' && t.careful && !t.brief.includes(PICS)) throw new Error('A complicated model needs pictures of the real thing. Create a new task with references instead.');
-          const live = this.live.get(id); if (!live && this.starting.has(id)) throw new Error('It is starting right now. Try again in a moment.');
+          const live = this.live.get(id); if (!live && this.starting.has(id)) throw new Error('It is starting right now. Try again in a moment.'); if (live?.checking) throw new Error('Its check is still being stopped. Try again in a moment.');
           // An unknown provider makes the next run a new conversation, which gets the files, the brief and what was said.
           const f: Partial<Task> = { role, kind: kind?.id ?? null, provider: '', status: t.status === 'stopped' ? 'stopped' : 'queued', error: null, line: t.line === HELD ? HELD : t.status === 'stopped' ? `Stopped. ${to} goes on with it` : `${to} goes on with it` };
           this.event(t, 'orchestrator', `Handed over from ${from} to ${to}.${note ? ` ${note}` : ''}`); this.more.delete(id);
@@ -1210,6 +1210,7 @@ export class Engine extends EventEmitter {
   private toOwner(taskId: number, report: string) {
     const r = this.latest(taskId); if (r) this.d.db.update('reviews', r.id, { report });
     this.setTask(taskId, { status: 'review', line: 'Ready for your review' }); this.event(this.task(taskId), 'reviewer', report);
+    if (JSON.parse(this.task(taskId).inbox).length) this.setTask(taskId, { status: 'queued', line: 'Waiting for a free agent' }); // somebody wrote to the agent meanwhile, so it goes on first
   }
   private startCheck(taskId: number) { this.starting.add(taskId); this.check(taskId).catch((e) => { if (this.task(taskId).status === 'checking') this.toOwner(taskId, `The Reviewer could not check this version: ${e.message}`); }).finally(() => { this.starting.delete(taskId); const t = this.d.db.get<Task>('SELECT * FROM tasks WHERE id=?', taskId); if (t?.status === 'checking' && t.line === WAITS && !this.paused(this.now(this.settings.get().ai.reviewer, 'reviewer'))) return this.startCheck(taskId); if (t?.status === 'review') this.combine(t.game_id); this.tick(); }); }
   /** Looks at the version that was just handed in, then passes it on to the owner or returns it to its agent. */
@@ -1259,7 +1260,6 @@ export class Engine extends EventEmitter {
     }
     if (verdict?.ok) db.update('reviews', r.id, { checked: JSON.stringify({ sha: r.sha, base: r.base, version: r.version, report: again?.passed.report ?? verdict.report } satisfies Passed) });
     this.toOwner(taskId, (again ? `${again.passed.report}\n\nAfter the merge with newer approved work: ` : '') + (verdict ? verdict.report + (verdict.ok || !verdict.fixes ? '' : `\n\nStill wrong:\n\n${verdict.fixes}`) : `The Reviewer did not finish checking this version${done.stopped ? ' because it was stopped' : done.error ? `: ${done.error}` : ''}.`));
-    const box: string[] = JSON.parse(now.inbox); if (box.length) this.setTask(taskId, { status: 'queued', line: 'Waiting for a free agent' }); // the owner wrote to the agent meanwhile
   }
 
   /** After a merge: what is different from the version the Reviewer passed already, so it does not go through everything again. Null: it needs a full check. */
@@ -1376,7 +1376,7 @@ export class Engine extends EventEmitter {
     const code = files.filter((x) => x.status !== 'D' && /\.luau?$/i.test(x.path) && !isMap(x.path)).map((x) => readFileSync(join(dir, x.path), 'utf8')).join('\n'); for (const s of storeFinds(db).soundsIn(code)) checks.push(`Sound from the Creator Store: ${s.name}, by ${s.creator}. Listen to it: ${storePage(s.id)}`);
     const players = files.filter((x) => x.path.startsWith(`${PLAYERS}/`) && x.status !== 'D').map((x) => x.path.slice(PLAYERS.length + 1));
     for (const f of players) { if (!/^[^/]+\.json$/.test(f)) throw new Error(`${PLAYERS} is only for test players, one .json file each. Remove ${f}.`); openPlayer(dir, f.slice(0, -5)); }
-    if (players.length) checks.push(`${players.length} test player${players.length === 1 ? '' : 's'} to try it as: ${players.map((f) => { const n = f.slice(0, -5); return openPlayer(dir, n).keep ? `${n} (stays in the game)` : n; }).join(', ')}`);
+    if (players.length) checks.push(`${players.length} test player${players.length === 1 ? '' : 's'} to try it as: ${players.map((f) => { const n = f.slice(0, -5); return openPlayer(dir, n).keep || this.onlySaves(files) ? `${n} (stays in the game)` : n; }).join(', ')}`);
     if (files.some((x) => /\.(luau?|json)$/i.test(x.path)) && this.d.rojo) { await this.buildPlace(dir, join(this.d.cfg.dataDir, 'builds', `check-${taskId}.rbxl`)); checks.push('The project builds into a Roblox place file'); }
     const looked = this.faults.get(taskId); if (looked) checks.push(looked.count < 0 ? 'Studio could not look through the map for holes, floating things and flicker' : looked.count ? `Looked through the map for holes, floating things and flicker: ${looked.count} place${looked.count === 1 ? '' : 's'} left that the agent has to explain` : 'Looked through the map for holes, floating things and flicker: none found');
     const pictures = shown(last); if (!pictures.length && noPictures) checks.push(`No before and after pictures: ${noPictures}`);
@@ -1498,7 +1498,7 @@ export class Engine extends EventEmitter {
     const t = this.task(taskId);
     if (t.status === 'stopped' && t.line === HELD && this.latest(taskId)?.status === 'pending') {
       if (this.live.has(taskId) || this.starting.has(taskId)) throw new UserError('Its check is still being stopped. Try again in a moment.');
-      if (!this.settings.get().review) { this.toOwner(taskId, 'The check of this version was paused, and the Reviewer is turned off now, so nobody has checked it.'); return this.combine(t.game_id); }
+      if (!this.settings.get().review) { this.toOwner(taskId, 'The check of this version was paused, and the Reviewer is turned off now, so nobody has checked it.'); this.combine(t.game_id); return this.tick(); }
       this.setTask(taskId, { status: 'checking', error: null, line: 'The Reviewer is about to look at it' }); return this.startCheck(taskId);
     }
     if (!['stopped', 'failed'].includes(t.status) || this.live.has(taskId)) throw new UserError('Only a stopped or failed task can be resumed');
@@ -1548,9 +1548,12 @@ export class Engine extends EventEmitter {
       return { outcome: 'approved' };
     });
   }
+  /** Work that is nothing but test players was asked for because of them, so they stay. */
+  private onlySaves(files: { path: string }[]) { return files.length > 0 && files.every((f) => f.path.startsWith(`${PLAYERS}/`)); }
   /** Test players that only came along to check this work are done with. One that was in the game before stays. */
   private async dropBriefSaves(t: Task, game: Game, was: string) {
-    const names = (await g.changes(game.path, was, await g.head(game.path))).filter((f) => f.status === 'A' && f.path.startsWith(`${PLAYERS}/`)).map((f) => f.path.slice(PLAYERS.length + 1, -5)).filter((n) => { try { return !openPlayer(game.path, n).keep; } catch { return false; } }); if (!names.length) return;
+    const all = await g.changes(game.path, was, await g.head(game.path)); if (this.onlySaves(all)) return;
+    const names = all.filter((f) => f.status === 'A' && f.path.startsWith(`${PLAYERS}/`)).map((f) => f.path.slice(PLAYERS.length + 1, -5)).filter((n) => { try { return !openPlayer(game.path, n).keep; } catch { return false; } }); if (!names.length) return;
     await this.dropSaves(game, names, `Test ${names.length === 1 ? 'save' : 'saves'} of "${t.title}" done with`); this.event(t, 'step', `Only for this check, so not kept: ${names.join(', ')}`);
   }
   private async dropSaves(game: Game, names: string[], why: string) {
@@ -1639,9 +1642,9 @@ export class Engine extends EventEmitter {
   /** The saves the owner can try a version with. fresh: made or changed by this work. */
   async testPlayers(reviewId: number): Promise<{ name: string; about: string; fresh: boolean; /** Gone once this is approved. */ brief: boolean }[]> {
     const r = this.review(reviewId), dir = this.dir(r.task_id), names = playerNames(dir); if (!names.length) return [];
-    const mine = new Set((await g.changes(this.game(this.task(r.task_id).game_id).path, r.base, r.sha)).map((f) => f.path));
+    const changed = await g.changes(this.game(this.task(r.task_id).game_id).path, r.base, r.sha), stay = this.onlySaves(changed), mine = new Set(changed.map((f) => f.path));
     const had = playerNames(this.game(this.task(r.task_id).game_id).path);
-    return names.flatMap((name) => { try { const p = openPlayer(dir, name), fresh = mine.has(`${PLAYERS}/${name}.json`); return [{ name, about: p.about, fresh, brief: fresh && !p.keep && !had.includes(name) }]; } catch { return []; } }).sort((a, b) => Number(b.fresh) - Number(a.fresh));
+    return names.flatMap((name) => { try { const p = openPlayer(dir, name), fresh = mine.has(`${PLAYERS}/${name}.json`); return [{ name, about: p.about, fresh, brief: fresh && !p.keep && !stay && !had.includes(name) }]; } catch { return []; } }).sort((a, b) => Number(b.fresh) - Number(a.fresh));
   }
   /** Whether the owner still has to add this model to their place, so that code finds it in ReplicatedStorage.Models. */
   private missing(game: Game, m: GameModel) {

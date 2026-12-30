@@ -2,6 +2,7 @@ import { tableAt, type Table } from './table.ts';
 import type { Difference } from '../../server/savedata.ts';
 import { Fragment, lazy, StrictMode, Suspense, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
+import { Icon, useBar } from './bars.tsx';
 import { api, deskOf, type PowerOff, type Release, type Releases, type Reminder, sendPicture, num, ROLE, span, STATUS, statusOf, useLoad, useStream, type AgentEvent, type Account, type ClaudeInfo, type ShareInfo, type Game, type Kind, type LiveTask, type Model, type Modeling, type ProgramInfo, type Tool, type Provider, type Settings, type Study, type Style, type SavedModel, type Look, type Progress, type SessionInfo, type Parcel, type Sending, type Shared, type Shares, type PublicPage, type Person, type GameItem, type RobloxPage, type Art, type Owners, type Who, type Ai, type Question, type Review, type ReviewFile, type State, type TrendGame, type Trends, type PlanLimit, type Usage, type UsageRow, type Store, type ForSale, type History, type RulePlan, type SellRow } from './api.ts';
 import { slug } from '../../server/slug.ts';
 import type { LineId } from '../../server/numbers.ts';
@@ -78,11 +79,11 @@ function App() {
   useEffect(() => { const n = asks.length + toReview.length; document.title = `${n ? `(${n}) ` : ''}${s?.game.name ?? 'Brick Foreman'}`; });
   const pick = (g: number) => { localStorage.setItem('game', String(g)); setGameId(g); };
   const badge: Record<Page, ReactNode> = { chat: asks.length ? <b className="badge ask">{asks.length}</b> : null, agents: working ? <b className="badge">{working}</b> : null, review: toReview.length ? <b className="badge ask">{toReview.length}</b> : null, library: null, trends: null, usage: null, roblox: null, numbers: null, settings: null };
-  const place = useAct();
+  const place = useAct(), bar = useBar('nav');
 
   if (!auth.data || !set.data) return lost || auth.error ? <p className="error pad">The app is not responding. If this stays, close it and open it again.</p> : null;
   if (!set.data.setupDone) return <Welcome accounts={auth.data} />;
-  return <div className="app">
+  return <div className={`app ${bar.className}`} style={bar.style}>
     <header className="side">
       <div className="game-pick">
         <span className="lbl-soft" id="game-l">Game</span>
@@ -91,7 +92,7 @@ function App() {
         {leaving && s && <RemoveGame game={s.game} working={working + (s.leadBusy ? 1 : 0)} close={() => setLeaving(false)} done={() => { setLeaving(false); games.reload(); }} />}
         <button className="quiet" onClick={() => setCreating(true)}>New game</button>
       </div>
-      <nav aria-label="Screens">{PAGES.map(([p, label]) => <a key={p} href={`#${p}`} aria-current={route.page === p ? 'page' : undefined} onClick={() => setCreating(false)}><span>{label}</span>{badge[p]}</a>)}</nav>
+      <nav aria-label="Screens">{PAGES.map(([p, label]) => <a key={p} href={`#${p}`} aria-current={route.page === p ? 'page' : undefined} title={bar.shut ? label : undefined} onClick={() => setCreating(false)}><Icon of={p} /><span>{label}</span>{badge[p]}</a>)}</nav>
       <div className="side-foot">{s && <><OpenGame key={id} id={id!} place={place} noMap={() => setOnline(true)}><StudioLine id={id!} s={studio.data} there={builtOnline(s.game)} online={() => setOnline(true)} /></OpenGame>{place.note}</>}<UsageRing accounts={auth.data} lead={s?.leadOn ?? set.data.ai.orchestrator} /></div>
     </header>
     <main>
@@ -109,7 +110,7 @@ function App() {
         : route.page === 'numbers' ? <NumbersPageView key={id} id={id!} ask={(t) => { setDraft(draft.trim() ? `${draft}\n${t}` : t); go('chat'); }} />
         : route.page === 'agents' ? <Agents s={s} asks={asks} openId={route.id} />
         : <ReviewPage key={id} s={s} queue={toReview} openId={route.id} />}
-    </main>
+    </main>{bar.edge}
   </div>;
 }
 
@@ -170,11 +171,20 @@ function ClaudeAccount({ a }: { a: ClaudeInfo }) {
       {a.mode === 'key' && a.hasKey && !form && <div className="row"><button onClick={() => setForm(true)}>Change key</button><button onClick={() => act.act(async () => { await window.desktop?.removeKey(); })}>Remove key</button></div>}{act.note}</div></div>;
 }
 const claudeTrouble: Partial<Record<ClaudeInfo['state'], string>> = { missing: 'Claude Code is not installed on this PC.', old: 'Your Claude Code needs an update.', out: 'Your Claude Code is not signed in.', 'no-key': 'There is no Claude API key.', 'bad-key': 'Your Claude API key does not work.', getting: 'What runs Claude is still being downloaded.', 'not-got': 'What runs Claude could not be downloaded.' };
+/** Closed messages stay closed until they say something new: the key is what they say. Kept over a restart. */
+function useClose(key: string): [boolean, ReactNode] {
+  const read = (): string[] => { try { const v = JSON.parse(localStorage.getItem('closed') ?? '[]'); return Array.isArray(v) ? v : []; } catch { return []; } }, [, again] = useState(0);
+  return [read().includes(key), <button key="close" className="quiet close" aria-label="Close this message" title="Close" onClick={() => { localStorage.setItem('closed', JSON.stringify([...read().filter((x) => x !== key), key].slice(-20))); again((n) => n + 1); }}><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 2l8 8M10 2l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg></button>];
+}
 /** Shown while something that is set to run on Claude or Codex is not signed in. */
 function SignInBar({ accounts, set }: { accounts: Accounts; set: SettingsData }) {
   const out = (['claude', 'codex'] as Provider[]).filter((p) => (Object.keys(set.ai) as Who[]).some((w) => set.ai[w].provider === p && (w !== 'reviewer' || set.review)) && !['in', 'checking'].includes(accounts[p].state));
-  return <>{out.map((p) => <section key={p} className="signin" role="status" aria-label={`${PLAN[p]} sign-in`}><p><strong>{p === 'claude' ? claudeTrouble[accounts.claude.state] : 'You are not signed in to ChatGPT.'}</strong> The orchestrator and agents need it to work.</p>
-    {p === 'codex' ? <AccountAction p={p} a={accounts.codex} main /> : accounts.claude.mode === 'key' ? <a className="button primary" href="#settings/accounts">Open Settings</a> : <ClaudeAction a={accounts.claude} main />}</section>)}</>;
+  return <>{out.map((p) => <SignInLine key={p} p={p} accounts={accounts} />)}</>;
+}
+function SignInLine({ p, accounts }: { p: Provider; accounts: Accounts }) {
+  const [gone, close] = useClose(`sign-in ${p} ${accounts[p].state}`); if (gone) return null;
+  return <section className="signin" role="status" aria-label={`${PLAN[p]} sign-in`}><p><strong>{p === 'claude' ? claudeTrouble[accounts.claude.state] : 'You are not signed in to ChatGPT.'}</strong> The orchestrator and agents need it to work.</p>
+    <div className="row">{p === 'codex' ? <AccountAction p={p} a={accounts.codex} main /> : accounts.claude.mode === 'key' ? <a className="button primary" href="#settings/accounts">Open Settings</a> : <ClaudeAction a={accounts.claude} main />}{close}</div></section>;
 }
 interface Update { state: 'off' | 'idle' | 'looking' | 'newest' | 'loading' | 'ready' | 'failed'; version: string; next: string; percent: number | null; error: string; /** What the versions since this one bring, newest first. */ news: { version: string; text: string }[] }
 /** What the desktop app says about its own version. Null in a browser. */
@@ -207,9 +217,9 @@ function UpdateBar() {
 const useBuilder = () => { const l = useLoad<Record<Tool, ProgramInfo>>(() => api('/programs'), 'programs'); useStream((k) => { if (k === 'programs' || k === 'open') l.reload(); }); return l.data?.rojo; };
 /** Without Rojo no game can be built, so the app fetches it and says so until it is there. */
 function BuilderBar() {
-  const r = useBuilder(), a = useAct(); if (!r || r.state === 'ready') return null; const busy = r.state !== 'missing';
+  const r = useBuilder(), a = useAct(), [gone, close] = useClose(`rojo ${r && r.state !== 'missing' ? 'getting' : r?.error}`); if (!r || r.state === 'ready' || gone) return null; const busy = r.state !== 'missing';
   return <section className="signin" role="status" aria-label="Rojo"><p>{busy ? <><strong>Getting Rojo, which builds your games.</strong> {r.state === 'unpacking' ? 'Unpacking…' : `${r.percent ?? 0}% of about 5 MB. You can look around in the meantime.`}</> : <><strong>Rojo is missing, so games cannot be built yet.</strong> {r.error} You can also install it from <a href="https://rojo.space" target="_blank" rel="noreferrer">its website</a>.</>}</p>
-    {!busy && <div className="row"><button className="primary" disabled={a.busy} onClick={() => a.act(() => api('/programs/install', { which: 'rojo' }))}>Try again</button>{a.note}</div>}</section>;
+    <div className="row">{!busy && <button className="primary" disabled={a.busy} onClick={() => a.act(() => api('/programs/install', { which: 'rojo' }))}>Try again</button>}{a.note}{close}</div></section>;
 }
 const ISSUES = 'https://github.com/16austin16/Brick-Foreman/issues/new/choose';
 function AboutSection() {
@@ -232,9 +242,10 @@ function PowerBar() {
 }
 /** The plan is used up: says when everything goes on. */
 function PausedBar({ p }: { p: State['paused'][number] }) {
-  const a = useAct(), at = new Date(p.until), far = p.until - Date.now() > 20 * 3_600_000, time = at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }), when = far ? `${at.toLocaleDateString([], { weekday: 'long' })}, ${time}` : time, what = `${PLAN[p.provider]} usage${p.only ? ` for ${p.only[0].toUpperCase()}${p.only.slice(1)}` : ''}`, over = p.pictures ? `reached ${p.at}%, and the rest is kept for pictures` : p.at ? `reached the ${p.at}% you set` : 'is used up', again = p.at ? 'Go on anyway' : 'Try now';
-  if (p.by) return <section className="signin" role="status" aria-label="Usage"><p><strong>Your {what} {over}, so {PLAN[p.by]} does the work.</strong> {!!p.stay?.length && `Set to wait: ${p.stay.join(', ')}. `}{p.sure ? `It goes back by itself at ${when}.` : `The app tries again by itself at ${when}.`} <a href="#settings/accounts">Change</a></p><button disabled={a.busy} onClick={() => a.act(() => api('/paused/try', {}))}>{again}</button>{a.note}</section>;
-  return <section className="signin" role="status" aria-label="Paused"><p><strong>Paused: your {what} {over}.</strong> {p.sure ? `The orchestrator and agents go on by themselves at ${when}.` : `The app tries again by itself at ${when}.`} Nothing is lost, and you can still review and approve.{p.at && <> <a href="#settings/accounts">Change</a></>}</p><button disabled={a.busy} onClick={() => a.act(() => api('/paused/try', {}))}>{again}</button>{a.note}</section>;
+  const [gone, close] = useClose(`paused ${p.provider} ${p.only ?? ''} ${p.by ?? ''} ${p.sure ? p.until : 'open'}`), a = useAct(), at = new Date(p.until), far = p.until - Date.now() > 20 * 3_600_000, time = at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }), when = far ? `${at.toLocaleDateString([], { weekday: 'long' })}, ${time}` : time, what = `${PLAN[p.provider]} usage${p.only ? ` for ${p.only[0].toUpperCase()}${p.only.slice(1)}` : ''}`, over = p.pictures ? `reached ${p.at}%, and the rest is kept for pictures` : p.at ? `reached the ${p.at}% you set` : 'is used up', again = p.at ? 'Go on anyway' : 'Try now';
+  if (gone) return null;
+  if (p.by) return <section className="signin" role="status" aria-label="Usage"><p><strong>Your {what} {over}, so {PLAN[p.by]} does the work.</strong> {!!p.stay?.length && `Set to wait: ${p.stay.join(', ')}. `}{p.sure ? `It goes back by itself at ${when}.` : `The app tries again by itself at ${when}.`} <a href="#settings/accounts">Change</a></p><div className="row"><button disabled={a.busy} onClick={() => a.act(() => api('/paused/try', {}))}>{again}</button>{a.note}{close}</div></section>;
+  return <section className="signin" role="status" aria-label="Paused"><p><strong>Paused: your {what} {over}.</strong> {p.sure ? `The orchestrator and agents go on by themselves at ${when}.` : `The app tries again by itself at ${when}.`} Nothing is lost, and you can still review and approve.{p.at && <> <a href="#settings/accounts">Change</a></>}</p><div className="row"><button disabled={a.busy} onClick={() => a.act(() => api('/paused/try', {}))}>{again}</button>{a.note}{close}</div></section>;
 }
 function Welcome({ accounts }: { accounts: Accounts }) {
   const a = useAct(), [form, setForm] = useState(false), c = accounts.claude, start = (provider?: Provider) => a.act(() => api('/setup', { provider }));
@@ -541,6 +552,7 @@ function Restart({ id, busy }: { id: number; busy: boolean }) {
 function RobloxPageView({ s }: { s: State }) {
   const id = s.game.id, page = useLoad<RobloxPage>(() => api(`/games/${id}/roblox`), id), p = page.data, [edit, setEdit] = useState<{ title: string; about: string; icon?: Art; images?: Art[] } | null>(null), [link, setLink] = useState(''), [sure, setSure] = useState<'' | 'push' | 'saved' | 'unlink'>(''), a = useAct();
   useStream((k) => { if (k === 'roblox' || k === 'open') page.reload(); });
+  useEffect(() => { const f = () => void page.reload(); addEventListener('focus', f); return () => removeEventListener('focus', f); }, [page.reload]); // the owner may just have saved in Studio
   const waits = !!p && (p.iconWait || p.images.some((x) => !x.url)); useEffect(() => { if (!waits) return; const t = setInterval(() => page.reload(), 30_000); return () => clearInterval(t); }, [waits, id]);
   if (page.error) return <p className="error pad">{page.error}</p>; if (!p) return <p className="muted pad">Loading…</p>;
   const v = edit ?? { title: p.title, about: p.about }, set = (x: Partial<NonNullable<typeof edit>>) => setEdit({ ...v, ...x }), images = v.images ?? p.images, ready = p.key.state === 'ok' || p.key.state === 'unknown', can = (!p.linked || (ready && p.known)) && !p.busy, icon = v.icon?.url ?? p.icon;
@@ -993,9 +1005,9 @@ function Chat({ s, stream, asks, draft, setDraft, pics, setPics }: { pics: strin
   useEffect(() => { if (stick.current && log.current) log.current.scrollTop = log.current.scrollHeight; }, [s.messages.length, stream, asks.length]);
   useEffect(() => { input.current?.focus(); }, []);
   const send = () => { if ((draft.trim() || pics.length) && !a.busy) { stick.current = true; a.act(async () => { await api(`/games/${s.game.id}/chat`, { text: draft, pictures: pics }); setDraft(''); setPics(() => []); }); } };
-  const paste = pasting(s.game.id, a, pics, setPics, input);
+  const paste = pasting(s.game.id, a, pics, setPics, input), bar = useBar('plan');
   const active = s.tasks.filter((t) => !['approved', 'undone', 'denied', 'unneeded'].includes(t.status));
-  return <div className="chat-page">
+  return <div className={`chat-page ${bar.className}`} style={bar.style}>
     <section className="chat" aria-label="Chat with the orchestrator">
       <div className="log" ref={log} onScroll={(e) => { const x = e.currentTarget; stick.current = x.scrollHeight - x.scrollTop - x.clientHeight < 60; }}>
         {!s.messages.length && <div className="empty"><h1>What are we making?</h1><p>Describe the game, or just the feeling you want. The orchestrator asks about anything unclear, then hands the work to its agents. You approve everything before it goes into the game.</p><p>No idea yet? <a href="#trends">See what's trending</a>.</p></div>}
@@ -1010,12 +1022,12 @@ function Chat({ s, stream, asks, draft, setDraft, pics, setPics }: { pics: strin
         <textarea ref={input} aria-label="Message to the orchestrator" rows={Math.min(8, Math.max(2, draft.split('\n').length))} placeholder="Tell the orchestrator what you want. You can paste pictures too." value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={enterSends(send)} />
         <div className="row"><button className="primary" disabled={a.busy || !(draft.trim() || pics.length)} onClick={send}>{a.busy ? 'Sending…' : 'Send'}</button>{s.leadBusy && <button onClick={() => api(`/games/${s.game.id}/chat/stop`, {}).catch(() => {})}>Stop</button>}</div></div>
     </section>
-    <aside className="plan">
+    <aside className="plan bar">
       <h2>In progress</h2>
       {active.length ? <ul className="mini">{active.map((t) => <li key={t.id}><a href={t.status === 'review' && !t.busy ? `#review/${t.id}` : `#agents/${t.id}`}><span className={`dot ${t.status}`} /><span><strong>{t.title}</strong><small>{statusOf(t)}{t.busy && <>, <Clock since={t.since} before={t.run_ms} /></>}</small></span></a></li>)}</ul> : <p className="muted">Nothing yet.</p>}
       <ReminderList game={s.game.id} />
       <Settled s={s} ask={(t) => { setDraft(draft.trim() ? `${draft}\n${t}` : t); input.current?.focus(); }} />
-    </aside>
+    </aside>{bar.edge}
   </div>;
 }
 
@@ -1031,10 +1043,11 @@ function StudioBar({ s }: { s: State }) {
     {using.length > 1 && <button disabled={a.busy} title="Closes all test windows. The agents finish without testing." onClick={() => close()}>Close all</button>}</section>;
 }
 function Agents({ s, asks, openId }: { s: State; asks: Question[]; openId: number | null }) {
+  const bar = useBar('drawer', false);
   const open = s.tasks.find((t) => t.id === openId), active = s.tasks.filter((t) => !['approved', 'undone', 'denied', 'unneeded'].includes(t.status)), done = s.tasks.filter((t) => ['approved', 'undone', 'denied', 'unneeded'].includes(t.status)).reverse();
   const lead = s.messages.findLast((m) => m.role === 'assistant');
   const waitsFor = (t: LiveTask) => (JSON.parse(t.depends_on) as number[]).map((d) => s.tasks.find((x) => x.id === d)!).filter((x) => x && x.status !== 'approved');
-  return <div className={`agents-page ${open ? 'split' : ''}`}><div className="scroll">
+  return <div className={`agents-page ${open ? `split ${bar.className}` : ''}`} style={bar.style}><div className="scroll">
     <h1>Agents</h1>
     <a className="lead-row" href="#chat"><span className={`dot ${s.leadBusy ? 'running' : asks.some((q) => q.task_id === null) ? 'waiting' : ''}`} /><strong>Orchestrator</strong><span className="line">{s.leadBusy ? <>{s.leadLine?.text ?? 'Thinking and planning'}, <Clock since={s.leadLine?.since ?? s.leadSince} /></> : asks.some((q) => q.task_id === null) ? 'Waiting for your answer' : lead ? `Last said: ${lead.text}` : 'Waiting for you to say what to make'}</span></a>
     <StudioBar s={s} /><PowerSwitch />
@@ -1046,7 +1059,7 @@ function Agents({ s, asks, openId }: { s: State; asks: Question[]; openId: numbe
         <p className="meta">{t.agent}{(t.run_ms > 0 || t.since) && <>, <Clock since={t.since} before={t.run_ms} /></>}</p></div></a>; })}</div>
     {s.idle.length > 0 && <section className="idle" aria-labelledby="idle"><h2 id="idle">Idle</h2><ul className="cards">{s.idle.map((x) => <li key={x.key} className="card"><div className="card-body"><p className="status"><span className="dot" />Idle</p><h3>{x.name}</h3>{x.about && <p className="line">{x.about}</p>}<p className="meta">{x.runsOn}</p></div></li>)}</ul></section>}
     {done.length > 0 && <><h2>Finished</h2><ul className="mini wide">{done.map((t) => <li key={t.id}><a href={`#agents/${t.id}`}><span className={`dot ${t.status}`} /><span><strong>{t.title}</strong><small>{STATUS[t.status]}{(t.status === 'denied' && t.line !== 'Denied') || t.status === 'unneeded' ? `: ${t.line}` : ''}</small></span></a></li>)}</ul></>}
-  </div>{open && <Drawer key={open.id} s={s} t={open} asks={asks.filter((q) => q.task_id === open.id)} />}</div>;
+  </div>{open && <Drawer key={open.id} s={s} t={open} asks={asks.filter((q) => q.task_id === open.id)} />}{open && bar.edge}</div>;
 }
 /** Takes approved work out of the game again, or puts it back. */
 function Undo({ t }: { t: LiveTask }) {
@@ -1121,15 +1134,17 @@ function Drawer({ s, t, asks }: { s: State; t: LiveTask; asks: Question[] }) {
 
 // ------------------------------------------------------------------ review
 function ReviewPage({ s, queue, openId }: { s: State; queue: LiveTask[]; openId: number | null }) {
+  const bar = useBar('queue');
   const seen = s.tasks.filter((t) => s.reviews.some((r) => r.task_id === t.id) && !queue.includes(t)).reverse();
   const t = s.tasks.find((x) => x.id === openId && s.reviews.some((r) => r.task_id === x.id)) ?? queue[0];
   const item = (x: LiveTask) => <li key={x.id}><a href={`#review/${x.id}`} aria-current={x.id === t?.id || undefined}><span className={`dot ${x.busy ? 'running' : x.status}`} /><span><strong>{x.title}</strong><small>{x.agent}, {x.busy && x.status === 'running' ? 'being changed' : STATUS[x.status].toLowerCase()}</small></span></a></li>;
-  return <div className="review-page"><aside className="queue"><h1>Review</h1>{queue.length ? <ul className="mini">{queue.map(item)}</ul> : <p className="muted">Nothing is waiting for you.</p>}{seen.length > 0 && <><h2>Everything else</h2><ul className="mini">{seen.map(item)}</ul></>}</aside>
-    {t ? <ReviewItem key={t.id} s={s} t={t} /> : <div className="empty"><p>Finished work from your agents shows up here. You can approve it, deny it, or ask for a change.</p></div>}</div>;
+  return <div className={`review-page ${bar.className}`} style={bar.style}><aside className="queue bar"><h1>Review</h1>{queue.length ? <ul className="mini">{queue.map(item)}</ul> : <p className="muted">Nothing is waiting for you.</p>}{seen.length > 0 && <><h2>Everything else</h2><ul className="mini">{seen.map(item)}</ul></>}</aside>
+    {t ? <ReviewItem key={t.id} s={s} t={t} /> : <div className="empty"><p>Finished work from your agents shows up here. You can approve it, deny it, or ask for a change.</p></div>}{bar.edge}</div>;
 }
 /** Pictures a browser shows in an img, where an svg cannot run anything. */
 const PIC = /\.(png|jpe?g|svg)$/i, isMap = (p: string) => /^Assets\/MapChanges\/[^/]+\.luau$/i.test(p);
 function ReviewItem({ s, t }: { s: State; t: LiveTask }) {
+  const bar = useBar('facts');
   const versions = s.reviews.filter((r) => r.task_id === t.id), [picked, setPicked] = useState<number | null>(null);
   const r = versions.find((x) => x.id === picked) ?? versions.at(-1)!, files = useLoad<ReviewFile[]>(() => api(`/reviews/${r.id}/files`), `${r.id} ${r.sha}`);
   const [path, setPath] = useState<string | null>(null), [note, setNote] = useState(''), [ask, setAsk] = useState<'' | 'deny'>(''), a = useAct(), keep = useAct(), noteBox = useRef<HTMLTextAreaElement>(null), [pics, setPics] = useState<string[]>([]), paste = pasting(s.game.id, a, pics, setPics, noteBox), noted = JSON.parse(r.note_pics || '[]') as string[];
@@ -1146,18 +1161,18 @@ function ReviewItem({ s, t }: { s: State; t: LiveTask }) {
     <header><div><h2>{t.title}</h2><p className="muted">{t.agent}</p></div>{versions.length > 1 && <div className="seg" role="group" aria-label="Version">{versions.map((v) => <button key={v.id} aria-pressed={v.id === r.id} onClick={() => setPicked(v.id)}>Version {v.version}</button>)}</div>}</header>
     {tabbed && <div className="tabs review-tabs" role="tablist" aria-label="What to look at" onKeyDown={(e) => { if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return; const to = tabs[(tabs.indexOf(tab) + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length]; setTab(to); document.getElementById(`tab-${to}`)?.focus(); }}>
       {tabs.map((x) => <button key={x} id={`tab-${x}`} role="tab" aria-selected={tab === x} aria-controls={`panel-${x}`} tabIndex={tab === x ? 0 : -1} onClick={() => setTab(x)}>{x === 'about' ? 'Summary' : x === 'world' ? 'Placement' : `Code${list.length ? ` (${list.length} ${list.length === 1 ? 'file' : 'files'})` : ''}`}</button>)}</div>}
-    <div className={`review-body ${tabbed ? 'tabbed' : ''}`}>{(!tabbed || tab === 'code') && <div className="stage" {...(tabbed && { id: 'panel-code', role: 'tabpanel', 'aria-labelledby': 'tab-code' })}>
+    <div className={`review-body ${tabbed ? 'tabbed' : bar.className}`} style={bar.style}>{(!tabbed || tab === 'code') && <div className="stage" {...(tabbed && { id: 'panel-code', role: 'tabpanel', 'aria-labelledby': 'tab-code' })}>
       {files.error && <p className="error">{files.error}</p>}
       {list.length > 1 && <ul className="files" aria-label="Changed files">{shown.map((x) => <li key={x.path}><button aria-pressed={x === f} onClick={() => setPath(x.path)}><i className={x.status}>{x.status === 'A' ? 'New' : x.status === 'D' ? 'Removed' : 'Changed'}</i>{x.path}</button></li>)}{shown.length < list.length && <li><button onClick={() => setAll(true)}>Show {extra.length} texture files</button></li>}</ul>}
       <div className="preview">{f && (f.status === 'D' ? <p className="empty">This file is removed.</p> : /\.glb$/i.test(f.path) ? <Suspense fallback={<p className="viewer-msg">Loading…</p>}><Viewer url={src!} /></Suspense> : f.path === PLACEMENTS && !tabbed ? <Suspense fallback={<p className="viewer-msg">Loading…</p>}><World review={r.id} /></Suspense> : PIC.test(f.path) ? <img src={src} alt={f.path} /> : f.diff !== null ? <Diff text={f.diff} /> : <p className="empty">{/\.(vforge|blend)$/i.test(f.path) ? `The editable ${/blend$/i.test(f.path) ? 'Blender' : 'Vertex Forge'} file. There is no preview for it here.` : 'There is no preview for this kind of file.'}</p>)}</div>
     </div>}
     {tabbed && tab === 'world' && <div className="stage" id="panel-world" role="tabpanel" aria-labelledby="tab-world"><div className="preview"><Suspense fallback={<p className="viewer-msg">Loading…</p>}><World review={r.id} /></Suspense></div></div>}
-    {(!tabbed || tab === 'about') && <div className="facts" {...(tabbed && { id: 'panel-about', role: 'tabpanel', 'aria-labelledby': 'tab-about', tabIndex: 0 })}><Pictures key={r.id} r={r} files={tabbed ? list.filter((x) => x.status !== 'D' && PIC.test(x.path) && !extra.includes(x)) : []} />{open && s.together.filter((x) => x.review === r.id).map((x) => <p key={x.title} className="small">"{x.title}" waits for you too and changed the same {x.files.length === 1 ? 'file' : 'files'}: {x.files.slice(0, 4).map((f) => f.split('/').pop()).join(', ')}{x.files.length > 4 && ` and ${x.files.length - 4} more`}. When you approve one, the app combines the other with it and has it checked again before it comes back here.</p>)}<h3>What you get</h3><Rich text={r.summary} />{r.details && <details className="more"><summary>More detail</summary><Rich text={r.details} /></details>}{r.report && <><h3>What the Reviewer found</h3><Rich text={r.report} /></>}<h3>How to check it</h3><Rich text={r.how_to_check} />
+    {(!tabbed || tab === 'about') && <div className="facts bar" {...(tabbed && { id: 'panel-about', role: 'tabpanel', 'aria-labelledby': 'tab-about', tabIndex: 0 })}><Pictures key={r.id} r={r} files={tabbed ? list.filter((x) => x.status !== 'D' && PIC.test(x.path) && !extra.includes(x)) : []} />{open && s.together.filter((x) => x.review === r.id).map((x) => <p key={x.title} className="small">"{x.title}" waits for you too and changed the same {x.files.length === 1 ? 'file' : 'files'}: {x.files.slice(0, 4).map((f) => f.split('/').pop()).join(', ')}{x.files.length > 4 && ` and ${x.files.length - 4} more`}. When you approve one, the app combines the other with it and has it checked again before it comes back here.</p>)}<h3>What you get</h3><Rich text={r.summary} />{r.details && <details className="more"><summary>More detail</summary><Rich text={r.details} /></details>}{r.report && <><h3>What the Reviewer found</h3><Rich text={r.report} /></>}<h3>How to check it</h3><Rich text={r.how_to_check} />
       {JSON.parse(r.checks).length > 0 && <><h3>Checked by the app</h3><ul>{JSON.parse(r.checks).map((c: string) => <li key={c}>{c.split(/(https:\/\/create\.roblox\.com\/store\/asset\/\d+)/).map((x, i) => i % 2 ? <a key={i} href={x} target="_blank" rel="noreferrer">See it on Roblox</a> : x)}</li>)}</ul></>}
       {tabbed && open && <TryIt game={s.game} r={r} placed={placed} />}{tabbed && list.some((x) => x.status !== 'D' && isMap(x.path)) && <p className="small">This changes your map. {open ? '"Try this version in Studio" shows it in a separate copy. ' : ''}{r.status === 'approved' ? 'It is approved. ' : 'After you approve it, '}{r.status === 'approved' ? 'Your' : 'your'} own place changes only when you click Put it in, in the Brick Foreman panel in Studio.</p>}
       <div><button disabled={keep.busy} onClick={() => keep.act(async () => { const next = goLater(), s = await api<Style>(`/reviews/${r.id}/style`, {}); next(`library/saved/style-${s.id}`); })}>Save as design choice</button><p className="muted small">Keeps how this was made, so your agents can do it again in any game.</p>{keep.note}</div>
       {verdict[r.status] && <p className="verdict"><strong>{verdict[r.status]}</strong>{r.note && !r.sent_back && <> {r.note}</>}</p>}{noted.length > 0 && <div className="chat-pics">{noted.map((p) => <a key={p} href={`/pasted/${s.game.id}/${p}`} target="_blank" rel="noreferrer"><img src={`/pasted/${s.game.id}/${p}`} alt="Picture you added" /></a>)}</div>}{r.sent_back > 0 && r.note && <Rich text={r.note} />}{r.status === t.status && <Undo t={t} />}
-    </div>}</div>
+    </div>}{!tabbed && bar.edge}</div>
     {open && <footer className="decide" {...(ask !== 'deny' && paste.on)}>{a.note}{ask !== 'deny' && paste.shown}
       <textarea ref={noteBox} aria-label="Note for the agent" rows={2} placeholder={ask === 'deny' ? 'Why not? This helps the agents avoid it next time (optional)' : 'What should change? You can paste pictures too. (needed for "Request change")'} value={note} onChange={(e) => setNote(e.target.value)} />
       {ask === 'deny' ? <div className="row"><button className="danger" disabled={a.busy} onClick={() => decide('deny')}>Deny and put this work aside</button><button onClick={() => setAsk('')}>Back</button><span className="muted">The game stays as it is.</span></div>
@@ -1235,7 +1250,7 @@ function NumbersPageView({ id, ask }: { id: number; ask: (text: string) => void 
         {n.missing.length > 0 && <p className="muted small">Roblox did not give this just now: {n.missing.join(', ')}.</p>}</>}</div>;
 }
 function TrendsPage({ onUse }: { onUse: (text: string) => void }) {
-  const [force, setForce] = useState(0), t = useLoad<Trends>(() => api(`/trends${force ? '?refresh' : ''}`), 'trends');
+  const bar = useBar('drawer', false), [force, setForce] = useState(0), t = useLoad<Trends>(() => api(`/trends${force ? '?refresh' : ''}`), 'trends');
   const [chart, setChart] = useState('top-trending'), [genre, setGenre] = useState(''), [find, setFind] = useState(''), [open, setOpen] = useState<TrendGame | null>(null), [picks, setPicks] = useState<TrendGame[]>([]);
   useEffect(() => { if (force) t.reload(); }, [force]);
   const c = t.data?.charts.find((x) => x.id === chart) ?? t.data?.charts[0];
@@ -1245,7 +1260,7 @@ function TrendsPage({ onUse }: { onUse: (text: string) => void }) {
   const has = (g: TrendGame) => picks.some((p) => p.universeId === g.universeId), toggle = (g: TrendGame) => setPicks(has(g) ? picks.filter((p) => p.universeId !== g.universeId) : [...picks, g].slice(-6));
   const use = () => onUse(picks.length ? `Look at these Roblox games: ${picks.map((p) => `${p.name} (${p.universeId})`).join(', ')}. What makes them work, and what original game ideas could we make that use the same strengths?`
     : `Look at the "${c?.name}" chart on Roblox${genre ? `, ${genre} games,` : ''} and suggest three original game ideas we could realistically build.`);
-  return <div className={`trends-page ${open ? 'split' : ''}`}><div className="scroll">
+  return <div className={`trends-page ${open ? `split ${bar.className}` : ''}`} style={bar.style}><div className="scroll">
     <header className="trends-head"><div><h1>Trending on Roblox</h1>{c && <p className="muted">{c.about}</p>}</div><button className="primary" disabled={!c} onClick={use}>{picks.length ? `Get ideas from ${picks.length} game${picks.length > 1 ? 's' : ''}` : 'Get ideas from this chart'}</button></header>
     {t.error && <p className="error">{t.error} <button onClick={() => t.reload()}>Try again</button></p>}{!t.data && !t.error && <p className="muted">Loading Roblox's charts…</p>}
     {t.data && c && <><div className="seg" role="group" aria-label="Chart">{t.data.charts.map((x) => <button key={x.id} aria-pressed={x.id === c.id} onClick={() => { setChart(x.id); setGenre(''); }}>{x.name}</button>)}</div>
@@ -1255,7 +1270,7 @@ function TrendsPage({ onUse }: { onUse: (text: string) => void }) {
         <tbody>{list.map(({ g, rank }) => { const d = g.before ? g.players / g.before - 1 : null; return <tr key={g.universeId} className={open?.universeId === g.universeId ? 'on' : ''}><td><input type="checkbox" aria-label={`Use ${g.name} for ideas`} checked={has(g)} onChange={() => toggle(g)} /></td><td className="n rank">{rank}</td>
           <th scope="row"><button onClick={() => setOpen(g)}>{g.icon ? <img src={g.icon} alt="" loading="lazy" referrerPolicy="no-referrer" /> : <span className="noicon" />}<span>{g.name}</span></button></th><td>{g.genre}</td><td className="n">{num(g.players)}</td>{t.data!.comparedTo && <td className={`n ${d === null ? '' : d >= 0 ? 'up' : 'down'}`}>{d === null ? 'New' : `${d >= 0 ? '+' : '−'}${Math.abs(d * 100).toFixed(0)}%`}</td>}{week && !open && <td><Spark h={week} id={g.universeId} /></td>}<td className="n">{g.likes === null ? '' : `${Math.round(g.likes * 100)}%`}</td></tr>; })}</tbody></table>
       {!list.length && <p className="muted">No games match.</p>}{!t.data.comparedTo && <p className="muted small">Change over time shows up here once there are numbers from a day ago to compare with.</p>}</>}
-  </div>{open && <TrendDetail key={open.universeId} g={open} picked={has(open)} toggle={() => toggle(open)} close={() => setOpen(null)} />}</div>;
+  </div>{open && <TrendDetail key={open.universeId} g={open} picked={has(open)} toggle={() => toggle(open)} close={() => setOpen(null)} />}{open && bar.edge}</div>;
 }
 function TrendDetail({ g, picked, toggle, close }: { g: TrendGame; picked: boolean; toggle: () => void; close: () => void }) {
   const d = useLoad<any>(() => api(`/trends/${g.universeId}`), g.universeId), day = (x: string) => new Date(x).toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' });

@@ -29,7 +29,7 @@ local function at(path) local x = workspace for _, n in string.split(path, ".") 
 ${check}\nreturn "fine"`, []); assert.ok(r.ok && r.text.includes('Returned: fine'), r.text); };
 const copies = (...changes: any[]) => checkMap('f', { about: 'Rails.', changes }), RAIL = 'ReplicatedStorage.Assets.GuardRail.Beam';
 test('a map change copies one of the game\'s models, longer and tilted, and the copy belongs to the map', async () => {
-  const c = copies({ op: 'copy', path: RAIL, at: [100, 20, 50], turn: [30, 90, 0], scale: [1, 1, 1.5], name: 'Rail1' }, { op: 'copy', path: RAIL, at: [0, 0, 0] }, { op: 'copy', path: 'ReplicatedStorage.Models.Sign', at: [5, 0, 0], scale: 2 });
+  const c = copies({ op: 'copy', path: RAIL, at: [100, 20, 50], turn: [30, 90, 0], scale: [1, 1, 1.5], name: 'Rail1', properties: { CastShadow: false, CanCollide: false, Color: [255, 0, 0] } }, { op: 'copy', path: RAIL, at: [0, 0, 0] }, { op: 'copy', path: 'ReplicatedStorage.Models.Sign', at: [5, 0, 0], scale: 2 });
   assert.equal(c.says, 'copies 3 things', 'a copy is not stored away'); assert.deepEqual([c.changes[0].scale, c.changes[1].scale, c.changes[2].scale], [[1, 1, 1.5], undefined, [2, 2, 2]]);
   const apply = readFileSync(new URL('../server/map-apply.luau', import.meta.url), 'utf8').replace('__STORE__', 'return function() end'), run = (changes: any[], undo = 'nil') => `apply(json.decode([==[${JSON.stringify({ name: '01-Rails', key: 'k', changes })}]==]), nil, ${undo})`;
   await inWorld(`local apply = (function() ${apply}\nend)()
@@ -39,7 +39,7 @@ test('a map change copies one of the game\'s models, longer and tilted, and the 
     local sign = make("Model", "Sign", make("Folder", "Models", rs)) local board = make("Part", "Board", sign) board.Size = Vector3.new(1, 2, 3) board.CFrame = CFrame.new(0, 4, 0, 0.8, 0.6, 0, -0.6, 0.8, 0, 0, 0, 1)
     local undo = {} ${run(c.changes, 'function(f) table.insert(undo, f) end')}
     local new = at("MapChanges.01-Rails.Rail1") local main, side = new:FindFirstChild("Main"), new:FindFirstChild("Piece2") near(new:GetPivot().Position, Vector3.new(100, 20, 50), "pivot")
-    near(main.Size, Vector3.new(0.3, 1.6, 24), "longer") near(side.Size, Vector3.new(6, 1, 1), "the turned piece gets longer along the beam, which is its own X")
+    near(main.Size, Vector3.new(0.3, 1.6, 24), "longer") for _, x in { main, side } do assert(x.CastShadow == false and x.CanCollide == false and x.Color[1] == 1, "its own properties, in every part") end assert(steel.CastShadow ~= false and steel.CanCollide ~= false and at("MapChanges.01-Rails.Beam.Main").CastShadow ~= false, "only this copy") near(side.Size, Vector3.new(6, 1, 1), "the turned piece gets longer along the beam, which is its own X")
     local p = new:GetPivot() near(p:ToObjectSpace(main.CFrame).Position, Vector3.new(0.15, 2.1, 0), "beam") near(p:ToObjectSpace(side.CFrame).Position, Vector3.new(0, 2, 12), "its end") near(main:GetPivot().Position, p.Position, "its own pivot")
     near((main.CFrame * CFrame.new(0, 0, 12)).Position, Vector3.new(100 + 2.1 * 0.5 + 12 * math.cos(math.rad(30)), 20 + 2.1 * math.cos(math.rad(30)) - 12 * 0.5, 50 - 0.15), "where the end of the rail stands")
     assert(new:GetAttribute("GameMakerModel") == nil and main:GetAttribute("GameMakerPiece") == nil and new:GetAttribute("Side") == "left", "belongs to the map") near(steel.Size, Vector3.new(0.3, 1.6, 16), "the model stays") assert(beam:GetAttribute("GameMakerModel") == "old")
@@ -50,6 +50,7 @@ test('a map change copies one of the game\'s models, longer and tilted, and the 
     no(function() ${run(copies({ op: 'copy', path: 'ReplicatedStorage.Assets.Lamp', at: [0, 0, 0] }).changes)} end, "Assets.Lamp is not in this place. If it is one of the game's models, add that model first")
     no(function() ${run(copies({ op: 'remove', path: RAIL }).changes)} end, "A map change can only copy it") make("ModuleScript", "Code", sign):SetAttribute("GameMakerPath", "x") no(function() ${run(copies({ op: 'copy', path: 'ReplicatedStorage.Models.Sign', at: [0, 0, 0] }).changes)} end, "must not run twice")`);
   for (const [scale, why] of [[0, /"scale" is a number/], [[1, 2], /"scale" is a number/], [[1, -1, 1], /"scale"/], ['big', /"scale"/]] as const) assert.throws(() => copies({ op: 'copy', path: RAIL, at: [0, 0, 0], scale }), why);
+  for (const [properties, why] of [[{ Size: [1, 1, 1] }, /gets "scale" instead/], [{ Name: 'x' }, /gets "name" instead/], [{}, /is empty/], [{ CastShadow: 1 }, /true or false/], ['no', /is a table/]] as const) assert.throws(() => copies({ op: 'copy', path: RAIL, at: [0, 0, 0], properties }), why);
   assert.deepEqual(changed([map('01-R', 'a', c.changes.slice(1, 2))], [], [], []).boxes, [[-10, -10, 10, 10]], 'the fault finder looks there');
   assert.deepEqual(changed([map('01-S', 'a', [{ op: 'store', id: '1', scale: 1, cf: [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1] }])], [], [], []).boxes, [[-10, -10, 10, 10]], 'and at things from the store');
 });

@@ -58,6 +58,7 @@ local function progress(text: string)
 end
 
 -- ------------------------------------------------------------------ talking to the app
+local lost = false -- the app could not be reached, which is no fault of what was going on
 local function get(path: string, query: { [string]: string }?): (any, string?)
 	local list = {}
 	for k, v in pairs(query or {}) do table.insert(list, k .. "=" .. HttpService:UrlEncode(v)) end
@@ -65,6 +66,7 @@ local function get(path: string, query: { [string]: string }?): (any, string?)
 		return HttpService:RequestAsync({ Url = BASE .. path .. "?" .. table.concat(list, "&"), Method = "GET", Headers = { ["X-Game-Maker-Key"] = KEY } })
 	end)
 	if not ok then
+		lost = true
 		local e = tostring(res)
 		if string.find(e, "not enabled") then return nil, "Studio blocks the connection. Turn on File, Experience Settings, Security, Allow HTTP Requests." end
 		if string.find(e, "ConnectFail") or string.find(e, "refused") then return nil, "Waiting for Brick Foreman. Open the app to sync." end
@@ -463,7 +465,6 @@ local AT_ONCE = 6
 local uploads: { [string]: number } = plugin:GetSetting("GameMakerUploads") or {} -- fingerprint and owner to asset id. The app keeps them, so nothing is uploaded twice
 local going: { [string]: boolean } = {}
 local fresh: { string } = {} -- not told to the app yet
-local recalled: { [string]: boolean } = {}
 local restUntil = 0
 local function owner(): (number, any, string)
 	if game.CreatorType == Enum.CreatorType.Group and game.CreatorId > 0 then return game.CreatorId, Enum.AssetCreatorType.Group, "group-" .. string.format("%d", game.CreatorId) end
@@ -472,18 +473,25 @@ local function owner(): (number, any, string)
 end
 local function recall()
 	local id, _, name = owner()
-	if recalled[name] then return end
 	local d = get("/uploads", { game = tostring(ServerStorage:GetAttribute(MARK)), owner = name })
 	if not d then return end
-	recalled[name] = true
 	for key, asset in pairs(d.ids) do uploads[key .. "@" .. tostring(id)] = asset end
+	for _, x in fresh do -- newer than what the app knows
+		local key, asset = string.match(x, "^(.-):(%d+)$")
+		if key then uploads[key .. "@" .. tostring(id)] = tonumber(asset) :: number end
+	end
 end
 local function remember()
 	if #fresh == 0 then return end
 	local _, _, name = owner()
 	local list = fresh
 	fresh = {}
-	for i = 1, #list, 40 do get("/uploads", { game = tostring(ServerStorage:GetAttribute(MARK)), owner = name, ids = table.concat(list, ",", i, math.min(#list, i + 39)) }) end
+	for i = 1, #list, 40 do
+		local last = math.min(#list, i + 39)
+		if not get("/uploads", { game = tostring(ServerStorage:GetAttribute(MARK)), owner = name, ids = table.concat(list, ",", i, last) }) then
+			for k = i, last do table.insert(fresh, list[k]) end -- told later
+		end
+	end
 end
 -- Tries again when Roblox asks to slow down; then all of them wait.
 local function patiently(what: string, go: () -> (any, string?)): any
@@ -682,6 +690,7 @@ local function addModels(list: { any })
 	table.sort(todo, function(a, b) return (a.size or 0) < (b.size or 0) end)
 	for i, m in todo do
 		rest = math.max(#todo, #waiting) - i
+		lost = false
 		local ok, made = pcall(buildModel, m)
 		if ok then
 			refused[m.key] = nil
@@ -693,9 +702,9 @@ local function addModels(list: { any })
 				local old = shelf():FindFirstChild(m.name)
 				if old then
 					-- scripts and other things the owner put on the old version move along
-					for _, c in old:GetChildren() do if not c:GetAttribute(PIECE) then c.Parent = made end end
+					arrange.carry(old, made, {})
 					for k, a in pairs(old:GetAttributes()) do if k ~= MODEL then made:SetAttribute(k, a) end end
-					old:Destroy()
+					old.Parent = nil -- not Destroy, which Undo could not bring back
 				end
 				made.Parent = shelf()
 				return true
@@ -703,7 +712,7 @@ local function addModels(list: { any })
 			if not placed then failed = "Studio was busy with another change. Click again." end
 		else
 			failed = tostring(made)
-			refused[m.key] = failed
+			if not lost then refused[m.key] = failed end -- with the app back it goes on by itself
 			break
 		end
 	end
@@ -921,7 +930,10 @@ tick = function()
 	local v, err = get("/sync", { game = mark, place = tostring(game.PlaceId), rev = rev, edited = table.concat(edited, "\n"), models = tostring(#waiting), waiting = table.concat(names, "\n"), owner = select(3, owner()), maps = table.concat(mapNames, "\n"), note = said })
 	asking = false
 	if ServerStorage:GetAttribute(MARK) ~= mark or busy then return end
-	if v then auto, rounds = v.auto == true, rounds + 1 end
+	if v then
+		auto, rounds = v.auto == true, rounds + 1
+		if #fresh > 0 then pcall(remember) end
+	end
 	if not v then
 		note = err or ""
 	elseif v.items then
@@ -960,6 +972,14 @@ end
 local alive = true
 plugin.Unloading:Connect(function() alive = false end)
 render()
+-- While something goes in there are no rounds, so the app hears in another way that this place is still open.
+task.spawn(function()
+	while alive do
+		task.wait(3)
+		local mark = ServerStorage:GetAttribute(MARK)
+		if busy and type(mark) == "string" then get("/here", { game = mark }) end
+	end
+end)
 task.spawn(function()
 	while alive do
 		tick()

@@ -258,6 +258,7 @@ return function(change: any, tell: ((number) -> ())?, undo: ((() -> ()) -> ())?,
 			-- the copy belongs to the map: nothing keeps it the same as the model from now on
 			for _, p in whole(new) do for k in pairs(p:GetAttributes()) do if string.find(k, "^GameMaker") or string.find(k, "^BrickForeman") then p:SetAttribute(k, nil) end end end
 			if op.scale then stretch(new, op.scale) end
+			if op.properties then for _, p in whole(new) do if p:IsA("BasePart") then setAll(p, op.properties) end end end
 			new:PivotTo(frame(op.cf))
 			fresh(new, into())
 		elseif op.op == "store" then

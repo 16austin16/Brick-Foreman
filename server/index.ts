@@ -99,12 +99,14 @@ const accounts = {
   }),
 };
 engine.on('signed-out', (p: Provider) => p === 'claude' ? accounts.claude.refused() : accounts.codex.check());
+/** The Roblox key arrives after the start, and a planned update needs it. */
+let keyThere = () => {}; const robloxKey = process.send ? new Promise<void>((ok) => { keyThere = ok; }) : Promise.resolve();
 // The desktop app keeps the API key, locked by Windows, and hands it over here. It never travels through the page's own requests.
 process.on('message', async (m: any) => {
   if (m?.drawn) return drawings.get(m.drawn)?.(m);
   if (m?.which === 'share') return void (typeof m.savedKey === 'string' && await sharing.restore(m.savedKey));
   const to = m?.which === 'roblox' ? onRoblox : accounts.claude;
-  if (typeof m?.savedKey === 'string') await to.restore(m.savedKey);
+  if (typeof m?.savedKey === 'string') try { await to.restore(m.savedKey); } finally { if (m.which === 'roblox') keyThere(); }
   else if (typeof m?.newKey === 'string') process.send?.({ keyAnswer: m.id, error: await to.use(m.newKey).catch((e) => String(e.message)) });
   else if (m?.forgetKey) await to.forget();
 });
@@ -320,7 +322,7 @@ server.listen(cfg.port, '127.0.0.1', () => {
   const { port } = server.address() as { port: number };
   own.add(`localhost:${port}`).add(`127.0.0.1:${port}`);
   if (process.send) process.send({ port }); else console.log(`Brick Foreman: http://localhost:${port}`);
-  engine.oldDrawings(); engine.oldVideos(); engine.wake(); planned.start(); remind.start(); void studioSync.start(); void studioSync.lookBack(); engine.tick(); accounts.claude.check(); accounts.codex.check(); if (!process.send) void sharing.check();
+  engine.oldDrawings(); engine.oldVideos(); engine.wake(); void Promise.race([robloxKey, new Promise((r) => setTimeout(r, 20_000).unref())]).then(() => { if (!closing) planned.start(); }); remind.start(); void studioSync.start(); void studioSync.lookBack(); engine.tick(); accounts.claude.check(); accounts.codex.check(); if (!process.send) void sharing.check();
 });
 let closing = false;
 const close = () => { if (closing) return; closing = true; planned.stop(); remind.stop(); sharing.stop(); accounts.claude.stop(); ahead.stop(); studioSync.stop(); engine.shutdown(); const t0 = Date.now(); setInterval(() => { if (engine.idle() || Date.now() - t0 > 6000) process.exit(0); }, 100); };

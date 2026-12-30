@@ -1,39 +1,52 @@
 # What's new
 
-## Next version
+## 0.1.0 beta 3, 30 December 2026
 
-- Fixed: large models, such as detailed engines, could freeze the app for many seconds while Studio windows loaded them. They are now read outside the app itself, and about three times as fast.
-- Fixed: pausing the agents did not hold work that was with the Reviewer, so an agent could start again during a pause. The check is now paused too, and starts again when you resume.
-- Fixed: building a new version while the app was open could stop agents from testing until the app was opened again.
-- Games you build in their place on Roblox can be published from the app: it publishes what you last saved there, right away or as a planned update. The API key needs one more permission for this, legacy-asset (manage).
-- Tests use that place too: agents and "Try this version in Studio" now start from the map you last saved on Roblox, not from an older file on your PC.
-- Approved models can go into your place by themselves, like scripts do. Turn it on in Settings, Studio. They are uploaded to your Roblox account or group when they go in.
-- Adding models in Studio is faster: several shapes are uploaded at the same time, small models go first, and nothing is uploaded again after Studio was closed.
-- Fixed: while models went in, a map change said "until you click" without showing a button. You can click it now, and it goes in once the model is done.
-- The orchestrator can set reminders, for example for a deadline you tell it. You get a Windows notification and a line at the top of the app, and what is set is listed next to the chat. One that comes due while the app is closed shows when you open it again.
+**The app**
+- The side bars can be dragged wider or narrower, and folded away with the small arrow on their edge. The menu then shows only its icons.
+- The messages at the top, such as the one about used-up usage, can be closed. They come back only when there is something new to say.
 - When a new version is ready, the app shows its patch notes.
 - The usage ring at the bottom left shows the plan the orchestrator runs on, Claude or ChatGPT.
-- Approved models are uploaded to Roblox even while your place is closed, from a small Studio window in the background. When you open your place they only have to be put in. It uses the setting "Add approved models by themselves", and starts after your place was open once with this version.
-- Map changes can use the game's own models, such as guard rails, and stretch each copy to fit. They stand in your map right away, without pressing Play.
-- The Studio panel says when approved models go in by themselves, and that the place has to stay open for it.
-- Test saves that agents make for a piece of work now go away when you approve it, unless you ask for one that stays. The orchestrator can list and remove the test saves of a game.
-- Fixed: a planned update for such a game could have published an old place file from your PC. That file now only goes out if you choose it.
-- Every picture a task names now lands in the agent's photo folder. Some were left out when the task was older or only gave the file name.
-- You can keep a part of your ChatGPT plan for making pictures. Agents stop using it before that point.
 - Right-click any picture to copy it, for example from the Roblox page into the chat.
-- The orchestrator can read the game's whole Roblox page: title, description, icon, images, numbers, what is for sale and planned updates.
-- Models you approved look real in every test, also while playing, before you click Add in Studio.
-- Map tests are much faster: a window that is still open only takes over what changed, in seconds, and large map plans are worked out in about half the time.
+
+**The orchestrator**
+- Can set reminders, for example for a deadline you tell it. You get a Windows notification and a line at the top of the app. One that comes due while the app is closed shows when you open it again.
+- Reads the game's whole Roblox page: title, description, icon, images, numbers, what is for sale and planned updates.
+- Can list and remove the test saves of a game. Saves that agents make only to check a piece of work go away when you approve it.
+
+**Studio and models**
+- Approved models can go into your place by themselves, like scripts do. Turn it on in Settings, Studio.
+- With that setting on, they are uploaded to Roblox even while your place is closed, from a small Studio window in the background. This starts after your place was open once with this version.
+- Adding models is faster: several shapes are uploaded at the same time, small models go first, and nothing is uploaded again after Studio was closed.
+- Models you approved look real in every test, also while playing, before they are in your place.
+
+**Maps**
+- Map changes can use the game's own models, such as guard rails, and stretch each copy to fit. A copy can have its own shadows, collision, color and other properties.
+- Map tests are much faster: a window that is still open only takes over what changed, and large map plans are worked out in about half the time.
 - Agents check their map work for holes, steps, floating or stuck things and flickering faces before you see it.
 - Agents can let a car drive a whole route by itself, also with a trailer, and get a list of every bump, jump and place where it gets stuck.
-- Up to 20 screenshots and 12 before and after spots for each version, and whole test files can run in Studio.
+
+**Publishing**
+- Games you build in their place on Roblox can be published from the app: it publishes what you last saved there, right away or as a planned update. The API key needs one more permission for this, legacy-asset (manage).
+- Tests of such a game start from the map you last saved on Roblox, not from an older file on your PC.
+- The Roblox page shows changes you made on roblox.com as soon as you come back to the app.
+
+**Agents**
+- You can keep a part of your ChatGPT plan for making pictures. Agents stop using it before that point.
 - Photos you paste, and photos the orchestrator saves, are put into the task's folder, so modelers can line their work up with them and show you both side by side.
+- Modelers give every new model tags, and the library search looks through them, with the words in any order. Ask the orchestrator to tag your older models, or change tags yourself under Edit.
+- Modelers work faster with the newest Vertex Forge: they build, measure and take pictures in groups instead of one at a time.
+- Up to 20 screenshots and 12 before and after spots for each version, and whole test files can run in Studio.
 - After a merge, the Reviewer only checks the files the merge touched, not the whole work again.
-- Modelers give every new model tags, and the library search looks through them. You can change the tags of a saved model under Edit.
-- Older models can get tags too: ask the orchestrator to tag them.
-- The search on the Public page finds models by their tags, with the words in any order.
-- Modelers work faster with the next version of Vertex Forge: they build, measure and take pictures in groups instead of one at a time.
-- Closed a gap: a material could be given a picture from outside the project folder.
+
+**Fixed**
+- Large models, such as detailed engines, could freeze the app for many seconds while Studio windows loaded them.
+- Pausing the agents did not hold work that was with the Reviewer, so an agent could start again during a pause.
+- A planned update could have published an old place file from your PC for a game that is saved on Roblox. That file now only goes out if you choose it.
+- A planned update that could not go out sometimes said nothing. The app now tells you why.
+- A new version of a model could remove something you had put inside one of its parts in Studio. It moves along to the new version now.
+- Some pictures a task names did not reach the agent.
+- A material could be given a picture from outside the project folder.
 
 ## 0.1.0 beta 2, 29 December 2026
 

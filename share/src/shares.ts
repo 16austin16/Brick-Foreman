@@ -136,9 +136,9 @@ const PAGE = 48;
 /** What everybody may see, newest first. No account needed. */
 export async function browse(env: Env, url: URL) {
   const find = (url.searchParams.get('find') ?? '').trim().slice(0, 60), kind = url.searchParams.get('kind') ?? '', before = url.searchParams.get('before') ?? '', [, at, id] = before.match(/^(\d{1,15})-([a-f0-9]{24})$/) ?? []; if (before && !id) throw new Refused('That cannot be shown');
-  const looked = find.toLowerCase().split(/\s+/).filter(Boolean).slice(0, 8); // every word has to be there, in any order
-  const rows = (await env.DB.prepare(`SELECT s.*, u.name by, u.provider by_way FROM shares s JOIN users u ON u.id=s.user_id WHERE s.status='approved' AND u.banned=0 AND (?1='' OR s.kind=?1) AND (?2=0 OR s.decided<?2 OR (s.decided=?2 AND s.id<?3))${looked.map((_, i) => ` AND instr(lower(s.name || ' ' || s.about || ' ' || u.name || ' ' || coalesce(json_extract(s.extra, '$.tags'), '')), ?${i + 5})>0`).join('')} ORDER BY s.decided DESC, s.id DESC LIMIT ?4`)
-    .bind(kind, Number(at) || 0, id ?? '', PAGE + 1, ...looked).all<Share & { by: string; by_way: string }>()).results, page = rows.slice(0, PAGE), last = page.at(-1); return { items: page.map((s) => ({ ...shown(s), note: '' })), next: rows.length > PAGE && last ? `${last.decided}-${last.id}` : null };
+  const looked = find.split(/\s+/).filter(Boolean).slice(0, 8); // every word has to be there, in any order. SQLite's lower() only knows A to Z, so each is looked for both ways
+  const rows = (await env.DB.prepare(`SELECT s.*, u.name by, u.provider by_way FROM shares s JOIN users u ON u.id=s.user_id WHERE s.status='approved' AND u.banned=0 AND (?1='' OR s.kind=?1) AND (?2=0 OR s.decided<?2 OR (s.decided=?2 AND s.id<?3))${looked.map((_, i) => { const text = `lower(s.name || ' ' || s.about || ' ' || u.name || ' ' || coalesce(json_extract(s.extra, '$.tags'), ''))`; return ` AND (instr(${text}, ?${i * 2 + 5})>0 OR instr(${text}, lower(?${i * 2 + 6}))>0)`; }).join('')} ORDER BY s.decided DESC, s.id DESC LIMIT ?4`)
+    .bind(kind, Number(at) || 0, id ?? '', PAGE + 1, ...looked.flatMap((w) => [w.toLowerCase(), w])).all<Share & { by: string; by_way: string }>()).results, page = rows.slice(0, PAGE), last = page.at(-1); return { items: page.map((s) => ({ ...shown(s), note: '' })), next: rows.length > PAGE && last ? `${last.decided}-${last.id}` : null };
 }
 /** Finding somebody by the exact name they sign in with, and who may not send anything. */
 export async function people(env: Env, req: Request, url: URL, user: User): Promise<unknown> {

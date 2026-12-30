@@ -115,7 +115,7 @@ export function roblox({ db, dataDir, build, changed, animations: motions, untou
     throw new Error('Could not see what you saved on Roblox: it has too many versions. Publish it in Studio.');
   }
   const seen = new Map<string, { at: number; value: Promise<SavedPlace | null> }>();
-  const lastSave = (id: number) => { const k = `${id} ${saved(game(id)).place}`, hit = seen.get(k); if (hit && Date.now() - hit.at < 60_000) return hit.value; const value = newest(id); value.catch(() => seen.delete(k)); seen.set(k, { at: Date.now(), value }); return value; };
+  const lastSave = (id: number) => { const k = `${id} ${saved(game(id)).place}`, hit = seen.get(k); if (hit && Date.now() - hit.at < 10_000) return hit.value; const value = newest(id); value.catch(() => seen.delete(k)); seen.set(k, { at: Date.now(), value }); return value; };
   /** The file of one version, exactly as Roblox keeps it. */
   async function placeFile(place: number, version: number): Promise<Buffer> {
     const v = await call('fetch what you saved on Roblox', 'GET', `/asset-delivery-api/v1/assetId/${place}/version/${version}`); let url: URL | null = null; try { url = new URL(v.location); } catch { /* none */ }

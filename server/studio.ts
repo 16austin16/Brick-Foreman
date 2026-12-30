@@ -101,7 +101,7 @@ export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; p
   const saves = testSaves(cfg.dataDir, own.key, () => d.onChange());
   const source = () => readFileSync(new URL('./studio-plugin.luau', import.meta.url), 'utf8').replace('__PORT__', String(port)).replace('__KEY__', own.key).replace('__MAPS__', mapApply).replace('__ARRANGE__', arrangeLuau);
   const installed = () => { try { return readFileSync(target, 'utf8').includes(own.key); } catch { return false; } };
-  const mark = (id: number) => `${own.id}-${id}`, seen = new Map<number, Seen>(); let problem = '';
+  const mark = (id: number) => `${own.id}-${id}`, last = new Map<number, Seen>(), seen = new Map<number, Seen>(); let problem = '';
   const game = (m: string | null) => { const id = m?.startsWith(`${own.id}-`) ? Number(m.slice(own.id.length + 1)) : NaN; return Number.isInteger(id) ? db.get<Game>('SELECT * FROM games WHERE id=?', id) : undefined; };
 
   const build = (project: string, out: string) => new Promise<void>((ok, no) => {
@@ -164,15 +164,21 @@ export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; p
     if (!/^(user|group)-[1-9]\d{0,17}$/.test(owner)) return; const value = JSON.stringify({ owner, have: Object.fromEntries(models.map((m) => [m.name, m.key])) }); if (noted.get(id) === value) return; noted.set(id, value);
     db.run('INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', `in-place-${id}`, value);
   }
+  const partsIn = new Map<string, { part: string; name: string; image: boolean }[]>(); // by model and version: reading a detailed one takes seconds
+  async function partsFor(m: { name: string; key: string; path: string }) {
+    const k = `${m.name} ${m.key}`, had = partsIn.get(k); if (had) return had; const out: { part: string; name: string; image: boolean }[] = [];
+    try {
+      const all = await pieces(m.path, m.key), walk = (g: { pieces: any[]; models?: any[] }) => { for (const p of g.pieces) { const name = `${m.name} ${p.object ?? p.name}`; out.push({ part: p.key, name, image: false }); for (const [kind, image] of Object.entries<string>(p.maps ?? {})) out.push({ part: image, name: `${name} ${kind}`, image: true }); } for (const c of g.models ?? []) walk(c); };
+      if (all.groups) for (const g of all.groups) walk(g); else walk({ pieces: all.pieces });
+    } catch { out.length = 0; /* a broken model: the plugin says so */ }
+    if (partsIn.size > 1000) partsIn.clear(); partsIn.set(k, out); return out;
+  }
   /** Shapes and pictures of approved models that the owner's place will need and Roblox does not have. */
   async function missing(id: number): Promise<Missing | null> {
     const x = db.get<Game>('SELECT * FROM games WHERE id=?', id), at = inPlace(id); if (!x || !at) return null;
     const list = offered(id, await version(x)).models.filter((m) => !m.old && !m.changed && at.have[m.name] !== m.key); if (!list.length) return null;
     const there = uploadsOf(cfg.dataDir, at.owner).all(), had = new Set<string>(), todo: Missing['todo'] = [], add = (model: string, part: string, name: string, image: boolean) => { if (part && !there[part] && !had.has(part)) { had.add(part); todo.push({ model, part, name, image }); } };
-    for (const m of list.map((m) => ({ ...m, size: statSync(m.path, { throwIfNoEntry: false })?.size ?? 0 })).sort((a, b) => a.size - b.size)) try {
-      const all = await pieces(m.path, m.key), walk = (g: { pieces: any[]; models?: any[] }) => { for (const p of g.pieces) { const name = `${m.name} ${p.object ?? p.name}`; add(m.key, p.key, name, false); for (const [kind, image] of Object.entries<string>(p.maps ?? {})) add(m.key, image, `${name} ${kind}`, true); } for (const c of g.models ?? []) walk(c); };
-      if (all.groups) for (const g of all.groups) walk(g); else walk({ pieces: all.pieces });
-    } catch { /* a broken model: the plugin says so */ }
+    for (const m of list.map((m) => ({ ...m, size: statSync(m.path, { throwIfNoEntry: false })?.size ?? 0 })).sort((a, b) => a.size - b.size)) for (const p of await partsFor(m)) add(m.key, p.part, p.name, p.image);
     const [kind, number] = at.owner.split('-'); return todo.length ? { game: mark(id), url: `http://localhost:${port}`, key: own.key, [kind]: Number(number), todo } : null;
   }
   /** Reads something of one of the game's models. */
@@ -193,13 +199,14 @@ export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; p
       if (url.pathname === '/games') return json(res, 200, { games: db.all<Game>('SELECT * FROM games ORDER BY id DESC').map((x) => ({ id: mark(x.id), name: x.name })) });
       const x = game(q.get('game')); if (!x) return json(res, 404, { error: 'This place belongs to a game that is not in this copy of Brick Foreman', unknown: true });
       const here = seen.get(x.id); if (here) here.at = Date.now(); // it asks for shapes for a while when models go in
+      if (url.pathname === '/here') { const was = last.get(x.id); if (!here && was) { seen.set(x.id, { ...was, at: Date.now() }); d.onChange(); } return json(res, 200, { ok: true }); }
       if (url.pathname === '/sync') {
         // A file on this PC of a game that is built on Roblox is only a copy, such as one for a test. Approved work goes into the real place.
         if (q.get('place') === '0' && onlinePlace(x)) return json(res, 200, { error: 'This is a copy on your PC. Work you approve goes into your place on Roblox: use "Open game in Studio" in the app.' });
         const v = await version(x), old = seen.get(x.id), give = offered(x.id, v), auto = !!d.addModels?.() && !d.holds?.(x.id);
         const now: Seen = { at: Date.now(), edited: (q.get('edited') ?? '').split('\n').filter(Boolean).slice(0, 50), models: Math.max(0, Number(q.get('models')) || 0), waiting: (q.get('waiting') ?? '').split('\n').filter((n) => give.models.some((m) => m.name === n)), maps: (q.get('maps') ?? '').split('\n').filter((n) => v.maps.some((m) => m.name === n)), note: (q.get('note') ?? '').slice(0, 300) };
         if (q.get('rev') === give.rev && now.models === now.waiting.length) remember(x.id, q.get('owner') ?? '', give.models.filter((m) => !now.waiting.includes(m.name)));
-        seen.set(x.id, now); if (!old || JSON.stringify({ ...old, at: 0 }) !== JSON.stringify({ ...now, at: 0 })) d.onChange();
+        seen.set(x.id, now); last.set(x.id, now); if (!old || JSON.stringify({ ...old, at: 0 }) !== JSON.stringify({ ...now, at: 0 })) d.onChange();
         return json(res, 200, q.get('rev') === give.rev ? { rev: give.rev, auto } : { rev: give.rev, auto, name: x.name, before: v.before, items: v.items, skipped: v.skipped, problems: v.problems, models: give.models.map(({ name, key, old, changed, to, path }) => ({ name, key, size: statSync(path, { throwIfNoEntry: false })?.size ?? 0, ...(old ? { old } : {}), ...(changed ? { changed } : {}), ...(to ? { to } : {}) })), placed: v.placed, maps: v.maps.map(({ name, key, about, says }) => ({ name, key, about, says })) });
       }
       const key = q.get('key') ?? '', part = q.get('part') ?? '';
@@ -214,7 +221,7 @@ export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; p
   });
   server.on('error', (e: any) => { problem = e.code === 'EADDRINUSE' ? `Another program uses port ${port}, which syncing needs. If a second copy of this app is open, close it.` : e.message; d.onChange(); });
   // Studio closed, or the place was: nobody says goodbye, so notice the silence.
-  const watch = setInterval(() => { let gone = false; for (const [id, s] of seen) if (Date.now() - s.at > 9000) { seen.delete(id); gone = true; } if (gone) d.onChange(); }, 3000); watch.unref();
+  const watch = setInterval(() => { let gone = false; for (const [id, s] of seen) if (Date.now() - s.at > 9000) { seen.delete(id); last.set(id, s); gone = true; } if (gone) d.onChange(); }, 3000); watch.unref();
 
   return {
     /** Starts answering, and brings an installed plugin up to date with this version of the app. */
@@ -225,7 +232,8 @@ export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; p
       return new Promise<void>((ok) => { server.once('listening', ok); server.once('error', () => ok()); server.listen(port, '127.0.0.1'); });
     },
     stop() { clearInterval(watch); server.close(); server.closeAllConnections(); },
-    missing, open: (id: number) => seen.has(id),
+    /** For work that must not go on next to the owner's Studio: a place that was busy for a moment still counts. */
+    missing, open: (id: number) => seen.has(id) || Date.now() - (last.get(id)?.at ?? 0) < 60_000,
     state: (): StudioState => ({ addModels: !!d.addModels?.(), installed: installed(), problem, testData: saves.games(), connected: [...seen].map(([id, { at: _, ...s }]) => { const v = versions.get(id); return { game: id, ...s, unneeded: v ? offered(id, v).out : [] }; }) }),
     /** Says which models the game needs in its place, or takes that back. Nothing is removed from Studio or from the game's files. */
     async need(x: Game, names: string[], needed: boolean) {

@@ -17,7 +17,7 @@ import { findRojo } from '../server/rojo.ts';
 import { arrange, readParts, whereTo } from '../server/arrange.ts';
 import { gameModels, inParts } from '../server/models.ts';
 import { placeable } from '../server/placing.ts';
-import { uploaded } from '../server/testplace.ts';
+import { uploaded, uploadsOf } from '../server/testplace.ts';
 import { fingerprint, markedProject, outside, studio, withLighting } from '../server/studio.ts';
 
 const cleanup: (() => void)[] = []; after(() => cleanup.reverse().forEach((f) => f()));
@@ -67,7 +67,8 @@ test('the plugin keeps a place in step with the approved game and never takes aw
     write: async (f: string, t: string) => { put(f, t); await commitAll(dir, 'w'); return ''; }, remove: async (f: string) => { rmSync(join(dir, f)); await commitAll(dir, 'r'); return ''; },
     place: async (t: string) => { put('Assets/Placements.json', t); await commitAll(dir, 'pl'); return ''; },
     project: async (name: string, y: number) => { project.tree.Workspace[name] = { $className: 'Part', $properties: { Size: [1, y, 1], Anchored: true } }; put('default.project.json', JSON.stringify(project)); await commitAll(dir, 'p'); return ''; },
-    model: async (name: string, which: string) => { put(`Assets/Models/${name}/${name}.glb`, which === 'cone' ? cone : /^\d+$/.test(which) ? model({ node: { translation: [0, Number(which), 0] } }) : which === 'older' ? older : which === 'other' ? model({ node: { translation: [0, 3, 0] } }) : textured); await commitAll(dir, 'm'); return ''; }, pieces: (w: string) => readGlb(w === 'cone' ? cone : textured).pieces.length,
+    model: async (name: string, which: string) => { put(`Assets/Models/${name}/${name}.glb`, which === 'cone' ? cone : /^\d+$/.test(which) ? model({ node: { translation: [0, Number(which), 0] } }) : /^t\d+$/.test(which) ? model({ texture: true, node: { translation: [0, Number(which.slice(1)), 0] } }) : which === 'older' ? older : which === 'other' ? model({ node: { translation: [0, 3, 0] } }) : textured); await commitAll(dir, 'm'); return ''; }, pieces: (w: string) => readGlb(w === 'cone' ? cone : textured).pieces.length,
+    known: () => Object.keys(uploadsOf(join(x.root, 'data'), 'user-42').all()).length, learn: (y: number) => { uploadsOf(join(x.root, 'data'), 'user-42').add(readGlb(model({ node: { translation: [0, y, 0] } })).pieces.map((q, i) => `${q.key}:${777777 + i}`).join()); return ''; },
     parts: async (name: string, list: string) => { put(`Assets/Models/${name}/${name}.glb`, twoParts); put(`Assets/Models/${name}/${name}.parts.json`, list); await commitAll(dir, 'pt'); return ''; }, uploaded: () => Object.values(uploaded(join(x.root, 'data')).all()).sort().join(),
     need: async (n: string, yes: boolean) => { try { await s.need(x.game as any, [n], yes); return s.state().connected.map((c) => c.unneeded.join()).join(); } catch (e: any) { return e.message; } }, waits: () => s.state().connected.map((c) => c.waiting.join()).join(),
     maps: () => s.state().connected.map((c) => c.maps.join()).join(), print: (t: string) => fingerprint(t), imported: () => { x.db.update('games', x.game.id, { imported: JSON.stringify({ at: Date.now() + 1 }) }); return ''; },
