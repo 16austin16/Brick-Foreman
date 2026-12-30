@@ -1,3 +1,5 @@
+import { tableAt, type Table } from './table.ts';
+import type { Difference } from '../../server/savedata.ts';
 import { Fragment, lazy, StrictMode, Suspense, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { api, deskOf, sendPicture, num, ROLE, span, STATUS, statusOf, useLoad, useStream, type AgentEvent, type Account, type ClaudeInfo, type ShareInfo, type Game, type Kind, type LiveTask, type Model, type Modeling, type ProgramInfo, type Provider, type Settings, type Study, type Style, type SavedModel, type Look, type Progress, type SessionInfo, type Parcel, type Sending, type Shared, type GameItem, type RobloxPage, type Art, type Owners, type Who, type Ai, type Question, type Review, type ReviewFile, type State, type TrendGame, type Trends, type PlanLimit, type Usage, type UsageRow, type Store, type ForSale, type History, type RulePlan, type SellRow } from './api.ts';
@@ -24,6 +26,7 @@ function useAct() {
 }
 const enterSends = (send: () => void) => (e: KeyboardEvent) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } };
 
+interface SavedRows { rows: Difference[]; more: number }
 /** Works without the clipboard permission, which this app gives to nobody. */
 function copyText(text: string) { const t = document.createElement('textarea'), was = document.activeElement as HTMLElement | null; t.value = text; t.className = 'sr'; t.style.whiteSpace = 'pre'; (was?.closest('dialog') ?? document.body).append(t); t.select(); const ok = document.execCommand('copy'); t.remove(); was?.focus(); if (!ok) throw new Error('Could not copy. Select the text and press Ctrl+C.'); }
 /** Something an agent quotes, often to be pasted elsewhere, so it can be copied without the formatting marks. */
@@ -32,7 +35,7 @@ function Quote({ text }: { text: string }) {
   const copy = () => { try { copyText(text.replace(/\*\*([^*]+)\*\*/g, '$1').replace(/`([^`]+)`/g, '$1').trim()); setDone('Copied'); } catch (e: any) { setDone(e.message); } };
   return <div className="quote"><blockquote><Rich text={text} /></blockquote><button onClick={copy}><span role="status">{done || 'Copy'}</span></button></div>;
 }
-/** The little formatting agents use in chat: bold, code, simple lists and quotes. */
+/** The little formatting agents use in chat: bold, code, simple lists, tables and quotes. */
 function Rich({ text }: { text: string }) {
   const inline = (s: string) => s.split(/(\*\*[^*]+\*\*|`[^`]+`)/).map((x, i) => x.startsWith('**') && x.length > 4 ? <strong key={i}>{x.slice(2, -2)}</strong> : x.startsWith('`') && x.length > 2 ? <code key={i}>{x.slice(1, -1)}</code> : x);
   return <>{text.trim().replace(/^(#+ .*)\n(?!\n)/gm, '$1\n\n').replace(/^(?!>)(.+)\n(?=>)/gm, '$1\n\n').replace(/^(>.*)\n(?!>|\n)/gm, '$1\n\n').split(/\n{2,}/).map((p, i) => {
@@ -40,12 +43,14 @@ function Rich({ text }: { text: string }) {
     if (lines.every((l) => l.startsWith('>'))) return <Quote key={i} text={lines.map((l) => l.replace(/^>[ \t]?/, '')).join('\n')} />;
     if (/^#+\s/.test(p)) return <h4 key={i}>{inline(p.replace(/^#+\s/, ''))}</h4>;
     // A list often follows its heading without an empty line. Indented lines belong to the point above them.
-    const parts: { kind: 'p' | 'ul' | 'ol'; first: number; lines: string[] }[] = [];
-    for (const l of lines) {
+    const parts: { kind: 'p' | 'ul' | 'ol' | 'table'; first: number; lines: string[]; table?: Table }[] = [];
+    for (let n = 0; n < lines.length; n++) {
+      const l = lines[n], t = tableAt(lines, n); if (t) { parts.push({ kind: 'table', first: 1, lines: [], table: t.table }); n += t.lines - 1; continue; }
       const m = l.match(/^\s*(?:[-*]|(\d+)[.)])\s+(.*)$/), kind = !m ? 'p' : m[1] ? 'ol' : 'ul', last = parts.at(-1);
-      if (!m && last && last.kind !== 'p' && /^\s+\S/.test(l)) last.lines[last.lines.length - 1] += ` ${l.trim()}`; else if (last?.kind === kind) last.lines.push(m ? m[2] : l); else parts.push({ kind, first: Number(m?.[1] ?? 1), lines: [m ? m[2] : l] });
+      if (!m && last && (last.kind === 'ul' || last.kind === 'ol') && /^\s+\S/.test(l)) last.lines[last.lines.length - 1] += ` ${l.trim()}`; else if (last?.kind === kind) last.lines.push(m ? m[2] : l); else parts.push({ kind, first: Number(m?.[1] ?? 1), lines: [m ? m[2] : l] });
     }
     return <Fragment key={i}>{parts.map((x, k) => { const items = () => x.lines.map((l, j) => <li key={j}>{inline(l)}</li>);
+      if (x.table) { const { head, rows, right } = x.table; return <div key={k} className="said-table" role="group" aria-label="Table" tabIndex={0}><table><thead><tr>{head.map((c, j) => <th key={j} scope="col" className={right[j] ? 'n' : ''}>{inline(c)}</th>)}</tr></thead><tbody>{rows.map((r, j) => <tr key={j}>{r.map((c, m) => <td key={m} className={right[m] ? 'n' : ''}>{inline(c)}</td>)}</tr>)}</tbody></table></div>; }
       return x.kind === 'ul' ? <ul key={k}>{items()}</ul> : x.kind === 'ol' ? <ol key={k} start={x.first}>{items()}</ol> : <p key={k}>{x.lines.map((l, j) => <span key={j}>{j > 0 && <br />}{inline(l.replace(/^#+\s/, ''))}</span>)}</p>; })}</Fragment>;
   })}</>;
 }
@@ -399,7 +404,7 @@ function RobloxKeyBox({ p }: { p: RobloxPage }) {
     <div className="row"><button onClick={() => setChange(true)}>Change key</button><button onClick={() => void window.desktop!.removeKey('roblox')}>Remove key</button></div></div>;
   return <form className="key-form" onSubmit={(e) => { e.preventDefault(); void save(); }}><label htmlFor="rk"><strong>Roblox API key</strong></label><div className="row"><input id="rk" type="password" autoComplete="off" spellCheck={false} value={key} onChange={(e) => setKey(e.target.value)} /><button className="primary" disabled={busy || !key.trim()}>{busy ? 'Checking…' : 'Save key'}</button>{change && <button type="button" onClick={() => setChange(false)}>Cancel</button>}</div>
     {error && <p className="error" role="alert">{error}</p>}<p className="muted small">The key lets this app publish for you, with no password. Windows locks it on this PC, and it is only sent to Roblox.</p>
-    <details><summary>How to make one</summary><ol><li>Open <a href="https://create.roblox.com/dashboard/credentials?activeTab=ApiKeysTab" target="_blank" rel="noreferrer">API Keys in the Creator Hub</a> and press Create API Key. Make it under your own account, not a group.</li><li>Under Access Permissions add these, for all your experiences: universe (write), universe-places (write), universe.place (write), and assets (read and write). To publish for groups, also add group (read), which only lets the app see what your role in each group may do, and include those groups under assets. To see and make what players buy, add developer-product (read and write) and game-pass (read and write). To let the orchestrator look at things your game saved, such as notes from an admin menu, add universe-datastores and tick only read under universe-datastores.objects. Roblox may word them a little differently. After you save the key, this page says if one is missing.</li><li>Save, copy the key, and paste it here.</li></ol></details></form>;
+    <details><summary>How to make one</summary><ol><li>Open <a href="https://create.roblox.com/dashboard/credentials?activeTab=ApiKeysTab" target="_blank" rel="noreferrer">API Keys in the Creator Hub</a> and press Create API Key. Make it under your own account, not a group.</li><li>Under Access Permissions add these, for all your experiences: universe (write), universe-places (write), universe.place (write), and assets (read and write). To publish for groups, also add group (read), which only lets the app see what your role in each group may do, and include those groups under assets. To see and make what players buy, add developer-product (read and write) and game-pass (read and write). To let the orchestrator look at things your game saved, such as notes from an admin menu, add universe-datastores and tick only read under universe-datastores.objects. If it should also change them, which you agree to each time, tick update there too. Roblox may word them a little differently. After you save the key, this page says if one is missing.</li><li>Save, copy the key, and paste it here.</li></ol></details></form>;
 }
 /** Whose game it will be: yours, or one of the groups Roblox says you can publish for. */
 function OwnerPick({ p, choose, busy }: { p: RobloxPage; choose: (group: number | null) => void; busy: boolean }) {
@@ -813,17 +818,21 @@ function Settled({ s, ask }: { s: State; ask: (t: string) => void }) {
 function NoteRows({ rows }: { rows: { path: string; find: string; replace: string }[] }) {
   return <ul className="tidy-list notes">{rows.map((r, i) => <li key={i}><strong>{r.path.split('/').pop()}</strong><div className="tidy-pair"><div><small>Now</small><p>{r.find}</p></div><div><small>After</small>{r.replace ? <p>{r.replace}</p> : <p className="muted">Gone</p>}</div></div></li>)}</ul>;
 }
+/** What would change in the data the published game saved. */
+function DataRows({ data }: { data: SavedRows }) {
+  return <><ul className="tidy-list notes">{data.rows.map((r, i) => <li key={i}>{r.at && <strong>{r.at}</strong>}<div className="tidy-pair"><div><small>Now</small>{r.now === null ? <p className="muted">Not there</p> : <p>{r.now}</p>}</div><div><small>After</small>{r.then === null ? <p className="muted">Gone</p> : <p>{r.then}</p>}</div></div></li>)}</ul>{data.more > 0 && <p className="muted small">And {data.more} more.</p>}</>;
+}
 function QuestionCard({ q, from }: { q: Question; from: string }) {
   const plan: RulePlan | undefined = q.action ? JSON.parse(q.action).rules : undefined; return plan ? <CleanUpCard q={q} plan={plan} /> : <PlainCard q={q} from={from} />;
 }
 function PlainCard({ q, from }: { q: Question; from: string }) {
-  const [own, setOwn] = useState(''), a = useAct(), options: { label: string; detail?: string }[] = JSON.parse(q.options), { sell, notes }: { sell?: SellRow[]; notes?: Parameters<typeof NoteRows>[0]['rows'] } = q.action ? JSON.parse(q.action) : {};
+  const [own, setOwn] = useState(''), a = useAct(), options: { label: string; detail?: string }[] = JSON.parse(q.options), { sell, notes, data }: { sell?: SellRow[]; data?: SavedRows; notes?: Parameters<typeof NoteRows>[0]['rows'] } = q.action ? JSON.parse(q.action) : {};
   const send = (answer: string) => a.act(() => api(`/questions/${q.id}`, { answer }));
   return <section className="question" aria-label={`Question from ${from}`}>
     <button className="x" disabled={a.busy} aria-label="Close without answering" title={q.task_id === null ? 'Close without answering' : 'Close without answering. The agent decides by itself.'} onClick={() => a.act(() => api(`/questions/${q.id}/close`, {}))}><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 2l8 8M10 2l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg></button>
-    <p className="from">{from} asks</p><h3>{q.question}</h3>{sell && <SellRows rows={sell} />}{notes && <NoteRows rows={notes} />}
+    <p className="from">{from} asks</p><h3>{q.question}</h3>{sell && <SellRows rows={sell} />}{notes && <NoteRows rows={notes} />}{data && <DataRows data={data} />}
     {options.length > 0 && <div className="options">{options.map((o) => <button key={o.label} disabled={a.busy} onClick={() => send(o.label)}><strong>{o.label}</strong>{o.detail && <span>{o.detail}</span>}</button>)}</div>}
-    <form className="row" onSubmit={(e) => { e.preventDefault(); if (own.trim()) send(own); }}><input aria-label="Your own answer" placeholder={sell || notes ? 'Or say what to change' : options.length ? 'Or type your own answer' : 'Your answer'} value={own} onChange={(e) => setOwn(e.target.value)} /><button disabled={a.busy || !own.trim()}>Answer</button></form>{a.note}
+    <form className="row" onSubmit={(e) => { e.preventDefault(); if (own.trim()) send(own); }}><input aria-label="Your own answer" placeholder={sell || notes || data ? 'Or say what to change' : options.length ? 'Or type your own answer' : 'Your answer'} value={own} onChange={(e) => setOwn(e.target.value)} /><button disabled={a.busy || !own.trim()}>Answer</button></form>{a.note}
   </section>;
 }
 const asker = (s: State, q: Question) => q.task_id === null ? 'The orchestrator' : `The ${s.tasks.find((t) => t.id === q.task_id)?.agent ?? 'agent'} (${s.tasks.find((t) => t.id === q.task_id)?.title})`;

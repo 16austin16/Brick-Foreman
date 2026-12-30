@@ -1,3 +1,4 @@
+import type { Entry, Where } from './savedata.ts';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename, extname, join } from 'node:path';
 import type { Db, Game } from './db.ts';
@@ -40,6 +41,7 @@ interface Deps { /** The place in the game's folder was never saved by the owner
 
 const API = 'https://apis.roblox.com', EMPTY_PLACE = 95206881; // Roblox's own Baseplate, which a new game starts from
 // Only permissions that Roblox's key form offers ("catalog" scopes in its docs). Its direct list of groups to publish for needs one that the form does not have.
+const DATA = 'universe-datastores.objects', entryAt = (universe: number, store: string, scope: string, key: string) => { const e = encodeURIComponent; return `/cloud/v2/universes/${universe}/data-stores/${e(store)}${scope && scope !== 'global' ? `/scopes/${e(scope)}` : ''}/entries/${e(key)}`; };
 const NEEDS: [scope: string, what: string][] = [['universe:write', 'make a new game'], ['universe-places:write', 'upload the game'], ['universe.place:write', 'change the title and description'], ['asset:read', 'see the images'], ['asset:write', 'change the icon and images'], ['group:read', 'see which groups you can publish to']];
 
 /** The place for Studio lies next to the game's files. It has everything the owner built and added there. */
@@ -71,7 +73,7 @@ export function roblox({ db, dataDir, build, changed, animations: motions, untou
     const v: any = await r.json().catch(() => ({})); if (r.ok) return v;
     const said = String(v.message ?? v.errors?.[0]?.message ?? '').slice(0, 300);
     if (r.status === 401 && /key/i.test(said)) { keyInfo = { ...keyInfo, state: 'bad' }; changed(); }
-    throw Object.assign(new Error(`Could not ${what}: ${r.status === 401 ? 'Roblox does not accept your API key.' : r.status === 403 ? `your account or your API key is not allowed to do this.${said ? ` (${said})` : ''}` : r.status === 409 && /^\/(game-passes|developer-products)\//.test(path) ? said || 'it clashes with something Roblox has already. Check the list and try again.' : r.status === 409 ? 'the game is open in Studio with Team Create. Close it there first.' : r.status === 429 ? 'that was too often. Wait a minute.' : said || `Roblox answered ${r.status}`}`), { unsure: r.status >= 500, status: r.status });
+    throw Object.assign(new Error(`Could not ${what}: ${r.status === 401 ? 'Roblox does not accept your API key.' : r.status === 403 ? `your account or your API key is not allowed to do this.${said ? ` (${said})` : ''}` : r.status === 409 && /^\/(game-passes|developer-products)\//.test(path) ? said || 'it clashes with something Roblox has already. Check the list and try again.' : /\/data-stores\//.test(path) && (r.status === 409 || r.status === 412) ? 'the game saved something newer there in the meantime.' : r.status === 409 ? 'the game is open in Studio with Team Create. Close it there first.' : r.status === 429 ? 'that was too often. Wait a minute.' : said || `Roblox answered ${r.status}`}`), { unsure: r.status >= 500, status: r.status });
   }
   const reading = new Map<number, Promise<Numbers>>();
   /** Asks Roblox's numbers service. It answers a key without the permission the same way as a wrong key, so that says nothing about the key itself. */
@@ -228,11 +230,19 @@ export function roblox({ db, dataDir, build, changed, animations: motions, untou
       try { return { needs: null, numbers: await reading.get(id)! }; } catch (e: any) { if (e.needs) return { needs: 'permission', numbers: null }; throw e; }
     },
     /** One entry of a data store of the published game. Only ever read. */
-    async read(id: number, { store, key: entry, scope }: { store: string; key: string; scope: string }): Promise<unknown> {
+    async read(id: number, what: Where): Promise<unknown> { return (await this.entry(id, what))?.value; },
+    /** All of one entry. For a change the key also has to be allowed to write it, which is checked before anything is offered to the owner. */
+    async entry(id: number, { store, key: entry, scope }: Where, change = false): Promise<Entry | undefined> {
       const u = saved(game(id)).universe; if (!u) throw new Error('This game is not on Roblox yet, so it has not saved anything.'); if (!key) throw new Error('The owner has not saved a Roblox API key yet. It is made on the Roblox page of the app.');
-      const may = () => allows('universe-datastores.objects', 'read'); if (!may()) await this.use(key, true); // it may have been given more permissions
-      if (!may()) throw new Error("The owner's Roblox API key may not read saved data. Tell them: in the Creator Hub, open the API key, add the API System universe-datastores, choose this game, and tick only \"read\" under universe-datastores.objects. Then ask again. Nothing has to be changed in the app.");
-      const e = encodeURIComponent; try { return (await call('read the saved data', 'GET', `/cloud/v2/universes/${u}/data-stores/${e(store)}${scope && scope !== 'global' ? `/scopes/${e(scope)}` : ''}/entries/${e(entry)}`)).value; } catch (x: any) { if (x.status === 404) return undefined; throw x; }
+      const may = () => allows(DATA, 'read') && (!change || allows(DATA, 'update')); if (!may()) await this.use(key, true); // it may have been given more permissions
+      if (!allows(DATA, 'read')) throw new Error("The owner's Roblox API key may not read saved data. Tell them: in the Creator Hub, open the API key, add the API System universe-datastores, choose this game, and tick only \"read\" under universe-datastores.objects. Then ask again. Nothing has to be changed in the app.");
+      if (!may()) throw new Error("The owner's Roblox API key may read saved data but not change it. Tell them: in the Creator Hub, open the API key and tick \"update\" under universe-datastores.objects for this game. Then ask again. Nothing has to be changed in the app.");
+      try { const v = await call('read the saved data', 'GET', entryAt(u, store, scope, entry)); return { value: v.value, revision: String(v.revisionId ?? ''), etag: v.etag, users: v.users, attributes: v.attributes }; } catch (x: any) { if (x.status === 404) return undefined; throw x; }
+    },
+    /** Saves a new value, once, and only over the version it was made from. Roblox clears who and what an entry is marked with unless that is sent along. */
+    async write(id: number, what: Where, was: Entry, value: unknown): Promise<{ revision: string }> {
+      const now = await this.entry(id, what, true); if (!now) throw new Error('It is no longer there.'); if (!was.revision || now.revision !== was.revision) throw new Error('The game saved something newer there in the meantime.');
+      const v = await call('change the saved data', 'PATCH', entryAt(saved(game(id)).universe!, what.store, what.scope, what.key), { value, ...(now.etag ? { etag: now.etag } : {}), ...(now.users ? { users: now.users } : {}), ...(now.attributes ? { attributes: now.attributes } : {}) }); return { revision: String(v.revisionId ?? '') };
     },
     /** What players can buy in the game. Passes are public; developer products only show to a key that may read them. */
     async store(id: number, fresh = false): Promise<Store> {
