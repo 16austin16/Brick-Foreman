@@ -21,7 +21,7 @@ A Windows app for making Roblox games with a team of AI agents. You talk to an o
 - **Library:** keep models, and ways of making things, to use in any game.
 - **Public library:** look through what others shared and save it to your own library, no account needed. Sign in with GitHub or Discord to share something yourself. An admin looks at it first.
 - **Share with a friend:** type their GitHub or Discord username, and they find it under **Shared with me**. Nobody else sees it.
-- **Roblox page:** title, description, icon and images, and a button that publishes to your account or a group. Restart the servers from there, or plan an update: it publishes and restarts the servers at a time you choose, once, every day or every week, while the app is open.
+- **Roblox page:** title, description, icon and images, and a button that publishes to your account or a group. The orchestrator can read the page too, and you can right-click any picture to copy it. Restart the servers from there, or plan an update: it publishes and restarts the servers at a time you choose, once, every day or every week, while the app is open.
 - **Numbers:** how your published game is doing, from Roblox: players, how many come back, sales, where new players leave, and what to fix first.
 - **Trending:** live Roblox charts with graphs of how many people play each game, to help you come up with an idea.
 - **Usage:** what each agent and game used of your plan. With both a Claude and a ChatGPT plan signed in, the other one takes over when one is used up, and hands back when it returns. You can also let agents stop at a percentage you set, to keep some for yourself.
