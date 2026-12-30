@@ -12,7 +12,7 @@ export type AgentEvent =
   | { kind: 'read'; texts: string[] } // messages that arrived while it worked, and have now been handed over
   | { kind: 'tool'; name: string; input: any } | { kind: 'problem'; text: string } | { kind: 'image'; data: string; mime: string };
 export interface RunOptions {
-  cwd: string; prompt: string; resume?: string; system: string; model: string; maxTurns: number; files: string[];
+  cwd: string; prompt: string; resume?: string; system: string; model: string; maxTurns: number; files: string[]; /** Tokens: a conversation that gets longer than this goes on from a summary of its older part. Every step reads all of it again, so this is most of what a long task costs. */ window?: number;
   tools: AppTool[]; mcp?: Record<string, McpServerConfig>; gate: Gate; hidden?: string[]; effort?: string; onEvent: (e: AgentEvent) => void;
   /** What to tell it when few steps are left, once in good time and once right before the end. Nothing is said when this gives nothing. */
   nearEnd?: (left: number, last: boolean) => string;
@@ -48,6 +48,7 @@ const user = (text: string): SDKUserMessage => ({ type: 'user', message: { role:
 
 /** The Claude Code to run, and the environment it gets. Asked at every start, so a change of account counts from the next one. */
 export type ClaudeProgram = () => { exe: string | null; env: Record<string, string | undefined> };
+const compacting = <T extends { env?: Record<string, string | undefined> }>(s: T, window?: number): T => window ? { ...s, env: { ...s.env, CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(window) } } : s;
 const started = (p: ClaudeProgram) => { const { exe, env } = p(); if (!exe) throw new Error(SIGNED_OUT); return { pathToClaudeCodeExecutable: exe, env }; };
 
 /** The models this account can use, asked from Claude Code itself. Nothing is sent to a model. */
@@ -111,7 +112,7 @@ export const claudeRunner = (program: ClaudeProgram): Runner => (o) => {
       const q = asking = query({
         prompt: input(),
         options: {
-          cwd: o.cwd, resume: o.resume, systemPrompt: o.system, model: o.model, effort: (o.effort || undefined) as EffortLevel | undefined, maxTurns: o.maxTurns, abortController: abort, ...started(program),
+          cwd: o.cwd, resume: o.resume, systemPrompt: o.system, model: o.model, effort: (o.effort || undefined) as EffortLevel | undefined, maxTurns: o.maxTurns, abortController: abort, ...compacting(started(program), o.window),
           settingSources: [], strictMcpConfig: true, mcpServersDelivery: 'argv', /* older versions of Claude Code know no other way */ tools: o.files, disallowedTools: o.hidden, includePartialMessages: true, permissionMode: 'default',
           mcpServers: { ...o.mcp, app },
           canUseTool: async () => ({ behavior: 'deny', message: 'Not available.' }), // the hook below decides; this only catches gaps

@@ -6,7 +6,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { z } from 'zod';
-import { codexEnv, codexLimits, codexProgram, codexRunner } from '../server/codex.ts';
+import { codexEnv, codexLimits, codexPainter, codexProgram, codexRunner } from '../server/codex.ts';
 import { codexSaid, codexSessions } from '../server/codexsessions.ts';
 import { ROOT } from '../server/config.ts';
 import { makeGate } from '../server/gate.ts';
@@ -79,4 +79,16 @@ test('how full the plan is comes from Codex, and an account without a plan has n
 test('without a sign-in it says so', { skip: !exe && 'Codex is not downloaded', timeout: 30_000 }, async () => {
   const r = await codexRunner(() => exe, () => codexEnv(join(root, 'empty')))({ cwd: root, prompt: 'x', system: 'x', model: '', maxTurns: 5, files: [], gate: () => ({ allow: false, reason: '' }), tools: [], onEvent: () => {} }).done;
   assert.equal(r.error, 'You are not signed in to Codex.');
+});
+
+test('one picture is made with the plan, from a description and other pictures, and never with a key', async () => {
+  const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64'), asked: [string, any][] = []; let account: any = { type: 'chatgpt' }, says: [string, any][] = [], closed = 0;
+  const open = (_exe: string, _env: any, on: any) => ({ hello: async () => {}, close: () => { closed++; }, call: async (method: string, p: any): Promise<any> => { asked.push([method, p]); if (method === 'account/read') return { account }; if (method === 'thread/start') return { thread: { id: 'T' } }; if (method === 'turn/start') setTimeout(() => { for (const [m, x] of says) on.notify(m, { threadId: 'T', ...x }); }, 1); return {}; } });
+  const paint = codexPainter(() => 'codex.exe', () => ({ CODEX_HOME: root }), { most: 300, open: open as any }), item = (x: object): [string, any] => ['item/completed', { item: { type: 'imageGeneration', id: 'i', status: 'completed', failure: null, ...x } }], end: [string, any] = ['turn/completed', { turn: { error: null } }];
+  says = [item({ result: PNG.toString('base64') }), end]; assert.deepEqual(await paint({ prompt: 'A red brick car', from: ['C:/a.png'], transparent: true }), PNG);
+  const thread = asked.find(([m]) => m === 'thread/start')![1], turn = asked.find(([m]) => m === 'turn/start')![1]; assert.equal(thread.config['features.image_generation'], true); assert.equal(thread.config['features.shell_tool'], false); assert.equal(thread.ephemeral, true); assert.match(turn.input[0].text, /attached picture[^]*fully transparent[^]*A red brick car/); assert.deepEqual(turn.input[1], { type: 'localImage', path: 'C:/a.png' });
+  const file = join(root, 'made.png'); writeFileSync(file, PNG); says = [item({ result: '', savedPath: file })]; assert.deepEqual(await paint({ prompt: 'x' }), PNG);
+  says = [item({ result: '', failure: { type: 'usageLimitExceeded', limitId: 'x', resetsAt: 1_900_000_000 } })]; await assert.rejects(paint({ prompt: 'x' }), /used up until/);
+  says = [['item/completed', { item: { type: 'agentMessage', text: 'That cannot be drawn.' } }], end]; await assert.rejects(paint({ prompt: 'x' }), /No picture was made\. That cannot be drawn/); says = []; await assert.rejects(paint({ prompt: 'x' }), /took too long/);
+  account = { type: 'apiKey' }; const n = asked.length; await assert.rejects(paint({ prompt: 'x' }), /needs a ChatGPT plan/); assert.equal(asked.length, n + 1, 'nothing was started'); assert.equal(closed, 6);
 });

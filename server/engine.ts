@@ -2,6 +2,7 @@ import type { ForSale, NumbersPage, Sell, Store } from './roblox.ts';
 import { inWords } from './numbers.ts';
 import { markedProject, outside, withLighting } from './studio.ts';
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { homedir } from 'node:os';
 import { appendFileSync, copyFileSync, createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -13,7 +14,7 @@ import { hiddenVfTools, inside, makeGate, VF_LOOK } from './gate.ts';
 import type { Content } from './filetools.ts';
 import * as g from './git.ts';
 import type { Photo, PhotoSearch } from './photos.ts';
-import { drawing, IMAGES, imageSize, madeForPage, type Drawing } from './images.ts';
+import { drawing, IMAGES, imageSize, madeForPage, smaller, type Drawing } from './images.ts';
 import { bigFiles, keepLarge, LEFT_OUT, leftOut, lostWork, type Large, largeWork, sizeOf, swapLarge } from './leftout.ts';
 import { PLAYERS, PLAYER_NAME, openPlayer, playerNames, readPlayer } from './testplayers.ts';
 import { deskFile, openInStudio, type Desk } from './desk.ts';
@@ -22,6 +23,7 @@ import { OUT_OF_STEPS, SIGNED_OUT, SIGNED_OUT_CODEX, type AgentEvent, type AppTo
 import { luauTool } from './luau.ts';
 import { isMap, mapChanges, MAPS } from './mapchange.ts';
 import { openRules, type Rule, type RulePlan } from './rules.ts';
+import type { Painting } from './codex.ts';
 import { atLeastXhigh, EFFORTS, MAX_AGENTS, openSettings, PROVIDER_NAMES, type Ai, type Kind, type Model, type Provider, type Settings, type Who } from './settings.ts';
 import { record, usage, type Used, type PlanLimit } from './usage.ts';
 import { slug } from './slug.ts';
@@ -48,7 +50,7 @@ export class UserError extends Error {}
 export interface SellRow { send: Sell; icon: string | null; was: { name: string; about: string; price: number | null; onSale: boolean } | null }
 /** How long a brief summary may be, in letters. */
 const SHORT = 350;
-export interface Deps { /** How long an agent waits for a teammate's answer, in ms. Only tests change it. */ patience?: number; /** This account is signed in with a plan, so it can go on when the other one is used up. */ standby?: (p: Provider) => boolean; /** One entry the published game saved. Undefined when there is none. */ saved?: (gameId: number, what: { store: string; key: string; scope: string }) => Promise<unknown>; cfg: Config; db: Db; runner: Runner; codex?: Runner; trends: TrendsApi; vf: VertexForge; /** Where agents' connection to Vertex Forge is, or null when it is not installed. */ vfServer?: () => string | null; /** A hidden Blender whose scene stays in this file, or nowhere. */ blender?: (keep: string | null) => Blender; rojo?: string; /** How full the plans are, for when a refusal does not say when it ends. */ plan?: (p: Provider) => Promise<PlanLimit[] | null>; /** Stands in for datastores when the owner tries a version. */ tests?: { url: string; saves: TestSaves }; /** Roblox Studio, for agents to try their work in. */ desk?: Desk; /** What players can buy in a game with Robux. */ store?: (gameId: number, fresh?: boolean) => Promise<Store>; /** Makes or changes one of those. Only used for what the owner agreed to on a card. */ sell?: (gameId: number, x: Sell) => Promise<{ id: number }>; /** How the published game is doing. */ numbers?: (gameId: number) => Promise<NumbersPage>; /** Keeps a picture of the game as an icon for one of those. */ sellIcon?: (gameId: number, picture: string) => { id: string; url: string | null }; /** Photos of real things. Left out in tests that must not go online. */ photos?: PhotoSearch; /** Turns a drawing into a PNG. */ draw?: (d: Drawing) => Promise<Buffer>; /** The models of every account that is ready. */ models?: () => Record<Provider, Model[]> }
+export interface Deps { /** Makes one picture with OpenAI's image model, on the owner's ChatGPT plan. */ paint?: (p: Painting) => Promise<Buffer>; /** How long an agent waits for a teammate's answer, in ms. Only tests change it. */ patience?: number; /** This account is signed in with a plan, so it can go on when the other one is used up. */ standby?: (p: Provider) => boolean; /** One entry the published game saved. Undefined when there is none. */ saved?: (gameId: number, what: { store: string; key: string; scope: string }) => Promise<unknown>; cfg: Config; db: Db; runner: Runner; codex?: Runner; trends: TrendsApi; vf: VertexForge; /** Where agents' connection to Vertex Forge is, or null when it is not installed. */ vfServer?: () => string | null; /** A hidden Blender whose scene stays in this file, or nowhere. */ blender?: (keep: string | null) => Blender; rojo?: string; /** How full the plans are, for when a refusal does not say when it ends. */ plan?: (p: Provider) => Promise<PlanLimit[] | null>; /** Stands in for datastores when the owner tries a version. */ tests?: { url: string; saves: TestSaves }; /** Roblox Studio, for agents to try their work in. */ desk?: Desk; /** What players can buy in a game with Robux. */ store?: (gameId: number, fresh?: boolean) => Promise<Store>; /** Makes or changes one of those. Only used for what the owner agreed to on a card. */ sell?: (gameId: number, x: Sell) => Promise<{ id: number }>; /** How the published game is doing. */ numbers?: (gameId: number) => Promise<NumbersPage>; /** Keeps a picture of the game as an icon for one of those. */ sellIcon?: (gameId: number, picture: string) => { id: string; url: string | null }; /** Photos of real things. Left out in tests that must not go online. */ photos?: PhotoSearch; /** Turns a drawing into a PNG. */ draw?: (d: Drawing) => Promise<Buffer>; /** The models of every account that is ready. */ models?: () => Record<Provider, Model[]> }
 /** Something in one game that can be kept: a model, or how a piece was made. "saved" is its place in the library, once it is there. */
 export interface GameItem { id: string; kind: 'model' | 'style'; name: string; about: string; guide: string; pictures: string[]; roles: Role[]; careful: boolean; saved: string | null; /** Tells which model it is, whatever it is called. */ key?: string }
 export interface Study { id: number; folder: string; about: string; line: string; error: string | null; style: string | null }
@@ -61,6 +63,11 @@ const WAITS = 'Waits for your usage to reset, then goes on by itself', SOON = 15
 const signedOutOf = (e?: string): Provider | null => e === SIGNED_OUT ? 'claude' : e === SIGNED_OUT_CODEX ? 'codex' : null;
 type Live = { handle: RunHandle; since: number; checking?: boolean };
 /** After this many returns by the Reviewer in a row, the owner decides. */
+/** Width of a picture that is only for a check. */
+const QUICK = 1120;
+const PAINT_SIZES: Record<string, [number, number]> = { icon: [512, 512], page: [1920, 1080] };
+/** From this many tokens on, an agent goes on from a summary, and gets its task again word for word. */
+const LONG = 250_000, AGAIN = '[App] The older part of this conversation is a summary now.';
 const MAX_MORE = 3, MAX_RETURNS = 2, MAX_PICTURES = 8, MADE = 'Made an image';
 
 export interface IdleAgent { key: string; name: string; about: string; runsOn: string }
@@ -322,8 +329,8 @@ export class Engine extends EventEmitter {
     const before = !resume && (game.session_id || game.imported) ? this.history(gameId) : '', gone = before ? this.rules.dropped(gameId, 0) : [], settled = this.rules.list(gameId).map((x) => x.text);
     let didAnything = false, /** The other account takes over. */ over = false;
     const handle = this.run(provider, {
-      cwd: game.path, prompt: before ? `You are taking over this conversation. The last messages, for context:\n${before}${gone.length ? `\n\nThe owner has removed these rules since they were settled. They no longer apply, whatever was said about them above:\n${gone.map((x) => `- ${x}`).join('\n')}` : ''}\n\nUse list_tasks for the state of the work. New:\n${prompt}` : prompt, resume, system: ORCHESTRATOR(game.name, { maxAgents, crew: crew.map((k) => ({ ...k, runsOn: this.runsOn(k) })), images: !!this.d.draw, photos: !!this.d.photos, store: this.settings.get().store && this.settings.get().studio, settled, runsOn: { scripter: this.runsOn(ai.scripter), modeler: this.runsOn(ai.modeler) }, styles: this.styles.list(), models: this.models.list() }), model, effort, maxTurns: 60,
-      files: ['Read', 'Glob', 'Grep'], tools: [...this.leadTools(gameId), ...this.chatImageTool(gameId), ...this.photoTools(gameId)].map((t) => ({ ...t, run: (a: any) => { let r: ReturnType<typeof t.run>; try { r = t.run(a); } catch (e) { this.doing(gameId); throw e; } if (r instanceof Promise) return r.finally(() => this.doing(gameId)); this.doing(gameId); return r; } })), gate: makeGate(game.path, { write: false, read: [this.pictureDir(gameId)] }),
+      cwd: game.path, prompt: before ? `You are taking over this conversation. The last messages, for context:\n${before}${gone.length ? `\n\nThe owner has removed these rules since they were settled. They no longer apply, whatever was said about them above:\n${gone.map((x) => `- ${x}`).join('\n')}` : ''}\n\nUse list_tasks for the state of the work. New:\n${prompt}` : prompt, resume, system: ORCHESTRATOR(game.name, { maxAgents, crew: crew.map((k) => ({ ...k, runsOn: this.runsOn(k) })), images: !!this.d.draw, paints: this.paints, photos: !!this.d.photos, store: this.settings.get().store && this.settings.get().studio, settled, runsOn: { scripter: this.runsOn(ai.scripter), modeler: this.runsOn(ai.modeler) }, styles: this.styles.list(), models: this.models.list() }), model, effort, maxTurns: 60,
+      files: ['Read', 'Glob', 'Grep'], tools: [...this.leadTools(gameId), ...this.chatImageTool(gameId), ...this.chatPaintTool(gameId), ...this.photoTools(gameId)].map((t) => ({ ...t, run: (a: any) => { let r: ReturnType<typeof t.run>; try { r = t.run(a); } catch (e) { this.doing(gameId); throw e; } if (r instanceof Promise) return r.finally(() => this.doing(gameId)); this.doing(gameId); return r; } })), gate: makeGate(game.path, { write: false, read: [this.pictureDir(gameId)] }),
       onEvent: (e) => {
         if (!didAnything && ['delta', 'text', 'tool'].includes(e.kind)) { didAnything = true; this.wasRead(gameId, held); }
         if (e.kind === 'read') { this.wasRead(gameId, e.texts); if (this.aside.has(gameId)) this.aside.set(gameId, this.aside.get(gameId)!.filter((x) => !e.texts.includes(x))); }
@@ -730,10 +737,10 @@ export class Engine extends EventEmitter {
 
     const run = { submitted: false, already: '', cannot: '', lastSaid: '', didAnything: false, startedAt: Date.now() }, brief = t.role === 'scripter' && this.settings.get().brief, studio = t.role === 'scripter' ? this.studioTools(t, who.name) : []; let tooLong = 0;
     const handle = this.run(provider, {
-      cwd: dir, prompt: prompt + moved, resume: resume ?? undefined, system: `${WORKER[t.role]}${t.role === 'modeler' ? MODELING[inBlender ? 'blender' : 'vertex-forge'] : ''}${who.kind ? `\n\nIn this studio you are the ${who.name}.${who.about ? ` What you are for:\n${who.about}` : ''}` : ''}${t.role === 'scripter' ? `${studio.length ? `${WITH_STUDIO}${ANIMATING}${this.settings.get().store ? WITH_STORE : ''}` : NO_STUDIO}${LUAU}${brief ? BRIEFLY : ''}` : ''}${this.d.draw ? IMAGE_MAKER(t.role, inBlender) : ''}`, model, maxTurns: cfg.maxTurns, effort,
+      cwd: dir, prompt: prompt + moved, window: LONG, resume: resume ?? undefined, system: `${WORKER[t.role]}${t.role === 'modeler' ? MODELING[inBlender ? 'blender' : 'vertex-forge'] : ''}${who.kind ? `\n\nIn this studio you are the ${who.name}.${who.about ? ` What you are for:\n${who.about}` : ''}` : ''}${t.role === 'scripter' ? `${studio.length ? `${WITH_STUDIO}${ANIMATING}${this.settings.get().store ? WITH_STORE : ''}` : NO_STUDIO}${LUAU}${brief ? BRIEFLY : ''}` : ''}${this.d.draw ? IMAGE_MAKER(t.role, inBlender, this.paints) : ''}`, model, maxTurns: cfg.maxTurns, effort,
       files: ['Read', 'Write', 'Edit', 'Glob', 'Grep'], gate: makeGate(dir, { write: true, vfTab: tab, read: this.lookable(t) }), hidden: tab ? hiddenVfTools(this.vfPath()) : undefined,
       mcp: tab ? this.vfServer() : undefined,
-      tools: [this.askTool(game.id, t.id), ...this.talkTools(t), ...studio, ...(blender ? blenderTools(blender, dir, join(cfg.dataDir, 'work'), true) : []), ...this.imageTools(t, dir), ...bigFiles(game, dir), {
+      tools: [this.askTool(game.id, t.id), ...this.talkTools(t), ...studio, ...(blender ? blenderTools(blender, dir, join(cfg.dataDir, 'work'), true) : []), ...this.imageTools(t, dir), ...this.paintTool(t, dir), ...bigFiles(game, dir), {
         name: 'copy_file', description: 'Copy one file inside your project folder, also a 3D model or picture. An older file of that name is replaced.', schema: { from: z.string(), to: z.string() },
         run: ({ from, to }) => {
           const [a, b] = [from, to].map((p) => inside(dir, isAbsolute(p) ? p : join(dir, p))); if (!a || !statSync(a, { throwIfNoEntry: false })?.isFile()) throw new Error(`There is no file ${from} in your project folder.`);
@@ -777,7 +784,8 @@ export class Engine extends EventEmitter {
         return last ? `Only about ${left} steps are left before this run ends by itself. Call submit_for_review now with what you have, and say plainly what is missing or untested.`
           : `This run ends by itself in about ${left} steps. What you have not handed in by then does not reach the owner. Start nothing new: bring what you have to a state that works, take out what is only half done, check it once${studio.length ? ', take the pictures it still needs' : ''}, and call submit_for_review. Say plainly in the summary what is still missing. The owner can ask for the rest, and then you go on with new steps.`;
       },
-      onEvent: (e) => { if (e.kind === 'text' || e.kind === 'tool') run.didAnything = true; if (e.kind === 'text') run.lastSaid = e.text; this.onAgentEvent(t, e, dir, provider); },
+      onEvent: (e) => { if (e.kind === 'text' || e.kind === 'tool') run.didAnything = true; if (e.kind === 'text') run.lastSaid = e.text;
+        if (e.kind === 'compacted' && !run.submitted && !run.already && !run.cannot) this.live.get(t.id)?.handle.push(`${AGAIN} So that nothing is lost, here is your task again, word for word:\n\n${this.brief(t, game, files)}${(() => { const m = db.all<{ text: string }>(`SELECT text FROM events WHERE task_id=? AND kind IN ('owner','orchestrator') ORDER BY id`, t.id); return m.length ? `\n\nWhat was said to you since:\n${m.map((x) => `- ${x.text}`).join('\n')}` : ''; })()}\n\nYour files are as you left them. Go on where you were.`); this.onAgentEvent(t, e, dir, provider); },
     });
     this.live.set(t.id, { handle, since: run.startedAt }); this.changed(game.id);
     handle.done.then(async (r) => {
@@ -788,7 +796,7 @@ export class Engine extends EventEmitter {
       if (run.submitted) this.more.delete(t.id); const onward = r.error === OUT_OF_STEPS && !(run.submitted || run.already || run.cannot || waiting) && run.didAnything && (this.more.get(t.id) ?? 0) < MAX_MORE;
       if (r.error === OUT_OF_STEPS) r.error = run.submitted || run.already || run.cannot || waiting ? undefined : 'It used up the steps of one run before handing anything in. Its files and conversation are kept, and it goes on when you resume it';
       const unread = !!r.error && !run.didAnything; // it failed before reading anything, so it gets the same messages again
-      const box = [...(unread ? inbox : []), ...(onward ? ['[App] The steps of one run were used up, so this is a new one. Go on where you stopped, and hand the work in when it is done.'] : []), ...r.undelivered.filter((x) => !x.startsWith(RULES)), ...JSON.parse(now.inbox)], late = r.undelivered.filter((x) => x.startsWith(RULES));
+      const box = [...(unread ? inbox : []), ...(onward ? ['[App] The steps of one run were used up, so this is a new one. Go on where you stopped, and hand the work in when it is done.'] : []), ...r.undelivered.filter((x) => !x.startsWith(RULES) && !x.startsWith(AGAIN)), ...JSON.parse(now.inbox)], late = r.undelivered.filter((x) => x.startsWith(RULES));
       this.waits.get(t.id)?.done('');
       const f: Partial<Task> = { inbox: JSON.stringify(box), ...(late.length ? { notes: JSON.stringify([...late, ...JSON.parse(now.notes || '[]')]) } : {}), run_ms: now.run_ms + Date.now() - run.startedAt, cost: now.cost + this.used({ who: 'agent', name: who.name, session: now.session_id, game: game.id, task: t.id }, who.ai, run.startedAt, r.used), ...(unread ? { session_id: t.session_id, provider: t.provider } : {}) };
       this.live.delete(t.id);
@@ -825,6 +833,43 @@ export class Engine extends EventEmitter {
   oldDrawings() {
     for (const m of this.d.db.all<{ id: number; game_id: number; pictures: string }>(`SELECT id, game_id, pictures FROM messages WHERE page IS NULL AND role='assistant' AND pictures<>'[]'`))
       this.d.db.run('UPDATE messages SET page=? WHERE id=?', (JSON.parse(m.pictures) as string[]).some((p) => madeForPage(join(this.pictureDir(m.game_id), p))) ? 1 : 0, m.id);
+  }
+  /** Pictures by OpenAI's image model are there: wanted, and a ChatGPT plan is signed in. */
+  private get paints() { return !!this.d.paint && !!this.d.draw && this.settings.get().paint && !!this.d.standby?.('codex'); }
+  private painting = new Map<number, number>();
+  /** Makes it, then brings it to the exact size Roblox wants. */
+  private async paint({ picture, use, from, transparent }: { picture: string; use: string; from: string[]; transparent: boolean }) {
+    const [w, h] = PAINT_SIZES[use] ?? [0, 0], made = await this.d.paint!({ prompt: `${picture}\n\n${use === 'icon' ? 'Square picture. It has to read well when it is very small.' : use === 'page' ? 'Wide picture, 16 to 9.' : ''}`.trim(), from, transparent }); if (!w) return made;
+    return this.d.draw!({ svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}"><image href="picture:0" width="${w}" height="${h}" preserveAspectRatio="xMidYMid slice"/></svg>`, width: w, height: h, pictures: [{ data: made.toString('base64'), mime: made[0] === 0x89 ? 'image/png' : 'image/jpeg', cut: false }] });
+  }
+  private paintSchema(where: string) {
+    return { picture: z.string().min(10).max(4000).describe('What to see, complete: subject, style, colours, light, angle, background, and any words exactly as they should be written. No real brands, logos, or characters of others'), use: z.enum(['icon', 'page', 'free']).default('free').describe('icon: 512 by 512. page: 1920 by 1080, for the Roblox page. free: as it comes out, about 1024'), from: z.array(z.string()).max(4).default([]).describe(`Pictures to change or to take the look from, by path${where}`), transparent: z.boolean().default(false).describe('No background, such as for a logo') };
+  }
+  /** For the orchestrator: it is made in the background, so that the owner is not kept waiting for an answer. */
+  private chatPaintTool(gameId: number): AppTool[] {
+    if (!this.paints) return []; const dirs = [this.game(gameId).path, this.pictureDir(gameId)];
+    return [{ name: 'paint_image', description: "Make a real picture with OpenAI's image model: painted, photo-like or 3D-looking art, which make_image cannot do. It takes a minute or two and is made in the background: it appears in the chat by itself. It uses up the owner's ChatGPT plan several times faster than other work, so make one, not several versions, unless the owner asks.",
+      schema: { caption: z.string().max(300).describe('One short line shown under it'), for_roblox_page: z.boolean().default(false).describe("True only when this is made to be the game's icon or a picture on its Roblox page"), ...this.paintSchema(' from this chat or the game folder') },
+      run: ({ caption, for_roblox_page, ...p }) => {
+        const n = this.painting.get(gameId) ?? 0; if (n >= 3) throw new Error('Three pictures are being made already. Wait until they are in the chat.');
+        const from = (p.from as string[]).map((x) => { const f = dirs.filter((d) => existsSync(d)).map((d) => inside(d, isAbsolute(x) ? x : join(d, x))).find((f) => f && existsSync(f)); if (!f || !/\.(png|jpe?g)$/i.test(f)) throw new Error(`${x} is not a picture of this chat or the game.`); return f; });
+        this.painting.set(gameId, n + 1);
+        void this.paint({ ...p, from } as Parameters<Engine['paint']>[0]).then((data) => {
+          const { name } = this.addPicture(gameId, data); this.say(gameId, 'assistant', caption, [name], for_roblox_page); this.notifyLead(gameId, `[App] The picture "${caption}" is made and in the chat. Its path, if you need it or want to look at it with Read: ${join(this.pictureDir(gameId), name)}`);
+        }).catch((e) => { try { this.say(gameId, 'app', `The picture "${caption}" could not be made: ${e.message}`); this.notifyLead(gameId, `[App] The picture "${caption}" could not be made: ${e.message} The owner sees this.`); } catch { /* the app is closing */ } }).finally(() => this.painting.set(gameId, (this.painting.get(gameId) ?? 1) - 1));
+        return 'It is being made and appears in the chat in a minute or two. Do not wait for it.';
+      } }];
+  }
+  private paintTool(t: Task, dir: string): AppTool[] {
+    if (!this.paints) return []; let made = 0;
+    return [{ name: 'paint_image', description: "Make a real picture with OpenAI's image model and save it as a .png in your project folder: painted, photo-like or 3D-looking art, which make_image cannot do. Takes a minute or two. It uses up the owner's ChatGPT plan several times faster than other work, so describe it well the first time and make another only when something is really wrong. At most 5 for one run.",
+      schema: { name: z.string().regex(/^[\w-]{1,60}$/).describe('File name without .png, like Icon'), ...this.paintSchema(' in your project folder, or look:1 for the newest picture you took') },
+      run: async ({ name, ...p }) => {
+        if (made >= 5) throw new Error('You have made 5 pictures already. Use the best one.'); const file = inside(dir, join(dir, IMAGES, `${name}.png`)); if (!file) throw new Error('That name cannot be used.');
+        const from = (p.from as string[]).map((x) => { const n = /^look:(\d+)$/.exec(x), f = n ? this.looks(t.id)[Number(n[1]) - 1] : inside(dir, isAbsolute(x) ? x : join(dir, x)); if (!f || !existsSync(f) || !/\.(png|jpe?g)$/i.test(f)) throw new Error(`There is no picture ${x}.`); return f; });
+        const png = await this.paint({ ...p, from } as Parameters<Engine['paint']>[0]); made++; mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, png); this.making.add(t.id);
+        return [{ type: 'text', text: `Saved as ${IMAGES}/${name}.png` }, { type: 'image', data: png.toString('base64'), mime: 'image/png' }];
+      } }];
   }
   private chatImageTool(gameId: number): AppTool[] {
     const { draw } = this.d; if (!draw) return []; const dirs = [this.game(gameId).path, this.pictureDir(gameId)];
@@ -893,7 +938,12 @@ export class Engine extends EventEmitter {
     const { desk, rojo, cfg } = this.d; if (!desk || !rojo || !this.settings.get().studio || !desk.available()) return [];
     desk.fresh(t.id); const id = t.id, seat = { task: id, title: t.title, who, game: t.game_id, gameName: this.game(t.game_id).name }, use = (name: string, args: object, ms?: number) => desk.call(id, name, args, ms);
     const side = z.enum(['Edit', 'Client', 'Server']).default('Edit').describe('Edit when not playing; Client or Server while playing'), n = z.number(), point = z.tuple([n, n, n]);
-    const line = (text: string) => this.setTask(id, { line: text }); let view: { before: boolean; opened: number } | null = null, device: Device = 'computer', upright = false, playing = false, /** Datastores work in the window that is open. */ stored = false;
+    const line = (text: string) => this.setTask(id, { line: text }); let view: { before: boolean; opened: number } | null = null, device: Device = 'computer', upright = false, playing = false, /** Datastores work in the window that is open. */ stored = false, lastLook = '';
+    // Every picture stays in the conversation and is read again with each step, so one that is only for a check is small, and the same one is not given twice.
+    const quick = async (parts: Content[], sharp = false): Promise<Content[]> => Promise.all(parts.map(async (p): Promise<Content> => {
+      if (p.type !== 'image') return p; const data = Buffer.from(p.data, 'base64'), key = createHash('sha1').update(data).digest('hex') + sharp; if (key === lastLook) return { type: 'text', text: 'Exactly the same picture as the last one: nothing changed.' }; lastLook = key;
+      return sharp || !this.d.draw ? p : { ...p, ...await smaller(p, this.d.draw, QUICK) };
+    }));
     const held = () => device === 'computer' ? undefined : `${device}${upright ? ', upright' : ''}`, screen = () => playing ? 'Client' as const : 'Edit' as const, opened = () => { if (!view) throw new Error('Call open_studio first.'); return view; };
     /** The single pictures and videos taken since the last version, and what comes after them. A name means one thing only. */
     const singles = (name: string, video: boolean) => {
@@ -956,7 +1006,7 @@ export class Engine extends EventEmitter {
         return [{ type: 'text', text: `Kept for the owner as "${name}", ${v.seconds} seconds.${v.notes.length ? ` ${v.notes.join(' ')}` : ''} These are stills from it, in order. Do they show the thing moving, clearly and in the middle? If not, record it again with the same name.` }, ...v.stills]; } },
       { name: 'studio_device', description: 'Show the game on another device, as Studio imitates it: its screen size, touch on phones and tablets, a controller on a console. Works while playing or not, and for every picture after it, until you choose another or call open_studio. Set it before studio_play to see what a script does when the game starts. Also says what does not fit there.', schema: { device: z.enum(DEVICES).describe('small phone is the hardest to fit'), upright: z.boolean().default(false).describe('Hold a phone or tablet upright. Most games are played sideways') }, run: async ({ device: to, upright: up }) => {
         opened(); if (desk.players(id) > 1) throw new Error('Screens are tested with one player. End the test with several players first, with studio_play off.'); const got = await switchDevice(use, screen(), to, up); device = to; upright = up; desk.parting(id, leaveDevice()); return `${to === 'computer' ? 'Back to a computer' : `This is now a ${to} (${got.name})`}, with a view of ${got.x} by ${got.y}.\n${await checkScreen(use, screen(), device)}\nOpen each menu you made or changed and call studio_check_screen there.${to === 'console' ? ' For a controller: arrow keys with studio_keys move what is picked, and Return presses it like button A. Codes like ButtonX and ButtonB do reach the game, but marked as a keyboard, so code that asks for a gamepad does not see them. Say in your summary that no real controller was used.' : ''}`; } },
-      { name: 'studio_check_screen', description: 'On the device you chose: finds buttons and texts that are off the screen, on top of each other, under the jump button, too small to press or read, or that a controller cannot reach. Gives a picture too. Call it with each menu open.', schema: {}, run: async () => { opened(); return [{ type: 'text', text: await checkScreen(use, screen(), device) }, ...await look(use, screen())]; } },
+      { name: 'studio_check_screen', description: 'On the device you chose: finds buttons and texts that are off the screen, on top of each other, under the jump button, too small to press or read, or that a controller cannot reach. Gives a picture too. Call it with each menu open.', schema: {}, run: async () => { opened(); return [{ type: 'text', text: await checkScreen(use, screen(), device) }, ...await quick(await look(use, screen()))]; } },
       { name: 'studio_measure', description: 'While not playing: what a straight line through the real map hits first, with the exact point. Straight down it gives the height of the ground; sideways the distance to a wall.', schema: { from: point, to: point }, run: ({ from, to }) => use('execute_luau', { datamodel_type: 'Edit', timeout: 10, code: `local a, b = Vector3.new(${from.join(', ')}), Vector3.new(${to.join(', ')}) local r = workspace:Raycast(a, b - a) if not r then return "Nothing in the way" end return string.format("%s (%s) at %.3f, %.3f, %.3f; its surface faces %.2f, %.2f, %.2f; %.3f studs from the start", r.Instance:GetFullName(), r.Instance.ClassName, r.Position.X, r.Position.Y, r.Position.Z, r.Normal.X, r.Normal.Y, r.Normal.Z, r.Distance)` }) },
       ...(this.settings.get().store ? storeTools(use, this.d.db, () => playing, { line }) : []),
       { name: 'studio_animation', description: `Look at one of your animations from ${ANIMS}, while not playing: a row of figures from the start to the end, from the front below and from the side above. Right arm and leg are orange, left ones blue. Reads the file as it is now, so you need not open Studio again after a change.`, schema: { name: z.string().max(60).describe('Its file name without .luau') }, run: async ({ name }) => {
@@ -967,7 +1017,7 @@ export class Engine extends EventEmitter {
           return [{ type: 'text', text: `${a.name}: ${a.says}, moves ${a.parts.join(', ')}. Time runs from left to right.${a.odd.length ? ` Check this: ${a.odd.join('; ')}.` : ''}${off ? ` The lowest point of the figure is at these heights over the ground: ${low.join(', ')} studs. Unless it jumps or lies down, feet should stay near 0: correct it with LowerTorso move.` : ''}` }, ...pic];
         } finally { await use('execute_luau', { datamodel_type: 'Edit', code: STRIP_AWAY, timeout: 10 }, 20_000).catch(() => {}); } } },
       { name: 'studio_output', description: 'What scripts printed, with warnings and errors.', schema: {}, run: async () => tidy(await use('get_console_output', {})) },
-      { name: 'studio_look', description: 'A picture of what Studio shows: Client while playing, otherwise Edit. Give both from and at to look from another place.', schema: { side: z.enum(['Edit', 'Client']), from: point.optional(), at: point.optional() }, run: ({ side, from, at }) => look(use, side, from, at) },
+      { name: 'studio_look', description: 'A quick picture of what Studio shows: Client while playing, otherwise Edit. Give both from and at to look from another place.', schema: { side: z.enum(['Edit', 'Client']), from: point.optional(), at: point.optional(), sharp: z.boolean().default(false).describe('true: full size, only to read very small text or to use it in an image. It costs three times as much') }, run: async ({ side, from, at, sharp }) => quick(await look(use, side, from, at), sharp) },
       { name: 'studio_find', description: 'List what is in the running or open game.', schema: { side, path: z.string().optional().describe('Like Workspace.Coins'), keywords: z.string().optional(), type: z.string().optional().describe('ClassName'), depth: z.number().int().min(1).max(10).optional() }, run: ({ side, path, keywords, type, depth }) => use('search_game_tree', { datamodel_type: side, path, keywords, instance_type: type, max_depth: depth, head_limit: 100 }) },
       { name: 'studio_inspect', description: 'All properties of one thing in the game.', schema: { side, path: z.string() }, run: ({ side, path }) => use('inspect_instance', { datamodel_type: side, path }) },
       { name: 'studio_run', description: 'Run a short piece of Luau while the game is playing and get what it returns, for example to read a value or wait for something. Not for changing the game: nothing is kept.', schema: { side: z.enum(['Client', 'Server']), code: z.string().max(8000) }, run: ({ side, code }) => use('execute_luau', { datamodel_type: side, code, timeout: 30 }, 45_000) },
@@ -1462,6 +1512,7 @@ export function describe(tool: string, i: any, dir: string): string {
   const file = (p: any) => typeof p === 'string' ? relative(dir, join(/^([a-z]:|[\\/])/i.test(p) ? '' : dir, p)).replace(/\\/g, '/').replace(/^(\.\.\/|[a-z]:).*\//i, '') || 'the project' : 'the project';
   const name = tool.replace(/^mcp__[^_]+(?:-[^_]+)*__/, '');
   switch (name) {
+    case 'paint_image': return `Making a picture${i.caption || i.name ? `: ${i.caption ?? i.name}` : ''}`;
     case 'make_image': return `Drawing ${i.name ?? 'an image'}`;
     case 'open_studio': return i.before ? 'Asking for Studio, to see the game as it is now' : 'Asking for Studio'; case 'close_studio': return 'Done with Studio'; case 'studio_play': return i.on ? 'Playing the game in Studio' : 'Stopped playing in Studio';
     case 'studio_output': return 'Reading the output in Studio'; case 'studio_look': return 'Looking at the game in Studio'; case 'studio_find': case 'studio_inspect': return 'Looking through the game in Studio';

@@ -32,3 +32,8 @@ export function drawing(svg: string, width: number, height: number, look: (n: nu
   });
   return { svg, width, height, pictures };
 }
+/** The same picture no wider than this. When that does not work out, it stays as it is. */
+export async function smaller(p: { data: string; mime: string }, draw: (d: Drawing) => Promise<Buffer>, width: number): Promise<{ data: string; mime: string }> {
+  const [w, h] = imageSize(Buffer.from(p.data, 'base64')) ?? [0, 0]; if (w <= width) return p; const height = Math.max(1, Math.round(h * width / w));
+  return await draw({ svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}"><image href="picture:0" width="${width}" height="${height}"/></svg>`, width, height, pictures: [{ data: p.data, mime: p.mime, cut: false }] }).then((d) => ({ data: d.toString('base64'), mime: 'image/png' }), () => p);
+}

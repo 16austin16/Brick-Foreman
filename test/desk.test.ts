@@ -7,6 +7,7 @@ import { after, describe, test } from 'node:test';
 import { loadConfig } from '../server/config.ts';
 import { openDb } from '../server/db.ts';
 import { openInStudio, studioDesk, type DeskDeps } from '../server/desk.ts';
+import { smaller } from '../server/images.ts';
 import { Engine } from '../server/engine.ts';
 import { findRojo } from '../server/rojo.ts';
 import type { RunOptions, Runner, RunResult } from '../server/runner.ts';
@@ -93,7 +94,7 @@ test('agents that write code get Studio, wait when there is no room, and always 
       if (o.tools.some((t) => t.name === 'finish_check')) { await assert.rejects(use('open_studio'), /no tool/); await use('finish_check', { ok: true, report: 'Read it', fixes: '' }); return; }
       if (!o.tools.some((t) => t.name === 'submit_for_review')) return;
       mkdirSync(join(o.cwd, 'src/server'), { recursive: true }); writeFileSync(join(o.cwd, `src/server/A${id}.server.luau`), 'print(1)\n'); await use('open_studio'); const made = join(cfg.dataDir, 'builds'); assert.match(readFileSync(join(made, readdirSync(made).find((f) => f.startsWith(`agent-test-${id}-`) && f.endsWith('.luau'))!), 'utf8'), /"quiet":"-- Only in the Studio copies/, 'the owner does not hear agents'); if (/One/.test(o.prompt)) for (let i = 0; i < 300 && !x.desk.state().waiting.length; i++) await wait(10); await use('studio_play', { on: true });
-      assert.deepEqual(await use('studio_output'), [{ type: 'text', text: 'a (3 times)\nb' }]); assert.equal(((await use('studio_look', { side: 'Client' })) as any)[0].type, 'image'); await assert.rejects(async () => use('studio_walk', {}), /Say where/);
+      assert.deepEqual(await use('studio_output'), [{ type: 'text', text: 'a (3 times)\nb' }]); assert.equal(((await use('studio_look', { side: 'Client' })) as any)[0].type, 'image'); assert.match(((await use('studio_look', { side: 'Client' })) as any)[0].text, /Exactly the same picture/); await assert.rejects(async () => use('studio_walk', {}), /Say where/);
       if (/Forgets/.test(o.prompt)) return void await wait(50); await use('submit_for_review', { summary: 's', how_to_check: 'h', method: '', no_pictures: 'Nothing visible' }); assert.ok(!x.desk.state().using.some((u) => u.task === id), 'handing in closes it');
     };
     return { push: () => false, stop, done: Promise.race([work(), stopped]).then((): RunResult => ({ ok: true, stopped: false, undelivered: [] }), (e): RunResult => ({ ok: false, stopped: false, error: e.message, undelivered: [] })) };
@@ -109,4 +110,8 @@ test('agents that write code get Studio, wait when there is no room, and always 
 
 test('the helper that keeps Studio behind other windows starts on this PC', { skip: process.platform !== 'win32' }, async () => {
   const { readyBehind } = await import('../server/behind.ts'), up = setInterval(() => {}, 200); try { assert.equal(await readyBehind(), true); } finally { clearInterval(up); }
+});
+test('a picture for a quick check is made smaller, and stays as it is when that fails', async () => {
+  const head = (w: number, h: number) => { const b = Buffer.alloc(33); b.writeUInt32BE(0x89504e47, 0); b.writeUInt32BE(w, 16); b.writeUInt32BE(h, 20); return { data: b.toString('base64'), mime: 'image/png' }; }, jobs: any[] = [], draw = async (d: any) => { jobs.push(d); return Buffer.from('small'); }, wide = head(1920, 886), little = head(800, 600);
+  assert.deepEqual(await smaller(wide, draw, 1120), { data: Buffer.from('small').toString('base64'), mime: 'image/png' }); assert.deepEqual([jobs[0].width, jobs[0].height], [1120, 517]); assert.equal(await smaller(little, draw, 1120), little); assert.equal(jobs.length, 1); assert.equal(await smaller(wide, async () => { throw new Error('no window'); }, 1120), wide);
 });

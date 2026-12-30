@@ -158,3 +158,32 @@ export const codexRunner = (program: () => string | null, env: () => Record<stri
     stop: () => { stopped = true; open = false; finish(); conn?.close(); }, done,
   };
 };
+
+export interface Painting { prompt: string; /** Pictures to work from: to change one, or to keep its look. */ from?: string[]; transparent?: boolean }
+/** Makes one picture with OpenAI's image model, through Codex's own image tool. It counts toward the ChatGPT plan that is signed in, never a paid key. */
+export const codexPainter = (program: () => string | null, env: () => Record<string, string | undefined>, { most = 300_000, open = connect } = {}) => async ({ prompt, from = [], transparent }: Painting): Promise<Buffer> => {
+  const exe = program(); if (!exe) throw new Error('Codex is not set up. The owner can sign in with a ChatGPT plan in Settings, Accounts.');
+  let finish = (_e?: string) => {}, thread = '', data: Buffer | null = null, said = '', limit = ''; const over = new Promise<string | undefined>((ok) => { finish = ok; }), late = setTimeout(() => finish('The picture took too long. Try again.'), most);
+  const conn = open(exe, env(), {
+    gone: (why) => finish(why), request: async () => { throw new Error('Not available.'); },
+    notify: (method, p) => {
+      if (p?.threadId && p.threadId !== thread) return; const i = p?.item;
+      if (method === 'item/completed' && i?.type === 'agentMessage') said = i.text;
+      if (method === 'item/completed' && i?.type === 'imageGeneration') {
+        if (i.failure) limit = `The pictures of the ChatGPT plan are used up${i.failure.resetsAt ? ` until ${new Date(i.failure.resetsAt * 1000).toLocaleString()}` : ''}.`;
+        else if (i.result) data = Buffer.from(i.result, 'base64'); else if (i.savedPath && existsSync(i.savedPath)) data = readFileSync(i.savedPath);
+        if (data || limit) finish();
+      }
+      if (method === 'turn/completed') { const e = p.turn.error; finish(e ? e.codexErrorInfo === 'unauthorized' ? SIGNED_OUT_CODEX : e.message : undefined); }
+    },
+  });
+  try {
+    await conn.hello(); const who = await conn.call('account/read', {}); if (who.account?.type !== 'chatgpt') throw new Error('Making pictures needs a ChatGPT plan signed in under Settings, Accounts.'); // with a key every picture would cost money
+    const t = await conn.call('thread/start', { cwd: env().CODEX_HOME, model: null, ephemeral: true, approvalPolicy: 'never', sandbox: 'read-only', environments: [], config: { ...OFF, 'features.image_generation': true, web_search: 'disabled', project_doc_max_bytes: 0, 'skills.include_instructions': false },
+      baseInstructions: 'You make exactly one picture with your image generation tool (image_gen.imagegen) and then end. When pictures are attached, include them with num_last_images_to_include. Pass the description on as it is, adding nothing of your own. Never make a second one. If you cannot, say why in one sentence.' });
+    thread = t.thread.id;
+    await conn.call('turn/start', { threadId: thread, environments: [], effort: 'low', input: [{ type: 'text', text: `${from.length ? 'Work from the attached picture or pictures. ' : ''}${transparent ? 'The background must be fully transparent. ' : ''}The picture:\n${prompt}`, text_elements: [] }, ...from.map((path) => ({ type: 'localImage', path }))] });
+    const error = await over; if (error && !data) throw new Error(error); if (limit) throw new Error(limit);
+    if (!data) throw new Error(`No picture was made.${said ? ` ${said.slice(0, 300)}` : ''}`); return data;
+  } finally { clearTimeout(late); conn.close(); }
+};
