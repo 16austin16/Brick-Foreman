@@ -75,6 +75,8 @@ interface Unread { text: string; owner: boolean }
 export class Engine extends EventEmitter {
   private d: Deps;
   private live = new Map<number, Live>();
+  /** Tasks whose agent is being stopped so that another one goes on, and what changes then. */
+  private moving = new Map<number, Partial<Task>>();
   private lead = new Map<number, RunHandle>();
   /** Games whose orchestrator was told something after it was stopped: that starts it again. */
   private leadAgain = new Set<number>();
@@ -465,7 +467,7 @@ export class Engine extends EventEmitter {
           if (first !== undefined) { if (!['queued', 'stopped', 'failed'].includes(t.status)) throw new Error(`Task ${id} is ${t.status}, so it does not wait for its turn.`); f.urgent = first ? 1 : 0; said.push(first ? 'goes before the others' : 'waits its normal turn'); }
           const more = [title, agent, brief, depends_on, styles, careful, references].some((x) => x !== undefined); if (!more && first === undefined) throw new Error('Say what should change.');
           if (more) {
-            if (begun(t) || !['queued', 'stopped', 'failed'].includes(t.status)) throw new Error(`Task ${id} is ${t.status} and was started already. ${['running', 'stopped', 'failed', 'queued'].includes(t.status) ? 'Tell its agent with message_agent instead.' : 'Create a new task instead.'}`);
+            if (begun(t) || !['queued', 'stopped', 'failed'].includes(t.status)) throw new Error(`Task ${id} is ${t.status} and was started already. ${['running', 'stopped', 'failed', 'queued'].includes(t.status) ? 'Tell its agent with message_agent instead, or give it to another agent with move_task.' : 'Create a new task instead.'}`);
             if (title !== undefined) { f.title = title; said.push('title'); } if (agent !== undefined) { const { role, kind } = who(agent); f.role = role; f.kind = kind?.id ?? null; said.push('agent'); }
             if (depends_on !== undefined) {
               needs(depends_on); const seen = new Set<number>(), look = (x: number): boolean => x === id || (!seen.has(x) && !!seen.add(x) && (JSON.parse(mine(x).depends_on) as number[]).some(look)); if (depends_on.some(look)) throw new Error('Then these tasks would wait for each other for ever.');
@@ -478,6 +480,21 @@ export class Engine extends EventEmitter {
             if ((f.role ?? t.role) === 'modeler' && (f.careful ?? t.careful) && !pics && !(t.role === 'modeler' && t.careful)) throw new Error('A complicated model needs pictures of the real thing. Pass them in references.');
           }
           this.setTask(id, f); this.event(this.task(id), 'orchestrator', `Changed before it started: ${said.join(', ')}`); setImmediate(() => this.tick()); return `Changed task ${id}: ${said.join(', ')}.`;
+        } },
+      { name: 'move_task', description: 'Give a task to another agent, also when it was started already. Its files, pictures and what was said stay, and the new agent reads them and carries on. A running or failed task goes on by itself with the new agent. One that was stopped stays stopped until resume_agents. The new agent has to read into it first, which costs usage, so move a task only when the other one really fits better or the owner wants it.',
+        schema: { id: z.number().int(), agent: z.string().max(60).describe('Id or name of the one that goes on'), note: z.string().max(4000).default('').describe('What the new agent should know or do differently') },
+        run: ({ id, agent, note }) => {
+          const t = mine(id), { role, kind } = who(agent), to = kind?.name ?? ROLE_NAMES[role], from = this.maker(t).name;
+          if (!['queued', 'running', 'stopped', 'failed'].includes(t.status)) throw new Error(`Task ${id} is ${t.status}. ${t.status === 'review' ? 'It waits for the owner. If something has to change, use request_change first and move it then.' : t.status === 'checking' ? 'Wait until the Reviewer is done.' : t.status === 'waiting' ? 'Its agent waits for an answer of the owner. Move it after that.' : 'It is finished, so create a new one.'}`);
+          if (t.role === role && t.kind === (kind?.id ?? null)) throw new Error(`${to} has this task already.`); if (this.moving.has(id)) throw new Error('It is being handed over already.');
+          if (role === 'modeler' && t.role !== 'modeler' && t.careful && !t.brief.includes(PICS)) throw new Error('A complicated model needs pictures of the real thing. Create a new task with references instead.');
+          const live = this.live.get(id); if (!live && this.starting.has(id)) throw new Error('It is starting right now. Try again in a moment.');
+          // An unknown provider makes the next run a new conversation, which gets the files, the brief and what was said.
+          const f: Partial<Task> = { role, kind: kind?.id ?? null, provider: '', status: t.status === 'stopped' ? 'stopped' : 'queued', error: null, line: t.status === 'stopped' ? `Stopped. ${to} goes on with it` : `${to} goes on with it` };
+          this.event(t, 'orchestrator', `Handed over from ${from} to ${to}.${note ? ` ${note}` : ''}`); this.more.delete(id);
+          if (live) { this.moving.set(id, f); live.handle.stop(); return `${from} is being stopped. ${to} then goes on with the files of task ${id}.`; }
+          if (note && !t.session_id) f.inbox = JSON.stringify([...JSON.parse(t.inbox), `Message from the orchestrator: ${note}`]); // there is no earlier conversation that would bring it
+          this.setTask(id, f); setImmediate(() => this.tick()); return `${to} has task ${id} now, with its files. ${t.status === 'stopped' ? 'It is stopped; use resume_agents when it should go on.' : 'It goes on when an agent is free.'}`;
         } },
       { name: 'pause_agents', description: 'Stop agents for now, when the owner asks for it, for example before they restart the app or to save usage. Their files and conversations are kept. Tasks that wait their turn are held too, so no other one starts instead. Work that is being checked, or that waits for the owner, is left alone.', schema: { ids: ids.default([]).describe('Tasks. Leave out for all of this game') },
         run: ({ ids: want }) => {
@@ -513,7 +530,7 @@ export class Engine extends EventEmitter {
         run: ({ agent }) => {
           const want = String(agent).trim().toLowerCase(), crew = this.settings.get().crew, k = crew.find((x) => x.id === want || x.name.toLowerCase() === want); if (!k) throw new Error(`There is no agent "${agent}". The owner added: ${crew.map((x) => x.id).join(', ') || 'none'}.`);
           const open = db.all<Task>(`SELECT * FROM tasks WHERE kind=? AND status NOT IN ('approved','undone','denied','unneeded')`, k.id), here = open.filter((t) => t.game_id === gameId);
-          if (open.length) throw new Error(`${k.name} still has work: ${[...here.map((t) => `task ${t.id} (${t.title})`), ...(open.length > here.length ? [`${open.length - here.length} in the owner's other games`] : [])].join(', ')}. Wait until that is finished${here.some((t) => !begun(t)) ? ', or give what has not started to another agent with change_task' : ''}.`);
+          if (open.length) throw new Error(`${k.name} still has work: ${[...here.map((t) => `task ${t.id} (${t.title})`), ...(open.length > here.length ? [`${open.length - here.length} in the owner's other games`] : [])].join(', ')}. Wait until that is finished${here.some((t) => !begun(t)) ? ', or give what has not started to another agent with change_task' : here.length ? ', or give it to another agent with move_task' : ''}.`);
           this.removeKind(k.id); return `Removed ${k.name}. Tell the owner; adding it again takes save_agent.`;
         } },
       { name: 'change_notes', description: 'Make a small change to notes of the game, a .md or .txt file, yourself. The owner sees the old and the new text on a card, and it is made when they agree. For code, and for long rewrites, give an agent a task instead.',
@@ -806,8 +823,10 @@ export class Engine extends EventEmitter {
       this.waits.get(t.id)?.done('');
       const f: Partial<Task> = { inbox: JSON.stringify(box), ...(late.length ? { notes: JSON.stringify([...late, ...JSON.parse(now.notes || '[]')]) } : {}), run_ms: now.run_ms + Date.now() - run.startedAt, cost: now.cost + this.used({ who: 'agent', name: who.name, session: now.session_id, game: game.id, task: t.id }, who.ai, run.startedAt, r.used), ...(unread ? { session_id: t.session_id, provider: t.provider } : {}) };
       this.live.delete(t.id);
+      const move = this.moving.get(t.id), tooLate = !!move && (run.submitted || !!run.already || !!waiting); this.moving.delete(t.id);
       if (now.status === 'running') {
-        if (r.stopped) Object.assign(f, { status: 'stopped', line: 'Stopped' });
+        if (move && !tooLate) Object.assign(f, move);
+        else if (r.stopped && !tooLate) Object.assign(f, { status: 'stopped', line: 'Stopped' });
         else if (r.lost && unread) { Object.assign(f, { status: 'queued', session_id: t.session_id, provider: '', line: 'Starting again from what is saved' }); this.event(t, 'start', 'Its old conversation is no longer on this PC, so it carries on from its files and your messages'); }
         else if (r.error && r.limit) { const next = this.maker(now).ai, goes = !this.paused(next); Object.assign(f, { status: 'queued', line: goes ? `Goes on with ${PLAN[next.provider]}` : WAITS }); this.event(t, 'step', goes ? `Your ${PLAN[provider]} usage ran out, so it goes on with ${PLAN[next.provider]} from the files and what was said` : 'Your usage ran out. Its files and conversation are kept, and it goes on by itself when the usage is back'); }
         else if (onward) { this.more.set(t.id, (this.more.get(t.id) ?? 0) + 1); Object.assign(f, { status: 'queued', line: 'Goes on with new steps' }); this.event(t, 'step', 'This is a long task, so it goes on with new steps'); }
@@ -820,12 +839,13 @@ export class Engine extends EventEmitter {
         else { const said = run.lastSaid.replace(/\s+/g, ' ').trim(), last = said.length > 400 ? `${said.slice(0, 400)}...` : said; Object.assign(f, { status: 'failed', error: `The agent ended without handing anything in.${last ? ` The last thing it said: "${last}"` : ''} Resume it or send it a message.`, line: last ? `Handed nothing in. It said: ${last}` : 'Ended without handing anything in' }); }
       }
       this.setTask(t.id, f); if (f.status === 'checking') this.startCheck(t.id);
+      if (tooLate) this.notifyLead(game.id, `[App] Task ${t.id} (${t.title}) stayed with its agent: it ${waiting ? 'asked the owner something' : 'finished'} before it could be handed over.`);
       if (signedOutOf(r.error)) this.emit('signed-out', signedOutOf(r.error));
       else if (onward) { /* the tick at the end starts it */ }
       else if (f.status === 'unneeded') this.notifyLead(game.id, `[App] Task ${t.id} (${t.title}) ended without a change, because the game already does it: ${run.already} Nothing waits for review, and tasks that needed it can start.`);
       else if (run.cannot && f.status === 'stopped') this.notifyLead(game.id, `[App] The agent of task ${t.id} (${t.title}) stopped, because it cannot do this: ${run.cannot} Its work is kept. If you can give it what is missing, tell it with message_agent and it goes on; otherwise change the plan, cancel it, or tell the owner what is needed.`);
       else if (f.status === 'failed') this.notifyLead(game.id, `[App] Task ${t.id} (${t.title}) failed: ${f.error}. The owner can see this and resume it.`);
-    }).catch((e) => { this.live.delete(t.id); this.setTask(t.id, { status: 'failed', error: e.message, line: e.message }); }).finally(() => this.tick());
+    }).catch((e) => { this.live.delete(t.id); this.moving.delete(t.id); this.setTask(t.id, { status: 'failed', error: e.message, line: e.message }); }).finally(() => this.tick());
   }
   /** Pictures an agent took itself, newest first; images it made with make_image are left out. */
   private looks(taskId: number) { return this.d.db.all<{ image: string }>(`SELECT image FROM events WHERE task_id=? AND kind='image' AND text<>'${MADE}' ORDER BY id DESC LIMIT 20`, taskId).map((e) => join(this.d.cfg.dataDir, 'shots', e.image)); }
@@ -1218,7 +1238,7 @@ export class Engine extends EventEmitter {
   }
   stop(taskId: number, by: 'owner' | 'orchestrator' = 'owner') {
     const t = this.task(taskId), l = this.live.get(taskId);
-    if (l) l.handle.stop();
+    if (l) { const m = this.moving.get(taskId); if (m) Object.assign(m, { status: 'stopped', line: 'Stopped' }); l.handle.stop(); }
     else if (['queued', 'waiting'].includes(t.status)) this.setTask(taskId, { status: 'stopped', line: 'Stopped' });
     else if (t.status === 'checking' && t.line === WAITS) this.toOwner(taskId, 'You skipped the check, so the Reviewer has not looked at this version.');
     this.event(t, by, by === 'owner' ? 'Stopped by you' : 'Paused by the orchestrator');
@@ -1531,7 +1551,7 @@ export function describe(tool: string, i: any, dir: string): string {
     case 'Glob': case 'Grep': return String(i.pattern).length <= 40 && !/[\\()[\]|]/.test(i.pattern) ? `Searching for ${i.pattern}` : 'Searching the files';
     case 'delete_file': return `Deleting ${file(i.path)}`;
     case 'find_photos': return `Looking for photos of ${i.words ?? 'it'}`; case 'keep_photos': return `Saving photos of ${i.of ?? 'it'}`;
-    case 'create_task': return `Writing a task: ${i.title ?? ''}`; case 'change_task': return `Changing task ${i.id ?? ''}`; case 'list_tasks': case 'get_task': return 'Looking at the tasks';
+    case 'create_task': return `Writing a task: ${i.title ?? ''}`; case 'change_task': return `Changing task ${i.id ?? ''}`; case 'move_task': return `Giving task ${i.id ?? ''} to another agent`; case 'list_tasks': case 'get_task': return 'Looking at the tasks';
     case 'pause_agents': return 'Pausing agents'; case 'resume_agents': return 'Starting agents again'; case 'message_agent': return `Writing to the agent of task ${i.id ?? ''}`; case 'request_change': return `Sending task ${i.id ?? ''} back for a change`; case 'cancel_task': return `Cancelling task ${i.id ?? ''}`;
     case 'save_agent': return `Setting up the agent ${i.name ?? ''}`; case 'remove_agent': return `Removing the agent ${i.agent ?? ''}`; case 'change_notes': return 'Suggesting a change to the notes'; case 'read_saved_data': return 'Reading what the game saved';
     case 'game_numbers': return "Looking at the game's numbers"; case 'get_trending_games': return 'Looking at what is popular on Roblox'; case 'get_game_details': return 'Looking at a game on Roblox'; case 'list_for_sale': return 'Looking at what the game sells';
