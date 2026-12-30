@@ -24,7 +24,7 @@ export const STUDIO_PORT = 4879;
 const FILE = 'BrickForeman.lua', OLD_FILE = 'RobloxGameMaker.lua'; // the app's name until 28 December 2026
 interface Version { rev: string; /** What changed scripts were before, see earlier(). */ before: string[]; items: Item[]; skipped: string[]; models: { name: string; key: string; path: string; /** It was in the game before it was imported. */ old?: boolean; /** So was it, but its file changed since. */ changed?: boolean; /** It goes in as parts: where each one goes. */ to?: string[][] }[]; /** Left out when the file cannot be read: then nothing is moved. */ placed?: Placement[]; maps: MapChange[]; problems: string[] }
 interface Seen { at: number; edited: string[]; models: number; /** Which ones; an older plugin only says how many. */ waiting: string[]; /** Approved map changes that are not in the place yet. */ maps: string[]; note: string }
-export interface StudioState { /** Games that saved something while a version was tried. */ testData: number[]; installed: boolean; problem: string; connected: { game: number; edited: string[]; models: number; waiting: string[]; maps: string[]; /** The owner said the game does not need these. */ unneeded: string[]; note: string }[] }
+export interface StudioState { /** Approved models go in without a click. */ addModels: boolean; /** Games that saved something while a version was tried. */ testData: number[]; installed: boolean; problem: string; connected: { game: number; edited: string[]; models: number; waiting: string[]; maps: string[]; /** The owner said the game does not need these. */ unneeded: string[]; note: string }[] }
 
 /** A place file that says nothing about its lighting counts as an old "Compatibility" one, and Studio shows a message about that each time.
  *  So places get Roblox's current lighting, unless the game chose its own. Syncing leaves this out: plugins may not set it. */
@@ -91,7 +91,7 @@ async function earlier(x: Game): Promise<string[]> {
 
 /** Games that are tried before they are approved reach their test data here. */
 export const testUrl = (port: number) => `http://localhost:${port}/test-data`;
-export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; pluginsDir?: string; onChange: () => void }) {
+export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; pluginsDir?: string; addModels?: () => boolean; onChange: () => void }) {
   const { cfg, db } = d, port = d.port ?? STUDIO_PORT, dir = d.pluginsDir ?? process.env.GAME_MAKER_PLUGINS ?? join(process.env.LOCALAPPDATA ?? '', 'Roblox', 'Plugins'), target = join(dir, FILE);
   const saved = db.get<{ value: string }>(`SELECT value FROM settings WHERE key='studio'`);
   /** key: only our own plugin may read the games. id: tells games of different copies of this app apart. */
@@ -174,13 +174,14 @@ export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; p
       if (req.method !== 'GET') return json(res, 405, { error: 'Only reading is possible' });
       if (url.pathname === '/games') return json(res, 200, { games: db.all<Game>('SELECT * FROM games ORDER BY id DESC').map((x) => ({ id: mark(x.id), name: x.name })) });
       const x = game(q.get('game')); if (!x) return json(res, 404, { error: 'This place belongs to a game that is not in this copy of Brick Foreman', unknown: true });
+      const here = seen.get(x.id); if (here) here.at = Date.now(); // it asks for shapes for a while when models go in
       if (url.pathname === '/sync') {
         // A file on this PC of a game that is built on Roblox is only a copy, such as one for a test. Approved work goes into the real place.
         if (q.get('place') === '0' && onlinePlace(x)) return json(res, 200, { error: 'This is a copy on your PC. Work you approve goes into your place on Roblox: use "Open game in Studio" in the app.' });
-        const v = await version(x), old = seen.get(x.id), give = offered(x.id, v);
+        const v = await version(x), old = seen.get(x.id), give = offered(x.id, v), auto = !!d.addModels?.();
         const now: Seen = { at: Date.now(), edited: (q.get('edited') ?? '').split('\n').filter(Boolean).slice(0, 50), models: Math.max(0, Number(q.get('models')) || 0), waiting: (q.get('waiting') ?? '').split('\n').filter((n) => give.models.some((m) => m.name === n)), maps: (q.get('maps') ?? '').split('\n').filter((n) => v.maps.some((m) => m.name === n)), note: (q.get('note') ?? '').slice(0, 300) };
         seen.set(x.id, now); if (!old || JSON.stringify({ ...old, at: 0 }) !== JSON.stringify({ ...now, at: 0 })) d.onChange();
-        return json(res, 200, q.get('rev') === give.rev ? { rev: give.rev } : { rev: give.rev, name: x.name, before: v.before, items: v.items, skipped: v.skipped, problems: v.problems, models: give.models.map(({ name, key, old, changed, to }) => ({ name, key, ...(old ? { old } : {}), ...(changed ? { changed } : {}), ...(to ? { to } : {}) })), placed: v.placed, maps: v.maps.map(({ name, key, about, says }) => ({ name, key, about, says })) });
+        return json(res, 200, q.get('rev') === give.rev ? { rev: give.rev, auto } : { rev: give.rev, auto, name: x.name, before: v.before, items: v.items, skipped: v.skipped, problems: v.problems, models: give.models.map(({ name, key, old, changed, to }) => ({ name, key, ...(old ? { old } : {}), ...(changed ? { changed } : {}), ...(to ? { to } : {}) })), placed: v.placed, maps: v.maps.map(({ name, key, about, says }) => ({ name, key, about, says })) });
       }
       const key = q.get('key') ?? '', part = q.get('part') ?? '';
       if (url.pathname === '/map') { const m = (await version(x)).maps.find((y) => y.name === q.get('name') && y.key === key); return m ? json(res, 200, { name: m.name, key: m.key, changes: m.changes }) : json(res, 404, { error: 'That map change is no longer the same. Try again.' }); }
@@ -204,7 +205,7 @@ export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; p
       return new Promise<void>((ok) => { server.once('listening', ok); server.once('error', () => ok()); server.listen(port, '127.0.0.1'); });
     },
     stop() { clearInterval(watch); server.close(); server.closeAllConnections(); },
-    state: (): StudioState => ({ installed: installed(), problem, testData: saves.games(), connected: [...seen].map(([id, { at: _, ...s }]) => { const v = versions.get(id); return { game: id, ...s, unneeded: v ? offered(id, v).out : [] }; }) }),
+    state: (): StudioState => ({ addModels: !!d.addModels?.(), installed: installed(), problem, testData: saves.games(), connected: [...seen].map(([id, { at: _, ...s }]) => { const v = versions.get(id); return { game: id, ...s, unneeded: v ? offered(id, v).out : [] }; }) }),
     /** Says which models the game needs in its place, or takes that back. Nothing is removed from Studio or from the game's files. */
     async need(x: Game, names: string[], needed: boolean) {
       const v = await version(x), no = unneeded(x.id), stands = new Set(v.placed?.map((p) => p.model));

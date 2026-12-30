@@ -26,9 +26,9 @@ async function setup(port: number) {
   const root = mkdtempSync(join(tmpdir(), 'rgm-')), cfg = loadConfig({ dataDir: join(root, 'data'), libraryDir: join(root, 'library'), gamesDir: join(root, 'games') }), db = openDb(join(cfg.dataDir, 't.db'));
   const engine = new Engine({ cfg, db, runner: (() => {}) as any, trends: {} as any, vf: {} as any, rojo: findRojo() }), game = await engine.createGame('Sync Test'), rojo = findRojo();
   assert.ok(rojo, 'Rojo is needed for this test');
-  const open = async () => { const s = studio({ cfg, db, rojo, port, pluginsDir: join(root, 'plugins'), onChange: () => {} }); await s.start(); return s; };
+  const open = async () => { const s = studio({ cfg, db, rojo, port, pluginsDir: join(root, 'plugins'), addModels: () => auto.on, onChange: () => {} }); await s.start(); return s; }, auto = { on: false };
   cleanup.push(() => { db.close(); rmSync(root, { recursive: true, force: true, maxRetries: 5 }); });
-  return { db, root, game, open, engine, rojo: rojo! };
+  return { auto, db, root, game, open, engine, rojo: rojo! };
 }
 const pad = (b: Buffer, v = 0) => Buffer.concat([b, Buffer.alloc((4 - b.length % 4) % 4, v)]);
 function glb(json: any, bin: Buffer) { const j = pad(Buffer.from(JSON.stringify(json)), 32), b = pad(bin), h = Buffer.alloc(12), c = (n: number, t: string) => { const x = Buffer.alloc(8); x.writeUInt32LE(n); x.write(t, 4, 'latin1'); return x; }; h.write('glTF'); h.writeUInt32LE(2, 4); h.writeUInt32LE(28 + j.length + b.length, 8); return Buffer.concat([h, c(j.length, 'JSON'), j, c(b.length, 'BIN\0'), b]); }
@@ -63,11 +63,11 @@ test('the plugin keeps a place in step with the approved game and never takes aw
   const cone = model({ node: { translation: [0, 0, 0] } }), textured = model({ texture: true }), older = model({ node: { translation: [0, 2, 0] } });
   const app: Record<string, any> = {
     fetch: async (url: string, key: string) => { requests++; try { const r = await fetch(url, { headers: { 'X-Game-Maker-Key': key } }); return `${r.status}\n${await r.text()}`; } catch { return ''; } },
-    encode: encodeURIComponent, requests: () => String(requests),
+    encode: encodeURIComponent, auto: (on: boolean) => { x.auto.on = on; return ''; }, note: () => s.state().connected.map((c) => c.note).join(), requests: () => String(requests),
     write: async (f: string, t: string) => { put(f, t); await commitAll(dir, 'w'); return ''; }, remove: async (f: string) => { rmSync(join(dir, f)); await commitAll(dir, 'r'); return ''; },
     place: async (t: string) => { put('Assets/Placements.json', t); await commitAll(dir, 'pl'); return ''; },
     project: async (name: string, y: number) => { project.tree.Workspace[name] = { $className: 'Part', $properties: { Size: [1, y, 1], Anchored: true } }; put('default.project.json', JSON.stringify(project)); await commitAll(dir, 'p'); return ''; },
-    model: async (name: string, which: string) => { put(`Assets/Models/${name}/${name}.glb`, which === 'cone' ? cone : which === 'older' ? older : which === 'other' ? model({ node: { translation: [0, 3, 0] } }) : textured); await commitAll(dir, 'm'); return ''; }, pieces: (w: string) => readGlb(w === 'cone' ? cone : textured).pieces.length,
+    model: async (name: string, which: string) => { put(`Assets/Models/${name}/${name}.glb`, which === 'cone' ? cone : /^\d+$/.test(which) ? model({ node: { translation: [0, Number(which), 0] } }) : which === 'older' ? older : which === 'other' ? model({ node: { translation: [0, 3, 0] } }) : textured); await commitAll(dir, 'm'); return ''; }, pieces: (w: string) => readGlb(w === 'cone' ? cone : textured).pieces.length,
     parts: async (name: string, list: string) => { put(`Assets/Models/${name}/${name}.glb`, twoParts); put(`Assets/Models/${name}/${name}.parts.json`, list); await commitAll(dir, 'pt'); return ''; }, uploaded: () => Object.values(uploaded(join(x.root, 'data')).all()).sort().join(),
     need: async (n: string, yes: boolean) => { try { await s.need(x.game as any, [n], yes); return s.state().connected.map((c) => c.unneeded.join()).join(); } catch (e: any) { return e.message; } }, waits: () => s.state().connected.map((c) => c.waiting.join()).join(),
     maps: () => s.state().connected.map((c) => c.maps.join()).join(), print: (t: string) => fingerprint(t), imported: () => { x.db.update('games', x.game.id, { imported: JSON.stringify({ at: Date.now() + 1 }) }); return ''; },

@@ -128,7 +128,7 @@ Settings > Roblox Studio > Turn on adds a small plugin (`BrickForeman.lua`) to S
 - A place is connected through the attribute `GameMakerGame` on ServerStorage. Other places can be connected from the Brick Foreman panel; the plugin does nothing in the rest.
 - Scripts you changed in Studio are listed, not overwritten. Things you delete from Workspace stay deleted.
 - Models an imported game had already count as in the place. They are known by their contents and by name (`modelsBefore` in `server/models.ts`), so one whose file changed later is listed as changed, not as new, and nothing happens to it until the owner clicks. A model with a parts list is offered like a new one, because the list says where it goes.
-- Models are uploaded to the owner's Roblox account when they click Add. Roblox needs that to save meshes in a place.
+- Models are uploaded to the owner's Roblox account, or the group that owns the game, when they click Add. Roblox needs that to save meshes in a place. With the setting `addModels` (off at first) the plugin does this by itself after an approval. It then leaves alone what the owner made, tries a refused model only once, and never uploads the same shape twice.
 - The plugin reads from `localhost:4879` with a key of its own. Code: `server/studio.ts`, `server/studio-plugin.luau`; `test/studio.test.ts` runs the real plugin in a stand-in Studio.
 
 ## Releases and updates

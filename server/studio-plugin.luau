@@ -36,6 +36,9 @@ local rev = ""
 local latest: any = nil -- the newest version of the game the app sent
 local edited: { string } = {} -- scripts changed here, not overwritten
 local waiting: { any } = {} -- models that are not in the place yet
+local auto = false -- the owner wants them to go in without a click
+local rounds = 0 -- how often the app answered. A copy for a test loses its mark within the first moments, before anything goes in by itself
+local refused: { [string]: string } = {} -- why one could not go in; it is only tried again after a click
 local changed: { any } = {} -- models from before the import whose file changed since; what the place has stays until the owner says otherwise
 local KEPT = "GameMakerModelsKept" -- on ServerStorage: changed ones the owner left as they are here, with what was in the file then
 local assumed = 0 -- models from before the import, taken as already in this place
@@ -407,6 +410,7 @@ local function findModels()
 		elseif m.changed and not stands[m.name] and not (have and have:GetAttribute(MODEL)) and not ServerStorage:GetAttribute(NOT_HERE) then
 			if kept[m.name] == m.key then assumed += 1 else table.insert(changed, m) end
 		elseif not have or have:GetAttribute(MODEL) ~= m.key then
+			m.owners = have ~= nil and not have:GetAttribute(MODEL)
 			table.insert(waiting, m)
 		end
 	end
@@ -553,6 +557,7 @@ local function addModels(list: { any })
 	for _, m in todo do
 		local ok, made = pcall(buildModel, m)
 		if ok then
+			refused[m.key] = nil
 			local placed = record("Add " .. m.name, function()
 				if m.to then
 					for _, x in made do arrange.put(x.group, x.model, m.key) end
@@ -571,6 +576,7 @@ local function addModels(list: { any })
 			if not placed then failed = "Studio was busy with another change. Click again." end
 		else
 			failed = tostring(made)
+			refused[m.key] = failed
 			break
 		end
 	end
@@ -667,6 +673,7 @@ render = function()
 	if note ~= "" then row("TextLabel", note) elseif latest then row("TextLabel", "In sync. Work you approve goes in by itself. Save the place as usual.") end
 	if #waiting > 0 then
 		local names, whole, others = {}, 0, 0
+		if auto then for _, m in waiting do if refused[m.key] and refused[m.key] ~= note then row("TextLabel", m.name .. " could not go in by itself: " .. refused[m.key]) end end end
 		for _, m in waiting do
 			table.insert(names, if m.to then m.name .. " (" .. #m.to .. " parts)" else m.name)
 			if m.to then others += m.others or 0 else whole += 1 end
@@ -755,6 +762,14 @@ button.Click:Connect(function()
 end)
 widget:GetPropertyChangedSignal("Enabled"):Connect(function() button:SetActive(widget.Enabled) end)
 
+-- What the owner made is never replaced by itself: such a model waits for a click.
+local function addByItself()
+	if not auto or busy or rounds < 3 then return end
+	local list = {}
+	for _, m in waiting do if not refused[m.key] and not m.owners and (m.others or 0) == 0 then table.insert(list, m) end end
+	if #list > 0 then addModels(list) end
+end
+
 -- ------------------------------------------------------------------ main loop
 local asking = false
 tick = function()
@@ -766,9 +781,12 @@ tick = function()
 	for _, m in maps do table.insert(mapNames, m.name) end
 	local names = {}
 	for i = 1, math.min(#waiting, 150) do names[i] = waiting[i].name end
-	local v, err = get("/sync", { game = mark, place = tostring(game.PlaceId), rev = rev, edited = table.concat(edited, "\n"), models = tostring(#waiting), waiting = table.concat(names, "\n"), maps = table.concat(mapNames, "\n"), note = note })
+	local said = note
+	if auto and said == "" then for _, m in waiting do if refused[m.key] then said = m.name .. " could not go in by itself: " .. refused[m.key] end end end
+	local v, err = get("/sync", { game = mark, place = tostring(game.PlaceId), rev = rev, edited = table.concat(edited, "\n"), models = tostring(#waiting), waiting = table.concat(names, "\n"), maps = table.concat(mapNames, "\n"), note = said })
 	asking = false
 	if ServerStorage:GetAttribute(MARK) ~= mark or busy then return end
+	if v then auto, rounds = v.auto == true, rounds + 1 end
 	if not v then
 		note = err or ""
 	elseif v.items then
@@ -795,6 +813,7 @@ tick = function()
 	findModels()
 	findMaps()
 	if before ~= rev .. note .. assumed .. "/" .. #changed .. "/" .. #waiting .. #edited .. "/" .. #missing .. "/" .. #maps then render() end
+	if v then addByItself() end
 end
 
 local alive = true
