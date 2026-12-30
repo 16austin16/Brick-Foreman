@@ -21,7 +21,7 @@ import { PLAYERS, PLAYER_NAME, openPlayer, playerNames, readPlayer } from './tes
 import { deskFile, openInStudio, type Desk } from './desk.ts';
 import { CAN_DO, LUAU, BRIEFLY, IMAGE_MAKER, MODELING, NO_STUDIO, ORCHESTRATOR, REVIEWER, ROLE_NAMES, STUDY, WITH_STUDIO, WORKER } from './prompts.ts';
 import { OUT_OF_STEPS, SIGNED_OUT, SIGNED_OUT_CODEX, type AgentEvent, type AppTool, type Limit, type RunHandle, type Runner } from './runner.ts';
-import { luauTool } from './luau.ts';
+import { luauTool, runLuau } from './luau.ts';
 import { isMap, mapChanges, MAPS } from './mapchange.ts';
 import { openRules, type Rule, type RulePlan } from './rules.ts';
 import type { Painting } from './codex.ts';
@@ -175,7 +175,7 @@ export class Engine extends EventEmitter {
     return inside(root, full) ? relative(realpathSync(root), realpathSync(f)).replaceAll('\\', '/') : f;
   }
   /** Folders outside its own copy that an agent may look at: the pictures of its styles, and what the owner pasted. */
-  private lookable(t: Task) { return [...this.taskStyles(t).map((s) => this.styles.dir(s.id)), this.pictureDir(t.game_id)]; }
+  private lookable(t: Task) { return [...this.taskStyles(t).map((s) => this.styles.dir(s.id)), this.pictureDir(t.game_id), this.approvedDir(t.id)]; }
   private say(gameId: number, role: 'user' | 'assistant' | 'app', text: string, pictures: string[] = [], /** The pictures were made for the game's Roblox page. */ page = false) {
     this.d.db.run('INSERT INTO messages(game_id, role, text, pictures, page, created) VALUES(?,?,?,?,?,?)', gameId, role, text, JSON.stringify(pictures), page ? 1 : 0, Date.now()); this.changed(gameId);
   }
@@ -288,7 +288,7 @@ export class Engine extends EventEmitter {
       game, leadBusy: this.lead.has(gameId), unread: this.lead.has(gameId) || this.leadSignedOut.has(gameId) || this.rest.leads.includes(gameId) ? 0 : this.unread(gameId).filter((u) => u.owner).length, leadSince: this.leadSince.get(gameId) ?? null, leadText: this.leadText.get(gameId) ?? '', leadLine: this.leadLine.get(gameId) ?? null, maxAgents: this.settings.get().maxAgents, idle: this.idleAgents(), now, paused: this.rest.pauses.filter((p) => p.until > now).map((p) => { const at: Ai = { provider: p.provider, model: p.only ?? '', effort: '' }, by = this.now(at, 'orchestrator'); return by === at ? p : { ...p, by: by.provider, stay: this.staying(p) }; }), studio: this.d.desk?.state() ?? { using: null, waiting: [] },
       messages: db.all('SELECT * FROM (SELECT * FROM messages WHERE game_id=? ORDER BY id DESC LIMIT 300) ORDER BY id', gameId),
       tasks: db.all<Task>('SELECT * FROM tasks WHERE game_id=? ORDER BY id', gameId).map((t) => ({ ...t, agent: this.maker(t).name, busy: this.live.has(t.id), since: this.live.get(t.id)?.since ?? null })),
-      reviews: db.all('SELECT r.* FROM reviews r JOIN tasks t ON t.id=r.task_id WHERE t.game_id=? ORDER BY r.id', gameId),
+      together: this.together(gameId), reviews: db.all('SELECT r.* FROM reviews r JOIN tasks t ON t.id=r.task_id WHERE t.game_id=? ORDER BY r.id', gameId),
       questions: db.all('SELECT * FROM questions WHERE game_id=? ORDER BY id', gameId),
       decisions: this.rules.list(gameId), cleaned: this.rules.cleaned(gameId),
     };
@@ -800,6 +800,8 @@ export class Engine extends EventEmitter {
           if (!b || a === b || statSync(b, { throwIfNoEntry: false })?.isDirectory()) throw new Error('Give a file name inside your project folder to copy to.'); mkdirSync(dirname(b), { recursive: true }); copyFileSync(a, b); return 'Copied.';
         },
       }, {
+        name: 'get_approved_work', description: 'Bring what was approved since you started into your project folder, when it changed files that you changed too. Call it by itself, not next to edits. You are told when there is something; submit_for_review looks too.', schema: {}, run: async () => await this.catchUp(t.id) || 'Nothing that was approved since changed the files you changed.',
+      }, {
         name: 'delete_file', description: 'Delete one file from your project folder, for example a leftover of your own. Do not remove files the task does not cover.', schema: { path: z.string() },
         run: ({ path }) => {
           const full = inside(dir, isAbsolute(path) ? path : join(dir, path));
@@ -821,7 +823,7 @@ export class Engine extends EventEmitter {
         run: async ({ summary, details, how_to_check, method, no_pictures }) => {
           // Sent back twice at most, so an agent that cannot do it does not get stuck.
           if (brief && (summary.trim().length > SHORT || how_to_check.trim().length > SHORT) && tooLong++ < 2) throw new Error(`The owner wants it brief: the summary has ${summary.trim().length} letters and how_to_check ${how_to_check.trim().length}, each may have ${SHORT}. Keep what they get and what they must do or know, move the rest to details, and submit again.`);
-          if (studio.length) await this.pictured(t.id, no_pictures); await this.d.desk?.leave(t.id); const v = await this.submit(t.id, summary, how_to_check, method, studio.length ? no_pictures : '', details); run.submitted = true; run.already = run.cannot = ''; return `Submitted as version ${v}. End your turn now with one short sentence.`; },
+          const newer = await this.catchUp(t.id); if (newer) throw new Error(`Not handed in yet. ${newer}${/submit again\.$/.test(newer) ? '' : ' Then submit again.'}`); if (studio.length) await this.pictured(t.id, no_pictures); await this.d.desk?.leave(t.id); const v = await this.submit(t.id, summary, how_to_check, method, studio.length ? no_pictures : '', details); run.submitted = true; run.already = run.cannot = ''; return `Submitted as version ${v}. End your turn now with one short sentence.`; },
       }, {
         name: 'nothing_to_change', description: 'Ends this task without a version to review, because the game already does everything the brief asks. Only after you checked that in the files, and never because the task is too hard or unclear.',
         schema: { why: z.string().min(1).max(600).describe('One to three short plain sentences for the owner: what is already there, and anything they still must do or know') },
@@ -849,7 +851,7 @@ export class Engine extends EventEmitter {
       if (run.submitted) this.more.delete(t.id); const onward = r.error === OUT_OF_STEPS && !(run.submitted || run.already || run.cannot || waiting) && run.didAnything && (this.more.get(t.id) ?? 0) < MAX_MORE;
       if (r.error === OUT_OF_STEPS) r.error = run.submitted || run.already || run.cannot || waiting ? undefined : 'It used up the steps of one run before handing anything in. Its files and conversation are kept, and it goes on when you resume it';
       const unread = !!r.error && !run.didAnything; // it failed before reading anything, so it gets the same messages again
-      const box = [...(unread ? inbox : []), ...(onward ? ['[App] The steps of one run were used up, so this is a new one. Go on where you stopped, and hand the work in when it is done.'] : []), ...r.undelivered.filter((x) => !x.startsWith(RULES) && !x.startsWith(AGAIN)), ...JSON.parse(now.inbox)], late = r.undelivered.filter((x) => x.startsWith(RULES));
+      const box = [...(unread ? inbox : []), ...(onward ? ['[App] The steps of one run were used up, so this is a new one. Go on where you stopped, and hand the work in when it is done.'] : []), ...r.undelivered.filter((x) => !x.startsWith(RULES) && !x.startsWith(AGAIN) && !x.startsWith(NEWER)), ...JSON.parse(now.inbox)], late = r.undelivered.filter((x) => x.startsWith(RULES));
       this.waits.get(t.id)?.done('');
       const f: Partial<Task> = { inbox: JSON.stringify(box), ...(late.length ? { notes: JSON.stringify([...late, ...JSON.parse(now.notes || '[]')]) } : {}), run_ms: now.run_ms + Date.now() - run.startedAt, cost: now.cost + this.used({ who: 'agent', name: who.name, session: now.session_id, game: game.id, task: t.id }, who.ai, run.startedAt, r.used), ...(unread ? { session_id: t.session_id, provider: t.provider } : {}) };
       this.live.delete(t.id);
@@ -868,7 +870,7 @@ export class Engine extends EventEmitter {
         else if (run.cannot) { Object.assign(f, { status: 'stopped', line: `Could not do it: ${run.cannot}`, error: null }); this.event(t, 'problem', `Stopped, because it cannot do this: ${run.cannot}`); }
         else { const said = run.lastSaid.replace(/\s+/g, ' ').trim(), last = said.length > 400 ? `${said.slice(0, 400)}...` : said; Object.assign(f, { status: 'failed', error: `The agent ended without handing anything in.${last ? ` The last thing it said: "${last}"` : ''} Resume it or send it a message.`, line: last ? `Handed nothing in. It said: ${last}` : 'Ended without handing anything in' }); }
       }
-      this.setTask(t.id, f); if (f.status === 'checking') this.startCheck(t.id);
+      this.setTask(t.id, f); if (f.status === 'checking') this.startCheck(t.id); else if (f.status === 'review') this.combine(game.id);
       if (tooLate) this.notifyLead(game.id, `[App] Task ${t.id} (${t.title}) stayed with its agent: it ${waiting ? 'asked the owner something' : 'finished'} before it could be handed over.`);
       if (signedOutOf(r.error)) this.emit('signed-out', signedOutOf(r.error));
       else if (onward) { /* the tick at the end starts it */ }
@@ -1097,11 +1099,13 @@ export class Engine extends EventEmitter {
     const r = this.latest(taskId); if (r) this.d.db.update('reviews', r.id, { report });
     this.setTask(taskId, { status: 'review', line: 'Ready for your review' }); this.event(this.task(taskId), 'reviewer', report);
   }
-  private startCheck(taskId: number) { this.starting.add(taskId); this.check(taskId).catch((e) => this.toOwner(taskId, `The Reviewer could not check this version: ${e.message}`)).finally(() => { this.starting.delete(taskId); const t = this.d.db.get<Task>('SELECT * FROM tasks WHERE id=?', taskId); if (t?.status === 'checking' && t.line === WAITS && !this.paused(this.now(this.settings.get().ai.reviewer, 'reviewer'))) return this.startCheck(taskId); this.tick(); }); }
+  private startCheck(taskId: number) { this.starting.add(taskId); this.check(taskId).catch((e) => this.toOwner(taskId, `The Reviewer could not check this version: ${e.message}`)).finally(() => { this.starting.delete(taskId); const t = this.d.db.get<Task>('SELECT * FROM tasks WHERE id=?', taskId); if (t?.status === 'checking' && t.line === WAITS && !this.paused(this.now(this.settings.get().ai.reviewer, 'reviewer'))) return this.startCheck(taskId); if (t?.status === 'review') this.combine(t.game_id); this.tick(); }); }
   /** Looks at the version that was just handed in, then passes it on to the owner or returns it to its agent. */
   private async check(taskId: number) {
     const judge = this.now(this.settings.get().ai.reviewer, 'reviewer'); if (this.paused(judge)) return this.setTask(taskId, { line: WAITS });
-    const t = this.task(taskId), game = this.game(t.game_id), dir = this.dir(taskId), r = this.latest(taskId), { cfg, db } = this.d;
+    if (await this.bringIn(taskId) === 'back') return;
+    const t = this.task(taskId), game = this.game(t.game_id), dir = this.dir(taskId), r = this.latest(taskId), { cfg, db } = this.d, joined: Joined | null = r.joined ? JSON.parse(r.joined) : null;
+    if (t.status !== 'checking') return;
     const { provider, model, effort } = judge, files = await g.changes(dir, r.base, r.sha), models = files.filter((f) => f.status !== 'D' && /\.glb$/i.test(f.path));
     const past = db.all<Review>('SELECT * FROM reviews WHERE task_id=? AND id<? AND note IS NOT NULL ORDER BY id', taskId, r.id);
     let returns = 0; for (const x of past.toReversed()) { if (!x.sent_back) break; returns++; }
@@ -1116,7 +1120,7 @@ export class Engine extends EventEmitter {
     const handle = this.run(provider, {
       cwd: dir, system: REVIEWER(inBlender ? 'blender' : 'vertex-forge', t.role === 'scripter' ? CAN_DO(!!(this.d.rojo && this.settings.get().studio && this.d.desk?.available())) : ''), model, effort: t.careful ? atLeastXhigh(effort) : effort, maxTurns: 80, files: ['Read', 'Glob', 'Grep'],
       gate: makeGate(dir, { write: false, vfTab: tab, vfTools: VF_LOOK, read: [...this.lookable(t), ...shots.map((s) => s.file)] }), hidden: tab ? hiddenVfTools(this.vfPath(), VF_LOOK) : undefined, mcp: tab ? this.vfServer() : undefined,
-      prompt: `===== What the agent was asked =====\n${this.brief(t, game, files.map((f) => f.path).join('\n')).replace('Files in the game now:', 'Files this work adds or changes:')}\n===== End =====\n\n${past.length ? `Earlier versions were sent back:\n${past.map((x) => `- Version ${x.version}, by ${x.sent_back ? 'you' : 'the owner'}: ${x.note}${this.notePics(x, game.id).map((p) => `\n  A picture the owner added, open it with Read: ${p}`).join('')}`).join('\n')}\nCheck that those points are really fixed.\n\n` : ''}Version ${r.version} is ready to check. The agent says:\n${r.summary}\n${r.details ? `\nIts details, folded away for the owner:\n${r.details}\n` : ''}\n${shots.length ? `Pictures from Studio. Those called before and after are taken from the same spot without and with the work. Open them with Read:\n${shots.map((s) => `- ${s.text}: ${s.file}`).join('\n')}\n\n` : ''}${returns >= MAX_RETURNS ? 'It has already gone back enough times, so it goes to the owner now whatever you find. Report honestly what is still wrong.' : ''}`,
+      prompt: `===== What the agent was asked =====\n${this.brief(t, game, files.map((f) => f.path).join('\n')).replace('Files in the game now:', 'Files this work adds or changes:')}\n===== End =====\n\n${past.length ? `Earlier versions were sent back:\n${past.map((x) => `- Version ${x.version}, by ${x.sent_back ? 'you' : 'the owner'}: ${x.note}${this.notePics(x, game.id).map((p) => `\n  A picture the owner added, open it with Read: ${p}`).join('')}`).join('\n')}\nCheck that those points are really fixed.\n\n` : ''}${joined ? `This version was joined with other approved work${from(joined)}, because both changed these files: ${joined.files.join(', ')}. That was done line by line by the app, and its agent may not have seen the result. Read these files fully and look above all at whether both changes are complete there and work together: nothing lost, nothing defined or connected twice, no names or values that no longer match. Where both only added lines at the same spot, both were kept, so look for entries that are there twice or share a number.${this.purpose(joined)}\n` : ''}Version ${r.version} is ready to check. The agent says:\n${r.summary}\n${r.details ? `\nIts details, folded away for the owner:\n${r.details}\n` : ''}\n${shots.length ? `Pictures from Studio. Those called before and after are taken from the same spot without and with the work. Open them with Read:\n${shots.map((s) => `- ${s.text}: ${s.file}`).join('\n')}\n\n` : ''}${returns >= MAX_RETURNS ? 'It has already gone back enough times, so it goes to the owner now whatever you find. Report honestly what is still wrong.' : ''}`,
       tools: [...(blender ? blenderTools(blender, dir, join(cfg.dataDir, 'work'), false) : []), ...(t.role === 'scripter' ? [luauTool(dir)] : []), { name: 'finish_check', description: 'Give your verdict.', schema: { ok: z.boolean().describe('true: ready for the owner. false: send it back to the agent'), report: z.string().max(1500).describe('For the owner, one to four plain sentences: what you checked and what is still not perfect'), fixes: z.string().max(5000).default('').describe('For the agent when ok is false: the list of what to fix, one "- " line each') },
         run: (a) => { if (!a.ok && !a.fixes.trim()) throw new Error('Say what to fix.'); verdict = a; return 'Thanks. End your turn now.'; } }],
       onEvent: (e) => {
@@ -1189,7 +1193,7 @@ export class Engine extends EventEmitter {
   private async submit(taskId: number, summary: string, howToCheck: string, method = '', noPictures = '', details = '') {
     const t = this.task(taskId), dir = this.dir(taskId), { db } = this.d;
     for (const f of (await g.git(dir, 'diff', '--name-only', '--diff-filter=U')).trim().split('\n').filter(Boolean))
-      if (/^(<{7}|>{7}) /m.test(readFileSync(join(dir, f), 'utf8'))) throw new Error(`${f} still has conflict markers. Resolve them first.`);
+      if (/^(<{7}|>{7}|\|{7}) /m.test(readFileSync(join(dir, f), 'utf8'))) throw new Error(`${f} still has conflict markers. Resolve them first.`);
     const large = await largeWork(this.game(t.game_id), dir), last = db.get<Review>('SELECT * FROM reviews WHERE task_id=? ORDER BY id DESC LIMIT 1', taskId);
     const version = (last?.version ?? 0) + 1, shown = (before?: Review) => handed(pairs(t), before?.created ?? 0);
     let sha = await g.commitAll(dir, `${t.title} (version ${version})`); if (large.length && JSON.stringify(large) !== (last?.large ?? '')) sha = await g.emptyCommit(dir, `${t.title} (version ${version}), large files`);
@@ -1247,6 +1251,70 @@ export class Engine extends EventEmitter {
   private buildPlace(dir: string, out: string, project = join(dir, 'default.project.json')) {
     return new Promise<string>((ok, no) => execFile(this.d.rojo!, ['build', project, '-o', out], { windowsHide: true, timeout: 60_000 }, (e, so, se) =>
       e ? no(new Error(`The project does not build:\n${(se || so || e.message).trim()}`)) : ok(out)));
+  }
+
+  // ---------------------------------------------------------------- two agents, one file
+  /** Whether files that git joined line by line can still be used at all. */
+  private async sound(t: Task, dir: string, files: string[]) {
+    for (const f of files.filter((f) => /\.json$/i.test(f) && existsSync(join(dir, f)))) try { JSON.parse(readFileSync(join(dir, f), 'utf8')); } catch (e: any) { throw new Error(`${f} is no longer valid JSON: ${e.message}`); }
+    if (files.includes(PLACEMENTS) && existsSync(join(dir, PLACEMENTS))) checkPlacements(placementsIn(dir), placeable(dir, this.game(t.game_id).path));
+    const code = files.filter((f) => /\.luau?$/i.test(f) && existsSync(join(dir, f))).map((path) => ({ path, text: readFileSync(join(dir, path), 'utf8') })); if (code.length) { const r = await runLuau('return 1', code, 20); if (!r.ok && code.some((c) => r.text.includes(`${c.path}:`))) throw new Error(r.text.replace(/^Error: /, '')); }
+    if (this.d.rojo && files.some((f) => /\.(luau?|json)$/i.test(f))) await this.buildPlace(dir, join(this.d.cfg.dataDir, 'builds', `check-${t.id}.rbxl`));
+  }
+  /** What the approved work was for, so nobody has to guess it from the lines. */
+  private purpose(j: Joined) { const l = j.tasks.flatMap((id) => { const r = this.d.db.get<{ title: string; summary: string }>(`SELECT t.title, r.summary FROM reviews r JOIN tasks t ON t.id=r.task_id WHERE t.id=? AND r.status='approved' ORDER BY r.id DESC LIMIT 1`, id); return r ? [`- "${r.title}": ${r.summary.length > 500 ? `${r.summary.slice(0, 500)}...` : r.summary}`] : []; }); return l.length ? `\nWhat the approved work does:\n${l.join('\n')}\n` : ''; }
+  /** Approved versions of files that are never joined, for the agent to look at. */
+  private approvedDir(taskId: number) { return join(this.d.cfg.dataDir, 'approved', String(taskId)); }
+  /** Joins the approved game into a copy and looks whether the result can be used. Null: git could not do it now. */
+  private async join(t: Task, dir: string, joined: Joined, main: string): Promise<{ wrong: string } | null> {
+    const m = await g.joinIn(dir, main, joined.files, isWhole); if (!m) return null; let broken = ''; const { open, whole } = m; if (!open.length) try { await this.sound(t, dir, joined.files); } catch (e: any) { broken = e.message; }
+    if (!open.length && !whole.length && !broken) return { wrong: '' }; const marked = open.filter((f) => existsSync(join(dir, f)) && /^<{7} /m.test(readFileSync(join(dir, f), 'latin1'))), own = [...whole, ...open.filter((f) => !marked.includes(f))], there = this.approvedDir(t.id); rmSync(there, { recursive: true, force: true });
+    const texts: string[] = []; for (const f of own.filter((f) => /\.(json|luau?)$/i.test(f))) { const text = await g.git(dir, 'show', `${main}:${f}`).catch(() => null); if (text === null) continue; const to = join(there, basename(f)); mkdirSync(there, { recursive: true }); writeFileSync(to, text); texts.push(to); }
+    return { wrong: `Your work overlaps with changes approved in the meantime${from(joined)}. The approved game was merged into your folder.${this.purpose(joined)} ${marked.length ? `These files now have conflict markers: your version first (<<<<<<<), then how it was before (|||||||), then the approved one (=======): ${marked.join(', ')}. ` : ''}${own.length ? `These are never joined line by line: ${own.join(', ')}. Your folder has your version, which would replace the approved one, so bring over what the approved work changed there, or say in your summary what gets lost.${texts.length ? ` The approved versions to read: ${texts.join(', ')}.` : ''} ` : ''}${broken ? `Joined, it does not work yet: ${broken} ` : ''}Resolve this so both sets of changes work, then submit again.` };
+  }
+  /** Brings approved work into a version that is handed in already, when both changed the same files. `back`: its agent has to sort it out. */
+  private bringIn(taskId: number) { return this.locked(this.task(taskId).game_id, () => this.bringInNow(taskId)); }
+  private async bringInNow(taskId: number): Promise<'nothing' | 'joined' | 'back'> {
+    const t = this.task(taskId), game = this.game(t.game_id), dir = this.dir(taskId), r = this.latest(taskId), { db } = this.d; if (!['review', 'checking'].includes(t.status) || r?.status !== 'pending' || !existsSync(dir)) return 'nothing';
+    const joined = await g.sharedWith(game.path, r.sha); if (!joined.files.length || await g.head(dir) !== r.sha || (await g.git(dir, 'status', '--porcelain')).trim()) return 'nothing';
+    const main = await g.head(game.path), m = await this.join(t, dir, joined, main); if (!m) return 'nothing';
+    if (m.wrong) {
+      db.update('reviews', r.id, { status: 'replaced', note: 'Overlapped with newer approved work' }); this.event(t, 'problem', `Overlaps with work approved in the meantime${from(joined)}; its agent combines the two`);
+      this.setTask(t.id, { base: main, status: 'queued', line: 'Combining it with newer approved work' }); this.deliver(t.id, m.wrong); return 'back';
+    }
+    const line = `Combined with approved work${from(joined)}: both changed ${short(joined.files)}`; this.setTask(t.id, { base: main });
+    db.update('reviews', r.id, { sha: await g.head(dir), base: main, joined: JSON.stringify(joined), checks: JSON.stringify([...JSON.parse(r.checks).filter((x: string) => x !== line), line]) }); this.changedIn.delete(r.id); this.event(t, 'step', line); return 'joined';
+  }
+  private checkAgain(id: number) { if (!this.settings.get().review || onlyNotes(this.latest(id))) return; this.setTask(id, { status: 'checking', line: 'The Reviewer is about to look at it, combined with newer approved work' }); this.startCheck(id); }
+  /** After something was approved: every other version that waits for the owner and changed the same files gets it too, and is checked again. */
+  private combine(gameId: number) { this.combineAll(gameId).catch(() => {}); } // the app may be closing
+  private async combineAll(gameId: number) {
+    for (const { id } of this.d.db.all<Task>(`SELECT id FROM tasks WHERE game_id=? AND status='review' ORDER BY id`, gameId)) if (!this.live.has(id) && !this.starting.has(id)) try {
+      if (await this.bringIn(id) === 'joined') this.checkAgain(id);
+    } catch (e: any) { this.event(this.task(id), 'problem', `Could not be combined with newer approved work yet: ${e.message}`); }
+    this.changed(gameId);
+  }
+  /** Agents still at work hear at once that a file they changed too is newer in the game. They fetch it when it suits them, as they may be in the middle of an edit. */
+  private async tellOthers(t: Task, r: Review) {
+    const files = (await g.changes(this.game(t.game_id).path, r.base, r.sha)).map((f) => f.path);
+    for (const [id, l] of this.live) { const x = this.task(id); if (l.checking || x.game_id !== t.game_id || id === t.id || x.status !== 'running') continue; const mine = await g.touchedIn(this.dir(id)).catch(() => [] as string[]), both = files.filter((f) => mine.includes(f)); if (!both.length || !this.live.has(id)) continue;
+      l.handle.push(`${NEWER} "${t.title}" was approved and changed files that you changed too: ${short(both)}. Finish the edit you are in, then call get_approved_work by itself, so you go on from the newest version.`); this.event(x, 'step', `Heard that "${t.title}" was approved and changed the same files: ${short(both)}`); }
+  }
+  /** Approved work in files this agent changed too, brought into its copy while it still knows everything about them. Says what to do, or nothing when there is none. */
+  private catchUp(taskId: number): Promise<string> {
+    const game = this.game(this.task(taskId).game_id), dir = this.dir(taskId); return this.locked(game.id, async () => {
+      const t = this.task(taskId); if ((await g.git(dir, 'diff', '--name-only', '--diff-filter=U')).trim()) return ''; // submit looks at what is still open
+      const joined = await g.sharedWith(game.path, await g.commitAll(dir, `${t.title} (in progress)`)); if (!joined.files.length) return '';
+      const main = await g.head(game.path), m = await this.join(t, dir, joined, main); if (!m) return ''; this.setTask(taskId, { base: main }); this.event(t, 'step', `Approved work${from(joined)} changed the same files, so it was brought in: ${short(joined.files)}`);
+      return m.wrong || (joined.files.every(isNote) ? '' : `While you worked, other work was approved${from(joined)} that changed the same files: ${short(joined.files)}. It is joined with yours in your folder now, without a conflict.${this.purpose(joined)} Read those files again, make sure both changes are complete and work together, and try it once more if you can.`);
+    });
+  }
+  /** Files of versions that wait for the owner, to say which of them belong together. */
+  private changedIn = new Map<number, string[] | null>();
+  private together(gameId: number): { review: number; title: string; files: string[] }[] {
+    const all = this.d.db.all<{ id: number; base: string; sha: string; title: string }>(`SELECT r.id, r.base, r.sha, t.title FROM reviews r JOIN tasks t ON t.id=r.task_id WHERE t.game_id=? AND r.status='pending' AND t.status IN ('review','checking') ORDER BY r.id`, gameId); if (all.length < 2) return [];
+    for (const r of all) if (!this.changedIn.has(r.id)) { this.changedIn.set(r.id, null); g.changes(this.game(gameId).path, r.base, r.sha).then((l) => { this.changedIn.set(r.id, l.map((f) => f.path).filter((f) => !isNote(f))); this.changed(gameId); }, () => {}); }
+    return all.flatMap((a) => all.filter((b) => b.id !== a.id).flatMap((b) => { const files = (this.changedIn.get(a.id) ?? []).filter((f) => this.changedIn.get(b.id)?.includes(f)); return files.length ? [{ review: a.id, title: b.title, files }] : []; }));
   }
 
   /** Hand a message to a task's agent, now if it is running or by starting it again. */
@@ -1308,11 +1376,7 @@ export class Engine extends EventEmitter {
       if (!m.ok) await back();
       if (!m.ok && m.conflict) {
         // Something approved in the meantime touches the same lines: its agent brings the two together and you review the result.
-        db.update('reviews', reviewId, { status: 'replaced', note: 'Overlapped with newer approved work' });
-        await g.mergeInto(this.dir(t.id), await g.head(game.path), 'Bring in the approved game', true);
-        this.setTask(t.id, { base: await g.head(game.path) });
-        this.event(t, 'problem', 'Overlaps with work approved in the meantime; sent back to be combined');
-        this.deliver(t.id, 'Your work overlaps with changes approved in the meantime. The approved game was merged into your folder and some files now have conflict markers (<<<<<<<). Resolve them so both sets of changes work, then submit again.');
+        const how = await this.bringInNow(t.id); if (how === 'nothing') throw new UserError(`It could not be combined with work approved in the meantime: ${m.message}`); if (how === 'joined') this.checkAgain(t.id);
         return { outcome: 'conflict' };
       }
       if (!m.ok) throw new UserError(`Could not add it to the game: ${m.message}`);
@@ -1321,7 +1385,7 @@ export class Engine extends EventEmitter {
       await g.dropWorktree(game.path, this.dir(t.id), t.id).catch((e) => this.event(t, 'problem', `Its working copy could not be removed: ${e.message}`));
       const left = db.all<Task>(`SELECT * FROM tasks WHERE game_id=? AND status NOT IN ('approved','undone','denied','unneeded')`, game.id).length;
       this.notifyLead(game.id, `[App] The owner approved task ${t.id} (${t.title}).${note ? ` Note: ${note}` : ''}${left ? '' : ' Nothing else is in progress: suggest the next step to the owner in a sentence or two, and do not create tasks until they agree.'}`, !left || !!note);
-      this.tick();
+      this.tick(); setImmediate(() => { this.combine(game.id); this.tellOthers(t, r).catch(() => {}); });
       return { outcome: 'approved' };
     });
   }
@@ -1568,6 +1632,7 @@ export function describe(tool: string, i: any, dir: string): string {
   const file = (p: any) => typeof p === 'string' ? relative(dir, join(/^([a-z]:|[\\/])/i.test(p) ? '' : dir, p)).replace(/\\/g, '/').replace(/^(\.\.\/|[a-z]:).*\//i, '') || 'the project' : 'the project';
   const name = tool.replace(/^mcp__[^_]+(?:-[^_]+)*__/, '');
   switch (name) {
+    case 'get_approved_work': return 'Bringing in what was approved meanwhile';
     case 'paint_image': return `Making a picture${i.caption || i.name ? `: ${i.caption ?? i.name}` : ''}`;
     case 'make_image': return `Drawing ${i.name ?? 'an image'}`;
     case 'open_studio': return i.before ? 'Asking for Studio, to see the game as it is now' : 'Asking for Studio'; case 'close_studio': return 'Done with Studio'; case 'studio_play': return i.on ? 'Playing the game in Studio' : 'Stopped playing in Studio';
@@ -1607,6 +1672,12 @@ export function describe(tool: string, i: any, dir: string): string {
 }
 
 const LET_READ = 'Let it read';
+/** Files that two pieces of work both changed, and the approved work they were changed in. */
+interface Joined { files: string[]; by: string[]; tasks: number[] }
+/** Half of one and half of the other would be a broken save, map, animation or model. */
+const isWhole = (f: string) => f.startsWith(`${PLAYERS}/`) || isMap(f) || isAnim(f) || isPartsFile(f) || /\.(vforge|blend|glb|gltf|fbx|png|jpe?g|rbxmx?|rbxlx?)$/i.test(f), NEWER = '[App] The game has something newer.';
+const from = (j: Joined) => j.by.length ? ` (${j.by.map((x) => `"${x}"`).join(', ')})` : '', short = (l: string[]) => l.length > 4 ? `${l.slice(0, 4).join(', ')} and ${l.length - 4} more` : l.join(', ');
+const isNote = (f: string) => /\.(md|txt)$/i.test(f), onlyNotes = (r: Review) => !!r.joined && (JSON.parse(r.joined) as Joined).files.every(isNote);
 interface SavedChange { id: number; store: string; key: string; scope: string; /** The whole entry as it was, as JSON. */ old: string; revision: string }
 interface NoteChange { path: string; find: string; replace: string }
 /** The files as they would be after these changes. Throws when one does not fit, so either all are made or none. */

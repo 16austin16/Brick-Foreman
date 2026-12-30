@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { programSignIn, type SignIn } from '../server/auth.ts';
 import { claudeAccount, older } from '../server/claude.ts';
@@ -125,24 +125,60 @@ test('request change goes back to the same agent, and both versions stay viewabl
   assert.match((await x.engine.reviewFiles(v1.id))[0].diff!, /return 1/, 'old versions can be viewed after approval');
 });
 
-test('work that overlaps with newer approved work is sent back, combined and reviewed again', async () => {
+const LINES = Array.from({ length: 12 }, (_, i) => `-- line ${i}`), put = (n: number, text: string, from = LINES) => `${from.map((l, i) => i === n ? text : l).join('\n')}\n`;
+async function withFile(x: ReturnType<typeof setup>, name: string, more: Record<string, string> = {}) {
+  const game = await x.engine.createGame(name); for (const [f, text] of Object.entries({ 'src/shared/S.luau': put(-1, ''), ...more })) { mkdirSync(dirname(join(game.path, f)), { recursive: true }); writeFileSync(join(game.path, f), text); } await git(game.path, 'add', '-A'); await git(game.path, 'commit', '-m', 'Start'); return game;
+}
+test('two agents changed the same lines: the second one gets the approved work by itself, combines the two, and it is reviewed again', async () => {
   const x = setup(async (o, use) => {
     const f = join(o.cwd, 'src/shared/S.luau');
-    if (/conflict markers/.test(o.prompt)) { assert.match(readFileSync(f, 'utf8'), /<<<<<<</); await assert.rejects(use('submit_for_review', SUB), /conflict markers/); write(o, 'src/shared/S.luau', 'one and two\n'); }
-    else write(o, 'src/shared/S.luau', /Task \d+: One/.test(o.prompt) ? 'one\n' : 'two\n');
+    if (/conflict markers/.test(o.prompt)) { assert.match(o.prompt, /approved in the meantime \("One"\)[^]*What the approved work does:\n- "One": [^]*conflict markers: [^:]*: src\/shared\/S\.luau/); assert.match(readFileSync(f, 'utf8'), /<<<<<<</); await assert.rejects(use('submit_for_review', SUB), /conflict markers/); write(o, 'src/shared/S.luau', 'return 3\n'); }
+    else write(o, 'src/shared/S.luau', /Task \d+: One/.test(o.prompt) ? 'return 1\n' : 'return 2\n');
     await use('submit_for_review', SUB);
   });
-  const game = await x.engine.createGame('Test Four'), a = x.add(game.id, 'One'), b = x.add(game.id, 'Two');
-  await x.until(a, 'review'); await x.until(b, 'review');
-  await x.engine.decide(x.pending(a).id, 'approve', '');
-  assert.equal((await x.engine.decide(x.pending(b).id, 'approve', '')).outcome, 'conflict');
-  assert.equal(readFileSync(join(game.path, 'src/shared/S.luau'), 'utf8'), 'one\n'); await clean(game.path);
-  await x.until(b, 'review');
-  const d = await x.engine.reviewFiles(x.pending(b).id); assert.match(d[0].diff!, /-one/);
+  const game = await x.engine.createGame('Test Four'), a = x.add(game.id, 'One'), b = x.add(game.id, 'Two'), wait = async (f: () => unknown) => { for (let i = 0; i < 300 && !f(); i++) await new Promise((r) => setTimeout(r, 20)); assert.ok(f()); };
+  await x.until(a, 'review'); await x.until(b, 'review'); const old = x.pending(b).id, tell = () => x.engine.state(game.id).together; await wait(() => tell().length === 2); assert.deepEqual(tell().find((q) => q.review === old), { review: old, title: 'One', files: ['src/shared/S.luau'] });
+  await x.engine.decide(x.pending(a).id, 'approve', ''); assert.equal(readFileSync(join(game.path, 'src/shared/S.luau'), 'utf8'), 'return 1\n'); await clean(game.path);
+  await wait(() => x.engine.task(b).status === 'review' && x.pending(b)?.id !== old); assert.deepEqual(tell(), []);
+  const d = await x.engine.reviewFiles(x.pending(b).id); assert.match(d[0].diff!, /-return 1/);
   await x.engine.decide(x.pending(b).id, 'approve', '');
-  assert.equal(readFileSync(join(game.path, 'src/shared/S.luau'), 'utf8'), 'one and two\n');
+  assert.equal(readFileSync(join(game.path, 'src/shared/S.luau'), 'utf8'), 'return 3\n');
 });
-
+for (const fine of [true, false]) test(`two agents changed different parts of one file: joined after the first approval and checked together${fine ? '' : ', and sent back when they do not fit'}`, async () => {
+  const checked: string[] = []; let turn = 0; const x = setup(async (o, use) => {
+    if (o.tools.some((t) => t.name === 'finish_check')) { checked.push(o.prompt); if (/joined with other approved work/.test(o.prompt)) { const s = readFileSync(join(o.cwd, 'src/shared/S.luau'), 'utf8'); assert.match(s, /first[^]*last/); } await use('finish_check', { ok: fine || !/joined with/.test(o.prompt), report: `Check ${++turn}`, fixes: 'Both use the same name.' }); return; }
+    if (/Both use the same name/.test(o.prompt)) write(o, 'src/shared/S.luau', put(10, '-- last, renamed', put(1, '-- first').trim().split('\n'))); else if (/Task \d+: Top/.test(o.prompt)) write(o, 'src/shared/S.luau', put(1, '-- first')); else if (/Task \d+: Alone/.test(o.prompt)) write(o, 'src/shared/Other.luau', 'x\n'); else if (/Task \d+: Notes/.test(o.prompt)) write(o, 'docs/N.md', put(10, 'note two')); else { write(o, 'src/shared/S.luau', put(10, '-- last')); }
+    if (/Task \d+: Top/.test(o.prompt)) write(o, 'docs/N.md', put(1, 'note one')); await use('submit_for_review', SUB);
+  }, { review: true, maxAgents: 4 });
+    const game = await withFile(x, 'Joined', { 'docs/N.md': put(-1, '') }), [a, b, c, n] = ['Top', 'Bottom', 'Alone', 'Notes'].slice(0, fine ? 4 : 2).map((t) => x.add(game.id, t)), all = [a, b, c, n].filter(Boolean), S = join(game.path, 'src/shared/S.luau'); for (const t of all) await x.until(t, 'review'); assert.equal(checked.length, all.length); const was = all.slice(1).map((t) => x.pending(t));
+    await x.engine.decide(x.pending(a).id, 'approve', ''); for (let i = 0; i < 300 && !(checked.length >= (fine ? 5 : 4) && x.engine.task(b).status === 'review' && (!fine || x.pending(n).sha !== was[2].sha) && !x.engine.state(game.id).tasks.some((t) => t.busy)); i++) await new Promise((r) => setTimeout(r, 20)); assert.equal(checked.length, fine ? 5 : 4);
+    assert.match(checked[all.length], /joined with other approved work \("Top"\), because both changed these files: src\/shared\/S\.luau/); const now = x.pending(b); assert.equal(now.version, fine ? 1 : 2); assert.equal(now.id === was[0].id, fine); assert.match(now.report!, /Check \d+/);
+    if (fine) { assert.match(now.checks, /Combined with approved work \(\\"Top\\"\): both changed src\/shared\/S\.luau/); assert.equal(x.pending(c).sha, was[1].sha, 'nothing shared, nothing touched'); assert.notEqual(x.pending(n).sha, was[2].sha); assert.equal(x.pending(n).report, was[2].report, 'notes are joined without another check'); }
+    const diff = (await x.engine.reviewFiles(now.id)).find((f) => f.path.endsWith('S.luau'))!.diff!; assert.match(diff, /\+-- last/); assert.doesNotMatch(diff, /\+-- first/, 'only its own changes are shown');
+    for (const t of all.slice(1)) await x.engine.decide(x.pending(t).id, 'approve', ''); assert.equal(readFileSync(S, 'utf8'), put(10, fine ? '-- last' : '-- last, renamed', put(1, '-- first').trim().split('\n'))); if (fine) assert.match(readFileSync(join(game.path, 'docs/N.md'), 'utf8'), /note one[^]*note two/); await clean(game.path);
+    if (fine) { await x.engine.undo(b, false); assert.equal(readFileSync(S, 'utf8'), put(1, '-- first'), 'undo takes only its own part out'); }
+});
+test('work approved while the other one is still being checked is brought in afterwards, and that is checked too', async () => {
+  let go = () => {}; const gate = new Promise<void>((ok) => { go = ok; }), checks: string[] = []; const x = setup(async (o, use) => {
+    if (o.tools.some((t) => t.name === 'finish_check')) { const s = readFileSync(join(o.cwd, 'src/shared/S.luau'), 'utf8'), joined = /joined with other approved work/.test(o.prompt); if (/last/.test(s)) { checks.push(joined ? 'joined' : 'alone'); if (!joined) await gate; else assert.match(s, /first[^]*last/); } await use('finish_check', { ok: true, report: 'Fine', fixes: '' }); return; }
+    write(o, 'src/shared/S.luau', /Task \d+: Top/.test(o.prompt) ? put(1, '-- first') : put(10, '-- last')); await use('submit_for_review', SUB);
+  }, { review: true, maxAgents: 4 });
+  const game = await withFile(x, 'Checking'), wait = async (f: () => unknown) => { for (let i = 0; i < 400 && !f(); i++) await new Promise((r) => setTimeout(r, 20)); assert.ok(f()); }, a = x.add(game.id, 'Top'), b = x.add(game.id, 'Bottom'); await x.until(a, 'review'); await wait(() => checks.length === 1);
+  await x.engine.decide(x.pending(a).id, 'approve', ''); assert.equal(x.engine.task(b).status, 'checking'); go(); await wait(() => checks.length === 2 && x.engine.task(b).status === 'review' && !x.engine.state(game.id).tasks.some((t) => t.busy)); assert.deepEqual(checks, ['alone', 'joined']);
+  await x.engine.decide(x.pending(b).id, 'approve', ''); assert.equal(readFileSync(join(game.path, 'src/shared/S.luau'), 'utf8'), put(10, '-- last', put(1, '-- first').trim().split('\n'))); await clean(game.path);
+});
+test('an agent still at work hears at once what was approved in its files, gets it when it asks or hands in, and broken results never pass', async () => {
+  const gates: Record<string, () => void> = {}, said: Record<string, string[]> = {}, heard: string[] = [], x = setup(async (o, use) => {
+    const who = /Task \d+: (\w+)/.exec(o.prompt)![1]; write(o, 'src/shared/S.luau', who === 'Fast' ? put(1, '-- first') : put(10, `-- last ${who}`)); if (who !== 'Fast') { await new Promise<void>((ok) => { gates[who] = ok; }); said[who] = [];
+      if (who === 'Asks') { said[who].push(String(await use('get_approved_work', {})), String(await use('get_approved_work', {}))); } else { said[who].push(String(await use('submit_for_review', SUB).catch((e) => e.message))); } assert.match(readFileSync(join(o.cwd, 'src/shared/S.luau'), 'utf8'), /first[^]*last/); }
+    await use('submit_for_review', SUB);
+  }, { maxAgents: 3 }), old = (x.engine as any).d.runner; (x.engine as any).d.runner = (r: RunOptions) => { const h = old(r); return { ...h, push: (t: string) => { heard.push(`${/Task \d+: (\w+)/.exec(r.prompt)?.[1]}: ${t}`); return true; } }; };
+  const game = await withFile(x, 'Meanwhile'), wait = async (f: () => unknown) => { for (let i = 0; i < 400 && !f(); i++) await new Promise((r) => setTimeout(r, 20)); assert.ok(f()); }, a = x.add(game.id, 'Fast'), b = x.add(game.id, 'Asks'), c = x.add(game.id, 'Submits'); await x.until(a, 'review'); await wait(() => gates.Asks && gates.Submits); await x.engine.decide(x.pending(a).id, 'approve', '');
+  await wait(() => heard.length === 2); assert.match(heard.sort()[0], /^Asks: .*"Fast" was approved and changed files that you changed too: src\/shared\/S\.luau.*get_approved_work/); gates.Asks(); gates.Submits(); await x.until(b, 'review'); await x.until(c, 'review');
+  assert.match(said.Asks[0], /^While you worked, other work was approved \("Fast"\)[^]*What the approved work does:[^]*work together/); assert.match(said.Asks[1], /^Nothing/); assert.match(said.Submits[0], /^Not handed in yet\. While you worked[^]*Then submit again\.$/); assert.equal(x.pending(b).version, 1); assert.equal(x.engine.task(b).inbox, '[]');
+  // What git joins without a conflict can still be broken.
+  const dir = mkdtempSync(join(tmpdir(), 'rgm-')), sound = (f: string) => (x.engine as any).sound(x.engine.task(b), dir, [f, 'gone.json', 'gone.luau']); writeFileSync(join(dir, 'data.json'), '{ "a": 1,, }'); writeFileSync(join(dir, 'Log.luau'), 'return {\n\t{ 1 }\n\t{ 2 },\n}\n'); (x.engine as any).d.rojo = undefined; await assert.rejects(sound('data.json'), /data\.json is no longer valid JSON/); await assert.rejects(sound('Log.luau'), /^Error: Log\.luau:3: Expected/); writeFileSync(join(dir, 'Log.luau'), 'return { game }\n'); await sound('Log.luau'); rmSync(dir, { recursive: true });
+});
 test('an agent can ask, waits, and carries on with the answer', async () => {
   const x = setup(async (o, use) => { if (!/answered/.test(o.prompt)) return use('ask_owner', { question: 'Red or blue?', options: [{ label: 'Red' }] }); write(o, 'a.txt', 'red'); await use('submit_for_review', SUB); });
   const game = await x.engine.createGame('Test Five'), a = x.add(game.id, 'Ask'); await x.until(a, 'waiting');
@@ -685,7 +721,7 @@ test('the Reviewer sends work back twice at most, then the owner decides, and ow
 
 test('a Reviewer that fails, is stopped or is cut off by closing the app never blocks the work', async () => {
   let hang = false;
-  const x = setup(async (o, use, stopped) => { if (o.system.includes('You are the Reviewer')) { if (hang) await stopped; else throw new Error('usage limit'); } else { write(o, 'a.txt', String(Math.random())); await use('submit_for_review', SUB); } }, { review: true });
+  const x = setup(async (o, use, stopped) => { if (o.system.includes('You are the Reviewer')) { if (hang) await stopped; else throw new Error('usage limit'); } else { write(o, `${basename(o.cwd)}.txt`, String(Math.random())); await use('submit_for_review', SUB); } }, { review: true });
   const game = await x.engine.createGame('Test Fail'), a = x.add(game.id, 'A'); await x.until(a, 'review'); assert.match(x.pending(a).report, /did not finish[^]*usage limit/);
   hang = true; const checking = async (id: number) => { for (let i = 0; i < 300; i++) { const t = x.engine.state(game.id).tasks.find((y) => y.id === id)!; if (t.status === 'checking' && t.busy) return; await new Promise((r) => setTimeout(r, 20)); } assert.fail('never checked'); };
   const b = x.add(game.id, 'B'); await checking(b); x.engine.stop(b); await x.until(b, 'review'); assert.match(x.pending(b).report, /stopped/);

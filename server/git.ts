@@ -1,6 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
+import { join } from 'node:path';
 
 // Identity and settings are passed per call, so the user's own git config is neither needed nor changed.
 const BASE = ['-c', 'user.name=Brick Foreman', '-c', 'user.email=game-maker@localhost', '-c', 'core.autocrlf=false',
@@ -81,4 +82,29 @@ export async function mergeInto(dir: string, sha: string, message: string, keepC
     if (conflict && !keepConflicts) await git(dir, 'merge', '--abort');
     return { ok: false, conflict, message: e.message };
   }
+}
+/** Files that this work and the game itself both changed since they were last the same, and whose approved work that was. */
+export async function sharedWith(repo: string, sha: string): Promise<{ files: string[]; by: string[]; tasks: number[] }> {
+  const base = (await git(repo, 'merge-base', 'main', sha)).trim(), names = async (to: string) => (await git(repo, 'diff', '--name-only', '--no-renames', '-z', base, to)).split('\0').filter(Boolean), none = { files: [], by: [], tasks: [] };
+  const theirs = new Set(await names('main')); if (!theirs.size) return none; const files = (await names(sha)).filter((f) => theirs.has(f)); if (!files.length) return none;
+  const log = await git(repo, 'log', '--first-parent', '-m', '--format=%s', `${base}..main`, '--', ...files.map((f) => `:(literal)${f}`)), found = new Map([...log.matchAll(/^(?:Approved|Put back): (.*) \(task (\d+)/gm)].map((m) => [Number(m[2]), m[1]])); return { files, by: [...found.values()], tasks: [...found.keys()] };
+}
+/** Everything this copy changed since it was last the same as the game, saved in git or not. */
+export async function touchedIn(dir: string): Promise<string[]> {
+  const base = (await git(dir, 'merge-base', 'main', 'HEAD')).trim(); return [...new Set((await git(dir, 'diff', '--name-only', '--no-renames', '-z', base) + await git(dir, 'ls-files', '--others', '--exclude-standard', '-z')).split('\0').filter(Boolean))];
+}
+/** Where both only added lines at the same spot, both stay: the approved ones first. Everything else stays marked, with what was there before. */
+export function keepBoth(text: string): { text: string; left: boolean } {
+  const out = text.replace(/^<{7} [^\n]*\n((?:(?!<{7} |\|{7} |>{7} )[^\n]*\n)*)\|{7} [^\n]*\n={7}\r?\n((?:(?!<{7} |\|{7} |>{7} )[^\n]*\n)*)>{7} [^\n]*(?:\n|$)/gm, (_all, mine, theirs) => theirs + mine); return { text: out, left: /^(<{7}|>{7}) /m.test(out) };
+}
+/** Brings the approved game into a copy. `open` still has to be sorted out by somebody; `whole` are files that are never joined: this copy keeps its own. */
+export async function joinIn(dir: string, main: string, shared: string[], isWhole: (f: string) => boolean): Promise<{ open: string[]; whole: string[]; both: string[] } | null> {
+  const message = 'Bring in the approved game', was = await head(dir), m = await mergeInto(dir, main, message, true); if (!m.ok && !m.conflict) return null;
+  const list = async () => (await git(dir, 'diff', '--name-only', '--diff-filter=U', '-z')).split('\0').filter(Boolean), at = (sha: string, f: string) => git(dir, 'rev-parse', `${sha}:${f}`).catch(() => ''), whole: string[] = [], both: string[] = [];
+  for (const f of shared.filter(isWhole)) { const mine = await at(was, f); if (mine === await at(main, f)) continue; whole.push(f); if (mine) await git(dir, 'checkout', was, '--', f); else await git(dir, 'rm', '-f', '--quiet', '--', f).catch(() => {}); }
+  for (const f of m.ok ? [] : await list()) {
+    if ((await git(dir, 'ls-files', '-u', '--', f)).trim().split('\n').length !== 3) continue; await git(dir, 'checkout', '--conflict=diff3', '--', f); const file = join(dir, f), text = readFileSync(file, 'latin1'), now = keepBoth(text); // latin1 keeps every byte as it is
+    if (now.text !== text) { writeFileSync(file, now.text, 'latin1'); both.push(f); } if (!now.left && now.text !== text) await git(dir, 'add', '--', f);
+  }
+  const open = await list(); if (!open.length && (!m.ok || whole.length)) await git(dir, 'commit', '--no-verify', ...(m.ok ? ['--amend'] : []), '-m', message); return { open, whole, both };
 }

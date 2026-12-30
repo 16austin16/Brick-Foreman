@@ -25,6 +25,7 @@ A Windows app for making Roblox games with a team of AI agents. You talk to an o
 - **Usage:** what each agent and game used of your plan. With both a Claude and a ChatGPT plan signed in, the other one takes over when one is used up, and hands back when it returns.
 - **Up to 20 agents at once,** each on the model you choose. When your Claude or ChatGPT plan is used up, the other one can take over, and you can tell single agents to never switch.
 - **AI pictures:** icons, thumbnails and other art made by OpenAI's image model on your ChatGPT plan. You can switch this off.
+- **Two agents, one file:** when both changed the same file, the app joins their work after you approve one, and the Reviewer checks that both still work together. Lines that both only added are both kept. If they changed the same lines, the agent sorts it out first. Models, maps and test saves are never mixed.
 - **Agents talk to each other** while they work, also a Claude agent with a GPT one, when their pieces have to fit together. You can read along.
 
 ## What you need
