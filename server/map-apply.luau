@@ -54,6 +54,15 @@ local function target(op: any): (any, string?)
 	return inst
 end
 
+-- Lets Studio draw now and then. A pause after every piece made a large map wait for thousands of frames.
+local rested, step = os.clock(), nil :: (() -> ())?
+local function rest()
+	if os.clock() - rested < 0.1 then return end
+	if step then step() end
+	task.wait()
+	rested = os.clock()
+end
+
 local function heights(op: any)
 	local rows, step, cx, cz = op.rows, op.step, op.corner[1], op.corner[2]
 	local nx, nz = #rows[1], #rows
@@ -96,15 +105,17 @@ local function heights(op: any)
 				end
 			end
 			world.Terrain:WriteVoxels(region, 4, mats, occs)
+			rest()
 		end
-		task.wait()
 	end
 end
 
 -- Everything it needs is looked up first, so a change that does not fit this place changes nothing.
 return function(change: any, tell: ((number) -> ())?)
-	local wrong, found, models = {}, {}, {}
+	local wrong, found, models, at = {}, {}, {}, 0
+	rested, step = os.clock(), function() if tell then tell(at / #change.changes) end end
 	for i, op in change.changes do
+		rest()
 		if op.op == "store" and models[op.id] == nil then
 			local ok, m, info = pcall(fromStore, op.id)
 			models[op.id] = if ok then m else false
@@ -133,6 +144,7 @@ return function(change: any, tell: ((number) -> ())?)
 	local terrain = world.Terrain
 	for i, op in change.changes do
 		local inst = found[i]
+		at = i
 		if op.op == "fill" then
 			local m = (Enum.Material :: any)[op.material]
 			if op.shape == "ball" then terrain:FillBall(v3(op.cf), op.size[1] / 2, m)
@@ -178,10 +190,7 @@ return function(change: any, tell: ((number) -> ())?)
 			new.CFrame = frame(op.cf)
 			new.Parent = into()
 		end
-		if i % 100 == 0 then
-			if tell then tell(i / #change.changes) end
-			task.wait()
-		end
+		rest()
 	end
 	-- written down in the place itself, so Undo also takes this back
 	local storage, done = game:GetService("ServerStorage"), {}

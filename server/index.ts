@@ -16,6 +16,7 @@ import { Engine, UserError } from './engine.ts';
 import { gameImages, type Drawing } from './images.ts';
 import { photoSearch } from './photos.ts';
 import { lastSaid } from './sessions.ts';
+import { keepWork } from './mapchange.ts';
 import { importing } from './importing.ts';
 import { git } from './git.ts';
 import { gameModels } from './models.ts';
@@ -35,7 +36,7 @@ import { vertexForge } from './vforge.ts';
 const cfg = loadConfig();
 // Set by the desktop app: only its window knows the key. Removed at once so no agent inherits it.
 const KEY = process.env.GAME_MAKER_KEY; delete process.env.GAME_MAKER_KEY;
-const db = openDb(join(cfg.dataDir, 'maker.db'));
+const db = openDb(join(cfg.dataDir, 'maker.db')); keepWork(join(cfg.dataDir, 'worked'));
 const rojo = findRojo();
 const charts = trends(db, cfg.shareUrl);
 // Everyone's page shows who has Studio, whatever game it is for.

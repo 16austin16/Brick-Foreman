@@ -1,7 +1,7 @@
 // Changes to a game's map (terrain, buildings), handed in as files. A file is a small Luau program that returns a list of steps.
 // It runs outside Roblox, so what reaches Studio is only data, checked here and carried out by map-apply.luau.
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { inside } from './gate.ts';
 import { runLuau } from './luau.ts';
@@ -88,11 +88,24 @@ export function checkMap(file: string, v: any): { about: string; changes: any[];
   return { about: v.about.trim().slice(0, 300), changes, says };
 }
 
+/** What files returned stays on this PC, so that a large plan is worked out once and not again after every start. */
+let shelf = ''; const FULL = 300e6, running = new Map<string, Promise<any>>();
+export function keepWork(folder: string) { mkdirSync(folder, { recursive: true }); shelf = folder; }
+const kept = (id: string) => { if (!shelf) return undefined; const f = join(shelf, `${id}.json`); try { const v = JSON.parse(readFileSync(f, 'utf8')); utimesSync(f, new Date(), new Date()); return v; } catch { return undefined; } }; // not there, or cut off: worked out again
+function keep(id: string, text: string) {
+  if (!shelf) return; try {
+    const f = join(shelf, `${id}.json`), half = `${f}.${process.pid}.new`; writeFileSync(half, text); renameSync(half, f); let size = 0; // the ones nobody asked for the longest go first
+    for (const x of readdirSync(shelf).map((n) => ({ n: join(shelf, n), s: statSync(join(shelf, n)) })).sort((a, b) => b.s.mtimeMs - a.s.mtimeMs)) if ((size += x.s.size) > FULL) rmSync(x.n, { force: true });
+  } catch { /* only slower next time */ }
+}
 /** Runs a file of the project and gives what it returned. Nothing is run again when `known` has the id, which stands for the file and all it uses. */
 export async function returned(dir: string, path: string, known: { has: (id: string) => boolean }): Promise<{ id: string; value?: any }> {
-  const files = needs(dir, path), id = createHash('sha1').update(JSON.stringify(files)).digest('hex'); if (known.has(id)) return { id };
+  const files = needs(dir, path), id = createHash('sha1').update(JSON.stringify([JSON_OUT, files])).digest('hex'); if (known.has(id)) return { id }; const old = kept(id); if (old !== undefined) return { id, value: old };
+  let work = running.get(id); if (!work) { work = run(path, files, id).finally(() => running.delete(id)); running.set(id, work); } return { id, value: await work }; // several can ask at the same time
+}
+async function run(path: string, files: { path: string; text: string }[], id: string): Promise<any> {
   const r = await runLuau(`${JSON_OUT}return "${MARK}" .. out(require("${path}"), 0)`, files, 180), i = r.text.lastIndexOf(MARK); if (!r.ok || i < 0) throw new Error(`${path}: ${r.text.slice(0, 1500)}`);
-  return { id, value: JSON.parse(r.text.slice(i + MARK.length)) };
+  const text = r.text.slice(i + MARK.length), value = JSON.parse(text); keep(id, text); return value;
 }
 const made = new Map<string, MapChange>();
 /** All map changes of a game folder, in the order they are made. */
