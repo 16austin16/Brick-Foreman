@@ -11,7 +11,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { z } from 'zod';
 import type { Config } from './config.ts';
 import { newGameId, type Db, type Game, type Question, type Review, type Role, type Task } from './db.ts';
-import { hiddenVfTools, inside, makeGate, VF_LOOK } from './gate.ts';
+import { hiddenVfTools, inside, makeGate, vfDoesMany, VF_LOOK } from './gate.ts';
 import type { Content } from './filetools.ts';
 import * as g from './git.ts';
 import type { Photo, PhotoSearch } from './photos.ts';
@@ -19,7 +19,7 @@ import { drawing, IMAGES, imageSize, madeForPage, smaller, type Drawing } from '
 import { bigFiles, keepLarge, LEFT_OUT, leftOut, lostWork, type Large, largeWork, sizeOf, swapLarge } from './leftout.ts';
 import { PLAYERS, PLAYER_NAME, openPlayer, playerNames, readPlayer } from './testplayers.ts';
 import { deskFile, openInStudio, type Desk } from './desk.ts';
-import { CAN_DO, LUAU, BRIEFLY, IMAGE_MAKER, MODELING, NO_STUDIO, ORCHESTRATOR, REVIEWER, ROLE_NAMES, STUDY, WITH_STUDIO, WORKER } from './prompts.ts';
+import { CAN_DO, LUAU, BRIEFLY, IMAGE_MAKER, MODELING, NO_STUDIO, ORCHESTRATOR, REVIEWER, ROLE_NAMES, STUDY, VF_CHECKS, VF_MANY, WITH_STUDIO, WORKER } from './prompts.ts';
 import { family, OUT_OF_STEPS, SIGNED_OUT, SIGNED_OUT_CODEX, type AgentEvent, type AppTool, type Limit, type RunHandle, type Runner } from './runner.ts';
 import { luauTool, runLuau } from './luau.ts';
 import { isMap, mapChanges, MAPS } from './mapchange.ts';
@@ -817,7 +817,7 @@ export class Engine extends EventEmitter {
 
     const run = { submitted: false, already: '', cannot: '', lastSaid: '', didAnything: false, startedAt: Date.now() }, brief = t.role === 'scripter' && this.settings.get().brief, studio = t.role === 'scripter' ? this.studioTools(t, who.name) : []; let tooLong = 0, untagged = 0;
     const handle = this.run(provider, {
-      cwd: dir, prompt: prompt + moved, window: LONG, resume: resume ?? undefined, system: `${WORKER[t.role]}${t.role === 'modeler' ? MODELING[inBlender ? 'blender' : 'vertex-forge'] : ''}${who.kind ? `\n\nIn this studio you are the ${who.name}.${who.about ? ` What you are for:\n${who.about}` : ''}` : ''}${t.role === 'scripter' ? `${studio.length ? `${WITH_STUDIO}${ANIMATING}${this.settings.get().store ? WITH_STORE : ''}` : NO_STUDIO}${LUAU}${brief ? BRIEFLY : ''}` : ''}${this.d.draw ? IMAGE_MAKER(t.role, inBlender, this.paints) : ''}`, model, maxTurns: cfg.maxTurns, effort,
+      cwd: dir, prompt: prompt + moved, window: LONG, resume: resume ?? undefined, system: `${WORKER[t.role]}${t.role === 'modeler' ? MODELING[inBlender ? 'blender' : 'vertex-forge'] + (tab && vfDoesMany(this.vfPath()) ? VF_MANY : '') : ''}${who.kind ? `\n\nIn this studio you are the ${who.name}.${who.about ? ` What you are for:\n${who.about}` : ''}` : ''}${t.role === 'scripter' ? `${studio.length ? `${WITH_STUDIO}${ANIMATING}${this.settings.get().store ? WITH_STORE : ''}` : NO_STUDIO}${LUAU}${brief ? BRIEFLY : ''}` : ''}${this.d.draw ? IMAGE_MAKER(t.role, inBlender, this.paints) : ''}`, model, maxTurns: cfg.maxTurns, effort,
       files: ['Read', 'Write', 'Edit', 'Glob', 'Grep'], gate: makeGate(dir, { write: true, vfTab: tab, read: this.lookable(t) }), hidden: tab ? hiddenVfTools(this.vfPath()) : undefined,
       mcp: tab ? this.vfServer() : undefined,
       tools: [this.askTool(game.id, t.id), ...this.talkTools(t), ...studio, ...(blender ? blenderTools(blender, dir, join(cfg.dataDir, 'work'), true) : []), ...this.imageTools(t, dir), ...this.paintTool(t, dir), ...bigFiles(game, dir), {
@@ -1151,7 +1151,7 @@ export class Engine extends EventEmitter {
     this.event(t, 'reviewer', `Checking version ${r.version}${again ? ` after the merge, only ${short([...again.look.map((f) => f.path), ...again.gone])}` : ''}`); this.setTask(taskId, { line: again ? 'The Reviewer is looking at what the merge changed' : 'The Reviewer is looking at it' });
     const notes = again ? past.filter((x) => x.version >= again.passed.version && x.note !== OVERLAPPED) : past;
     const handle = this.run(provider, {
-      cwd: dir, system: REVIEWER(inBlender ? 'blender' : 'vertex-forge', t.role === 'scripter' ? CAN_DO(!!(this.d.rojo && this.settings.get().studio && this.d.desk?.available())) : ''), model, effort: t.careful ? atLeastXhigh(effort) : effort, maxTurns: 80, files: ['Read', 'Glob', 'Grep'],
+      cwd: dir, system: REVIEWER(inBlender ? 'blender' : 'vertex-forge', t.role === 'scripter' ? CAN_DO(!!(this.d.rojo && this.settings.get().studio && this.d.desk?.available())) : '') + (tab && vfDoesMany(this.vfPath()) ? VF_CHECKS : ''), model, effort: t.careful ? atLeastXhigh(effort) : effort, maxTurns: 80, files: ['Read', 'Glob', 'Grep'],
       gate: makeGate(dir, { write: false, vfTab: tab, vfTools: VF_LOOK, read: [...this.lookable(t), ...shots.map((s) => s.file)] }), hidden: tab ? hiddenVfTools(this.vfPath(), VF_LOOK) : undefined, mcp: tab ? this.vfServer() : undefined,
       prompt: `===== What the agent was asked =====\n${this.brief(t, game, files.map((f) => f.path).join('\n')).replace('Files in the game now:', 'Files this work adds or changes:')}\n===== End =====\n\n${notes.length ? `Earlier versions were sent back:\n${notes.map((x) => `- Version ${x.version}, by ${x.sent_back ? 'you' : x.note === OVERLAPPED ? 'the app' : 'the owner'}: ${x.note}${this.notePics(x, game.id).map((p) => `\n  A picture the owner added, open it with Read: ${p}`).join('')}`).join('\n')}\nCheck that those points are really fixed.\n\n` : ''}${joined ? `This version was joined with other approved work${from(joined)}, because both changed these files: ${joined.files.join(', ')}. That was done line by line by the app, and its agent may not have seen the result. ${again ? 'Look' : 'Read these files fully and look'} above all at whether both changes are complete there and work together: nothing lost, nothing defined or connected twice, no names or values that no longer match. Where both only added lines at the same spot, both were kept, so look for entries that are there twice or share a number.${this.purpose(joined)}\n` : ''}${again ? `${again.text}\n\n` : ''}Version ${r.version} is ready to check. The agent says:\n${r.summary}\n${r.details ? `\nIts details, folded away for the owner:\n${r.details}\n` : ''}\n${shots.length ? `Pictures from Studio. Those called before and after are taken from the same spot without and with the work. Open them with Read:\n${shots.map((s) => `- ${s.text}: ${s.file}`).join('\n')}\n\n` : ''}${returns >= MAX_RETURNS ? 'It has already gone back enough times, so it goes to the owner now whatever you find. Report honestly what is still wrong.' : ''}`,
       tools: [...(blender ? blenderTools(blender, dir, join(cfg.dataDir, 'work'), false) : []), ...(t.role === 'scripter' ? [luauTool(dir)] : []), { name: 'finish_check', description: 'Give your verdict.', schema: { ok: z.boolean().describe('true: ready for the owner. false: send it back to the agent'), report: z.string().max(1500).describe('For the owner, one to four plain sentences: what you checked and what is still not perfect'), fixes: z.string().max(5000).default('').describe('For the agent when ok is false: the list of what to fix, one "- " line each') },
@@ -1722,7 +1722,7 @@ export function describe(tool: string, i: any, dir: string): string {
     case 'blender_info': return 'Measuring and checking the model';
     case 'blender_open': return `Opening ${file(i.path)}`;
     case 'blender_export': return `Exporting ${i.name ?? 'the model'}`;
-    case 'render_view': return 'Looking at the model';
+    case 'render_view': case 'render_views': return 'Looking at the model'; case 'measure': return 'Measuring the model'; case 'check_model': return 'Checking the model for faults'; case 'view_save': return i.photo_path ? 'Lining the model up with a photo' : 'Saving a view'; case 'batch': return `Modeling, ${i.steps?.length ?? 0} steps at once`;
     case 'export': return `Exporting ${file(i.path)}`;
     case 'save_project': return `Saving ${file(i.path)}`;
     case 'create_primitive': case 'create_box': case 'create_mesh': return `Adding ${i.name ?? i.type ?? 'a shape'}`;

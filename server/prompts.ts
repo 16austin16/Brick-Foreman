@@ -117,6 +117,17 @@ You build in Blender with Python, through blender_run. You have a hidden Blender
 - Finish with blender_export, and call it again after every change. It converts metres to studs for Roblox, so do not scale the model for that yourself.`,
 };
 
+/** Added when the installed Vertex Forge has the tools that do many things in one call. */
+export const VF_MANY = `
+- Do many things per call; single calls are slow and use up the owner's plan. batch runs a list of scene tools as one step, and later steps can use earlier results. measure takes many points at once (a line, a grid, left against right) instead of one raycast after another. render_views with sheet true shows several sides on one picture.
+- Change shapes by rule instead of point by point: edit_vertices for all points in an area, smooth_area for waves and dents, mirror_half to make the other side exactly the same.
+- Before handing in, run check_model (summary true first, then the details), and name the panels that should have an even gap in gaps. Fix real faults; parts that are meant to overlap are fine.
+- With a photo of the real thing: view_save with photo_path and 6 or more points spread in depth finds its camera. Then render_views with that view and photo "side" shows both next to each other. Remove that view with view_delete before your last save_project, so the photo does not end up in the model's file.`;
+/** The same for the Reviewer, who only looks. */
+export const VF_CHECKS = `
+
+Your Vertex Forge can look at many things in one call. Use render_views with sheet true for the sides, check_model with summary true first for faults (inside out, holes, slivers, folded faces, parts poking through, uneven gaps), and measure for many points at once, instead of many single calls. Parts may be meant to overlap, so judge what check_model lists by eye.`;
+
 /** Added when the app can turn drawings into image files. */
 export const IMAGE_MAKER = (role: Role, blender = false, paints = false) => `\n\nImages: when the task asks for one (an icon, a picture for the Roblox page, a logo), use make_image. It draws an SVG and saves it in Assets/Images. An icon is 512 by 512, a picture for the page 1920 by 1080. Only images of exactly these sizes are offered for the Roblox page, so give pictures for checking or comparing another size.
 - Design it: one clear subject that fills most of the frame, strong contrast, a simple background with some depth (gradients, rays, glow), rich light and shadow. It has to read well at the size of a thumb. Little or no text, in a heavy font.

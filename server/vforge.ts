@@ -18,6 +18,10 @@ export function vertexForge(port: number, /** Where its MCP server is, or null w
     if (body.error) throw new Error(`Vertex Forge: ${body.error}`);
     return body.result;
   };
+  /** After a restart Vertex Forge opens the tab again, says what is in it, and wants the call once more. */
+  const run = async (id: string, command: string, params: object) => {
+    try { return await rpc('run', { command, params }, id); } catch (e: any) { if (!/was not carried out/.test(e.message) || /an empty scene/.test(e.message)) throw e; return rpc('run', { command, params }, id); }
+  };
   /** Not running: it is started without a window, by its own starter. Versions before 0.9.0-beta.8 have none and must be open. */
   const ready = async () => {
     if (await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(5000) }).then(() => true, (e) => e.name === 'TimeoutError')) return; // busy is running too
@@ -38,11 +42,12 @@ export function vertexForge(port: number, /** Where its MCP server is, or null w
     },
     /** Saved first, because closing a tab with unsaved changes would stop to ask the user. */
     closeTab: async (id: string, saveTo: string) => {
-      await rpc('run', { command: 'save_project', params: { path: saveTo } }, id);
+      let lost = false; try { await run(id, 'save_project', { path: saveTo }); } catch (e: any) { if (!/an empty scene/.test(e.message)) throw e; lost = true; } // never an empty scene over what was kept before
       await rpc('instance_close', { instance_id: id });
+      if (lost) throw new Error('Vertex Forge was restarted and had not saved this tab. What the app kept before stays.');
     },
-    importModel: (id: string, path: string) => rpc('run', { command: 'import', params: { path } }, id),
-    openProject: (id: string, path: string) => rpc('run', { command: 'open_project', params: { path } }, id),
+    importModel: (id: string, path: string) => run(id, 'import', { path }),
+    openProject: (id: string, path: string) => run(id, 'open_project', { path }),
   };
 }
 export type VertexForge = ReturnType<typeof vertexForge>;

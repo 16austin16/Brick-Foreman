@@ -26,16 +26,22 @@ join_objects link_objects list_modifiers material_add material_assign material_l
 material_types mesh_edit move_modifier nudge_coplanar online_textures_search online_texture_apply open_project origin_to_geometry raycast raycast_down
 car_blueprint_load car_blueprint_set_view car_character_line car_check_fit car_curve_get car_curve_set car_curves_extract car_cut_panels car_info car_loft car_setup
 recompute_normals_region redo remove_modifier rename_object render_view roblox_check roblox_set_collision roblox_set_material save_project select set_camera
-set_material set_modifier set_shading set_transform set_visibility snap_boundary undo unlink_objects uv_bake uv_place vertex_color_paint`.split(/\s+/));
+set_material set_modifier set_shading set_transform set_visibility snap_boundary undo unlink_objects uv_bake uv_place vertex_color_paint
+batch check_model edit_vertices measure mirror_half render_views smooth_area view_delete view_list view_save`.split(/\s+/));
 
 /** The Reviewer looks and measures but changes nothing. */
-export const VF_LOOK = new Set('check_mesh find_faces frame get_camera get_mesh_data get_object get_scene_info material_list raycast raycast_down render_view roblox_check set_camera'.split(' '));
+export const VF_LOOK = new Set('check_mesh check_model find_faces frame get_camera get_mesh_data get_object get_scene_info material_list measure raycast raycast_down render_view render_views roblox_check set_camera view_list'.split(' '));
+
+/** What the installed Vertex Forge can do. Older versions lack the tools that do many things in one call. */
+function vfNames(mcpServer: string): string[] { try { return JSON.parse(readFileSync(join(dirname(mcpServer), 'commands.json'), 'utf8')).map((c: { name: string }) => c.name); } catch { return []; } }
+export const vfDoesMany = (mcpServer: string) => { const l = vfNames(mcpServer); return ['batch', 'measure', 'check_model', 'render_views'].every((n) => l.includes(n)); };
+/** Settings of a Vertex Forge tool that name a file or a link, whatever the tool is. */
+const FILE = /(^|_)(path|dir|file)$/i, LINK = /(^|_)url$/i;
+const namesFile = (v: unknown): boolean => !!v && typeof v === 'object' && Object.entries(v).some(([k, x]) => (!Array.isArray(v) && (FILE.test(k) || LINK.test(k))) || namesFile(x));
 
 /** Vertex Forge tools agents never get to see. The gate refuses them anyway; hiding them saves usage and wasted tries. */
 export function hiddenVfTools(mcpServer: string, allowed = VF_TOOLS): string[] {
-  let names: string[] = [];
-  try { names = JSON.parse(readFileSync(join(dirname(mcpServer), 'commands.json'), 'utf8')).map((c: { name: string }) => c.name); } catch { /* then only the fixed ones are hidden */ }
-  return [...names, ...VF_TOOLS, 'execute_js', 'run_command', 'list_commands', 'screenshot', 'instance_create', 'instance_list', 'instance_close', 'instance_show', 'app_window']
+  return [...vfNames(mcpServer), /* none: then only the fixed ones are hidden */ ...VF_TOOLS, 'execute_js', 'run_command', 'list_commands', 'screenshot', 'instance_create', 'instance_list', 'instance_close', 'instance_show', 'app_window']
     .filter((n, i, all) => !allowed.has(n) && all.indexOf(n) === i).map((n) => `mcp__vertex-forge__${n}`);
 }
 
@@ -59,9 +65,15 @@ export function makeGate(root: string, o: { write: boolean; vfTab?: string; vfTo
     if (vf && o.vfTab) {
       if (!(o.vfTools ?? VF_TOOLS).has(vf)) return no(`"${vf}" is not available to agents.`);
       const next: Record<string, unknown> = { ...input, instance_id: o.vfTab }; // always the agent's own tab
-      for (const k of ['path', 'texture_path', 'dir', 'save_dir']) {
+      if (vf === 'batch') {
+        if (!Array.isArray(input.steps)) return no('Give steps: a list of {tool, params}.');
+        const other = input.steps.map((s: any) => String(s?.tool)).find((n: string) => !(o.vfTools ?? VF_TOOLS).has(n)); if (other !== undefined) return no(`"${other}" is not available to agents.`);
+      }
+      for (const [k, v] of Object.entries(next)) if (v !== undefined && (LINK.test(k) ? typeof v !== 'string' || !/^data:image\//.test(v) : !FILE.test(k) && namesFile(v))) return no('Files can only be given in the tool\'s own path setting, and links cannot be used.');
+      if (next.save_dir !== undefined && !o.write) return no('You cannot write files. Leave save_dir out; the pictures come back to you.');
+      for (const k of Object.keys(next).filter((k) => FILE.test(k))) {
         if (next[k] === undefined) continue;
-        const full = typeof next[k] === 'string' ? inside(root, next[k] as string) ?? (k === 'path' && vf.startsWith('car_blueprint_') ? readable(next[k] as string) : null) : null;
+        const full = typeof next[k] === 'string' ? inside(root, next[k] as string) ?? ((k === 'path' && vf.startsWith('car_blueprint_')) || (k === 'photo_path' && vf === 'view_save') ? readable(next[k] as string) : null) : null;
         if (!full) return no(`${k} must be a path inside ${root}.`);
         next[k] = full;
       }
