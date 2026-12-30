@@ -823,12 +823,15 @@ export class Engine extends EventEmitter {
     return this.taskStyles(t).map((s) => `\n\n===== Saved style to follow: ${s.name} =====\n${s.by ? `(${THEIRS(s.by)})\n` : ''}${s.guide.trim()}${s.pictures.length ? `\n\nPictures of this style (open them with Read):\n${s.pictures.map((p) => this.styles.picture(s.id, p)).join('\n')}` : ''}\n===== End of style =====`).join('');
   }
   /** The latest pictures an agent took of its work. */
-  /** Pictures the owner pasted or the orchestrator kept lie outside a task's folder, where only Read gets to them. The ones named in a text for its agent are copied into the folder, and the text says so. They are never handed in. */
+  /** Pictures the owner pasted or the orchestrator kept lie outside a task's folder, where only Read gets to them. The ones named in a text for its agent, with their path or only by name, are copied into the folder, and the text says so. So are all that its brief and earlier messages name, because it may have started before they could be copied. They are never handed in. */
   private withPhotos(t: Task, text: string): string {
-    const from = this.pictureDir(t.game_id), to = join(this.dir(t.id), PHOTOS), plain = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), here = from.split(/[\\/]/).map(plain).join('[\\\\/]+'); let some = false;
-    const out = text.replace(new RegExp(`${here}[\\\\/]+([\\w-]+\\.(?:png|jpe?g|webp|gif))`, 'gi'), (path, name) => {
-      const file = join(from, name), copy = join(to, name); try { if (!existsSync(copy)) { if (!existsSync(file)) return path; mkdirSync(to, { recursive: true }); writeFileSync(join(to, '.gitignore'), '*\n'); copyFileSync(file, copy); } } catch { return path; } some = true; return `${PHOTOS}/${name}`; });
-    return some ? `${out}\n\n(The pictures in ${PHOTOS} are copies in your project folder, so every tool that takes a file can open them: to line a model up with a photo, or to put a photo and a picture of your work side by side in one image for the owner. The folder is not handed in, so do not refer to it in files of the game.)` : out;
+    const from = this.pictureDir(t.game_id), to = join(this.dir(t.id), PHOTOS), plain = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), here = from.split(/[\\/]/).map(plain).join('[\\\\/]+'), named = new RegExp(`(?:${here}[\\\\/]+|(?<![\\w\\\\/.-]))([\\w-]+\\.(?:png|jpe?g|webp|gif))(?![\\w-])`, 'gi'), told = new Set<string>(), more: string[] = [];
+    /** Whether it is in the folder now, and whether it just came. */
+    const bring = (name: string): 'new' | 'there' | null => { const file = join(from, name), copy = join(to, name); try { if (existsSync(copy)) return 'there'; if (!existsSync(file)) return null; mkdirSync(to, { recursive: true }); writeFileSync(join(to, '.gitignore'), '*\n'); copyFileSync(file, copy); return 'new'; } catch { return null; } };
+    const out = text.replace(named, (path, name) => { if (!bring(name)) return path; told.add(name); return `${PHOTOS}/${name}`; });
+    const before = [this.task(t.id).brief, ...this.d.db.all<{ text: string }>(`SELECT text FROM events WHERE task_id=? AND kind IN ('owner','orchestrator')`, t.id).map((e) => e.text)].join('\n');
+    for (const [, name] of before.matchAll(named)) if (!told.has(name) && bring(name) === 'new') { told.add(name); more.push(`${PHOTOS}/${name}`); }
+    return told.size ? `${out}\n\n(${more.length ? `New in your folder, from your brief and earlier messages: ${more.join(', ')}. ` : ''}The pictures in ${PHOTOS} are copies in your project folder, so every tool that takes a file can open them: to line a model up with a photo, or to put a photo and a picture of your work side by side in one image for the owner. The folder is not handed in, so do not refer to it in files of the game.)` : out;
   }
   private shots(taskId: number) { return this.d.db.all<{ image: string }>(`SELECT image FROM events WHERE task_id=? AND kind='image' ORDER BY id DESC LIMIT 3`, taskId).map((e) => join(this.d.cfg.dataDir, 'shots', e.image)); }
   private async startAgent(t: Task) {

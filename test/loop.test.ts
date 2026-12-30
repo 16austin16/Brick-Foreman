@@ -598,6 +598,16 @@ test('learning from a project can only read there', async () => {
   await run.tools[0].run({ name: 'Cars', about: '', guide: 'g', for: ['modeler'], careful: true, pictures: ['car.png', '../../secret.png'] }); assert.equal(x.engine.styles.get('cars').pictures.length, 1);
 });
 
+test('every picture a task names lands in its folder, also one named without its path or in an older brief', async () => {
+  const x = setup(async (o, use) => { write(o, 'src/shared/A.luau', 'return 1'); await use('submit_for_review', SUB); }), game = await x.engine.createGame('Photos'), e = x.engine as any, png = Buffer.from('89504e470d0a1a0a00', 'hex'), dir = x.engine.pictureDir(game.id), [a, b, c, d] = [0, 1, 2, 3].map(() => x.engine.addPicture(game.id, png).name), id = x.add(game.id, 'Car'); await x.until(id, 'review');
+  const folder = join(e.dir(id), '.photos'), there = () => existsSync(folder) ? readdirSync(folder).filter((f: string) => f !== '.gitignore').sort() : [], t = () => x.engine.task(id); assert.deepEqual(there(), []);
+  // Its brief was written before pictures were copied; the message gives one path and one bare name.
+  x.db.run('UPDATE tasks SET brief=? WHERE id=?', `Pictures:\n- ${join(dir, a)}\n- ${join(dir, b)}\n- ${join(dir, c)}\nNot one of them: Assets/Images/${d}, gone-1.png`, id);
+  const said = e.withPhotos(t(), `Use ${join(dir, a)}. For the top view use ${b} in the same folder, not Assets/Images/${d} or gone-1.png.`);
+  assert.deepEqual(there(), [a, b, c].sort()); assert.ok(said.startsWith(`Use .photos/${a}. For the top view use .photos/${b} in the same folder, not Assets/Images/${d} or gone-1.png.`)); assert.match(said, new RegExp(`New in your folder, from your brief and earlier messages: \\.photos/${c}\\. `));
+  assert.equal(e.withPhotos(t(), 'Go on.'), 'Go on.', 'said once'); assert.equal(e.withPhotos(t(), `See .photos/${a}`), `See .photos/${a}`);
+  x.db.run(`INSERT INTO events (task_id, kind, text, created) VALUES (?, 'orchestrator', ?, ?)`, id, `Also ${d}, please`, Date.now()); assert.match(e.withPhotos(t(), 'Go on.'), new RegExp(`^Go on\\.\\n\\n\\(New in your folder[^.]*: \\.photos/${d}`)); assert.equal(there().length, 4); x.engine.shutdown();
+});
 test('pasted pictures reach the orchestrator and the agents, and nothing else does', async () => {
   const x = setup(async (_o, _u, stopped) => stopped), game = await x.engine.createGame('Pics'), png = Buffer.from('89504e470d0a1a0a00', 'hex'), { name } = x.engine.addPicture(game.id, png), full = join(x.engine.pictureDir(game.id), name);
   const y = setup(async (o, use) => { write(o, 'src/shared/A.luau', `return ${y.runs.length}`); await use('submit_for_review', SUB); }), g2 = await y.engine.createGame('Note'), task = y.add(g2.id, 'A'), pic = y.engine.addPicture(g2.id, png).name, at = join(y.engine.pictureDir(g2.id), pic); await y.until(task, 'review'); const v1 = y.pending(task);
