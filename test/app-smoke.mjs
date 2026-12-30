@@ -2,7 +2,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
-const home = process.argv[2], exe = join(import.meta.dirname, '..', 'app', 'Brick Foreman-win32-x64', 'Brick Foreman.exe');
+const home = process.argv[2], exe = process.env.SMOKE_EXE ?? join(import.meta.dirname, '..', 'app', 'Brick Foreman-win32-x64', 'Brick Foreman.exe');
 mkdirSync(home, { recursive: true });
 const wait = (ms) => new Promise((r) => setTimeout(r, ms)), P = 9377, t0 = Date.now();
 const env = { ...process.env, GAME_MAKER_HOME: home }; delete env.ELECTRON_RUN_AS_NODE;

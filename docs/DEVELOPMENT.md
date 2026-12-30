@@ -17,7 +17,7 @@ These are made while the app runs and are never committed: `data/` (database, lo
 ## Commands
 
 - `npm start`: try the app without building it.
-- `npm run app`: build the .exe into `app/`. If the app is open, only its code is updated, and it shows after you open the app again.
+- `npm run app`: build the .exe into `app/`. If the app is open, nothing of it is touched, because it reads some files only when it needs them. The new version waits in `resources/next`, and `desktop/start.mjs` puts it in place the next time the app is opened.
 - `npm run release`: build the installer into `release/`. It holds only the app: no games, no data, no `config.json`, and not Anthropic's Claude program.
 - `npm run check`: check the types.
 - `npm test`: run the tests, with stand-ins for AI, Roblox, GitHub and Discord. The sharing tests need `npm install` in `share/` first. The Codex tests need `GAME_MAKER_CODEX` set to a `codex.exe` if the app has not downloaded one.

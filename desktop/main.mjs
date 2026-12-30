@@ -3,23 +3,14 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, safeStorage, s
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { draw } from './draw.mjs';
+import { data, HOME, installed, NAME, ROOT } from './home.mjs';
 import { rightClick, WORDS } from './menu.mjs';
 import { REPO, updater } from './update.mjs';
 
-const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
-const NAME = 'Brick Foreman';
 const LINKS = [`${REPO}/issues/new/choose`, 'https://github.com/16austin16/Vertex-Forge/releases', 'https://www.blender.org/download/', 'https://code.claude.com/docs/en/setup', 'https://platform.claude.com/settings/keys'];
 const CREATOR = 'https://create.roblox.com/dashboard/';
-// Games and data stay in the project folder, so rebuilding the app never touches them. A copy from the installer keeps them in a folder of the
-// Windows user, apart from the program, so updating or removing the app never touches them either.
-const homeFile = join(ROOT, 'home.json'), installed = app.isPackaged && !existsSync(homeFile);
-const HOME = process.env.GAME_MAKER_HOME ?? (installed ? join(app.getPath('home'), NAME) : existsSync(homeFile) ? JSON.parse(readFileSync(homeFile, 'utf8')).home : ROOT);
-const data = join(HOME, 'data'); mkdirSync(data, { recursive: true });
-app.setName(NAME); app.setAppUserModelId('local.brick-foreman'); app.setPath('userData', join(data, 'window'));
-
 const KEY = randomBytes(32).toString('hex'); // only this window knows it, so a browser cannot open the app
 const keyFiles = { claude: join(data, 'claude-key.bin'), roblox: join(data, 'roblox-key.bin') }, passFile = join(data, 'share-pass.bin'), answers = new Map();
 /** Closes the app and turns this PC off. */ let leaveFor = null;

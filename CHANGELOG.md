@@ -2,6 +2,7 @@
 
 ## Next version
 
+- Fixed: building a new version while the app was open could stop agents from testing until the app was opened again.
 - Models you approved look real in every test, also while playing, before you click Add in Studio.
 - Map tests are much faster: a window that is still open only takes over what changed, in seconds, and large map plans are worked out in about half the time.
 - Agents check their map work for holes, steps, floating or stuck things and flickering faces before you see it.
