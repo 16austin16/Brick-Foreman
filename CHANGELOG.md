@@ -14,6 +14,9 @@
 - Modelers keep more of their work in mind before their chat is summarized, so they forget less and read less twice.
 - Answers of Vertex Forge reach agents without empty layout and repeated names, which is about a quarter less text.
 
+**Fixed**
+- When an agent started a test with several players, the new Studio windows could flicker over your other windows and hold on to the keyboard. They now go behind as soon as they show up.
+
 ## 0.1.0 beta 8, 31 December 2026
 
 **New**
