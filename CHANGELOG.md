@@ -3,6 +3,7 @@
 ## Next version
 
 **New**
+- A tour of every page, which says what each one is for and fills it with an example game. It opens once by itself, also after this update, can be skipped at any time, and is always in **Settings**, **About**.
 - In a copy built from the source code, the bar for a newer build has a **What's new** list with what changed since the build that is open.
 - The chat shows code blocks, with colors for Luau and other languages and a **Copy** button, as wide as the chat. Links, italics, crossed-out words, lists inside lists, checklists, heading sizes and dividers show as they should too, also in briefs, summaries and release notes. The orchestrator knows what it can use. A link opens in your browser after the app has shown you its whole address.
 - When a newer Vertex Forge is out, a notice at the top of the app says so, once for each version. **Update Vertex Forge** opens its own update window, where you confirm. The button waits while a modeler is working in it, because updating restarts Vertex Forge. The orchestrator also tells you what is new for your modelers and whether now is a good time. Under **Settings**, **3D modeling** you see your version and can check yourself.

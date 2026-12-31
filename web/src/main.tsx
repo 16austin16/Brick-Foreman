@@ -1,12 +1,13 @@
 import type { Difference } from '../../server/savedata.ts';
-import { Fragment, lazy, StrictMode, Suspense, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { Fragment, lazy, StrictMode, Suspense, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Icon, useBar } from './bars.tsx';
 import { useAct } from './act.tsx';
 import { copyText, Rich } from './rich.tsx';
+import { STEPS as TOUR, stepOf, Tour } from './tour.tsx';
 import { BackupBar, BackupsSection } from './backups.tsx';
 import { PickBar, Tick, TickAll, usePicks, type Pick, type Picks } from './pick.tsx';
-import { api, deskOf, type PowerOff, type Release, type Releases, type Updating, type Reminder, sendPicture, num, ROLE, span, STATUS, statusOf, useLoad, useStream, type AgentEvent, type Account, type ClaudeInfo, type ShareInfo, type Game, type Kind, type LiveTask, type Model, type Modeling, type ProgramInfo, type Tool, type Provider, type Settings, type Study, type Style, type SavedModel, type Look, type Progress, type SessionInfo, type Parcel, type Sending, type Shared, type Shares, type PublicPage, type Person, type GameItem, type RobloxPage, type Art, type Owners, type Who, type Ai, type Question, type Review, type ReviewFile, type State, type TrendGame, type Trends, type PlanLimit, type Usage, type UsageRow, type Store, type ForSale, type History, type RulePlan, type SellRow } from './api.ts';
+import { api, glbOf, pic, realApi, setExample, deskOf, type PowerOff, type Release, type Releases, type Updating, type Reminder, sendPicture, num, ROLE, span, STATUS, statusOf, useLoad, useStream, type AgentEvent, type Account, type ClaudeInfo, type ShareInfo, type Game, type Kind, type LiveTask, type Model, type Modeling, type ProgramInfo, type Tool, type Provider, type Settings, type Study, type Style, type SavedModel, type Look, type Progress, type SessionInfo, type Parcel, type Sending, type Shared, type Shares, type PublicPage, type Person, type GameItem, type RobloxPage, type Art, type Owners, type Who, type Ai, type Question, type Review, type ReviewFile, type State, type TrendGame, type Trends, type PlanLimit, type Usage, type UsageRow, type Store, type ForSale, type History, type RulePlan, type SellRow } from './api.ts';
 import { slug } from '../../server/slug.ts';
 import type { Offer } from '../../server/edits.ts';
 import type { ForgeInfo } from '../../server/forgenews.ts';
@@ -29,9 +30,20 @@ const goLater = () => { const from = location.hash; return (hash: string) => { i
 const enterSends = (send: () => void) => (e: KeyboardEvent) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } };
 
 interface SavedRows { rows: Difference[]; more: number }
-function App() {
+/** What was typed in the chat but not sent. It is still there after the tour. */
+interface Kept { draft: string; pics: Record<number, string[]> }
+interface OnTour { step: number; go: (step: number) => void; end: (finished: boolean) => void }
+/** The app, or during the tour the same app with an example game in it. They are two of them, so nothing of one gets into the other. */
+function Root() {
+  const [step, setStep] = useState<number | null>(null), from = useRef(''), seen = useRef(false), kept = useRef<Kept>({ draft: '', pics: {} });
+  const begin = async () => { const { example } = await import('./sample.ts'); from.current = location.hash.slice(1); setExample(example()); setStep(0); };
+  const end = async (finished: boolean) => { seen.current = true; await realApi('/settings', { tourSeen: true }).catch(() => {}); setExample(null); goTo(finished ? 'chat' : from.current || 'chat'); setStep(null); };
+  return <App key={step === null ? 'own' : 'example'} tour={step === null ? null : { step, go: setStep, end: (x) => void end(x) }} begin={() => void begin()} seen={seen} kept={kept} />;
+}
+function App({ tour, begin, seen, kept }: { tour: OnTour | null; begin: () => void; seen: RefObject<boolean>; kept: RefObject<Kept> }) {
   const [route, setRoute] = useState(readHash), [gameId, setGameId] = useState<number | null>(() => Number(localStorage.getItem('game')) || null);
-  const [creating, setCreating] = useState(false), [leaving, setLeaving] = useState(false), [online, setOnline] = useState(false), [lost, setLost] = useState(false), [draft, setDraft] = useState(''), [pics, setPics] = useState<Record<number, string[]>>({});
+  const [creating, setCreating] = useState(false), [leaving, setLeaving] = useState(false), [online, setOnline] = useState(false), [lost, setLost] = useState(false), [draft, setDraft] = useState(tour ? '' : kept.current.draft), [pics, setPics] = useState<Record<number, string[]>>(tour ? {} : kept.current.pics);
+  useEffect(() => { if (!tour) kept.current = { draft, pics }; }, [draft, pics]);
   const games = useLoad<Game[]>(() => api('/games'), 'games');
   const id = games.data?.some((x) => x.id === gameId) ? gameId : games.data?.[0]?.id ?? null;
   const st = useLoad<State>(id ? () => api(`/games/${id}`) : null, id);
@@ -49,33 +61,38 @@ function App() {
     if (k === 'delta' && v.gameId === id) setStream((s) => s + v.text);
   });
   const s = st.data, asks = s?.questions.filter((q) => q.answer === null) ?? [], toReview = s?.tasks.filter((t) => t.status === 'review' && !t.busy) ?? [], working = s?.tasks.filter((t) => t.busy).length ?? 0;
-  useEffect(() => { const n = asks.length + toReview.length; document.title = `${n ? `(${n}) ` : ''}${s?.game.name ?? 'Brick Foreman'}`; });
-  const pick = (g: number) => { localStorage.setItem('game', String(g)); setGameId(g); };
+  useEffect(() => { if (tour) return; const n = asks.length + toReview.length; document.title = `${n ? `(${n}) ` : ''}${s?.game.name ?? 'Brick Foreman'}`; });
+  const pick = (g: number) => { if (!tour) localStorage.setItem('game', String(g)); setGameId(g); };
   const badge: Record<Page, ReactNode> = { chat: asks.length ? <b className="badge ask">{asks.length}</b> : null, agents: working ? <b className="badge">{working}</b> : null, review: toReview.length ? <b className="badge ask">{toReview.length}</b> : null, admin: null, library: null, trends: null, usage: null, roblox: null, numbers: null, settings: null };
-  const place = useAct(), bar = useBar('nav');
+  const place = useAct(), bar = useBar('nav'), due = !tour && !!set.data?.setupDone && !set.data.tourSeen, at = tour && TOUR[tour.step];
+  useEffect(() => { if (due && !seen.current) { seen.current = true; begin(); } }, [due]);
+  const tourTo = (step: number) => { setCreating(false); tour!.go(step); const p = TOUR[step].page; if (p) go(p as Page); };
+  // Somebody who clicks on another page during the tour gets the words about that one.
+  const was = useRef(route.page); useEffect(() => { if (was.current === route.page) return; was.current = route.page; if (at && at.page !== route.page && stepOf(route.page) >= 0) tour.go(stepOf(route.page)); }, [route]);
+  const ring = (x: string) => at && (at.at ?? at.page) === x ? ' ringed' : '';
 
   if (!auth.data || !set.data) return lost || auth.error ? <p className="error pad">The app is not responding. If this doesn’t go away, close it and open it again.</p> : null;
   if (!set.data.setupDone) return <Welcome accounts={auth.data} />;
-  return <div className={`app ${bar.className}`} style={bar.style}>
+  return <div className={`app ${bar.className}`} style={bar.style} onClickCapture={(e) => { if (tour && (e.target as Element).closest(`a[href*="${id}"]`)) e.preventDefault(); /* the example is not on Roblox */ }}>
     <header className="side">
-      <div className="game-pick">
+      <div className={`game-pick${ring('game')}`}>
         <span className="lbl-soft" id="game-l">Game</span>
         {games.data && games.data.length > 0 && <GamePick games={games.data} id={id} pick={pick} remove={() => setLeaving(true)} />}
         {online && s && <OnlinePlace game={s.game} s={studio.data} close={() => setOnline(false)} />}
         {leaving && s && <RemoveGame game={s.game} working={working + (s.leadBusy ? 1 : 0)} close={() => setLeaving(false)} done={() => { setLeaving(false); games.reload(); }} />}
         <button className="quiet" onClick={() => setCreating(true)}>New game</button>
       </div>
-      <nav aria-label="Screens">{PAGES.map(([p, label]) => <a key={p} href={`#${p}`} aria-current={route.page === p ? 'page' : undefined} title={bar.shut ? label : undefined} onClick={() => setCreating(false)}><Icon of={p} /><span>{label}</span>{badge[p]}</a>)}</nav>
-      <div className="side-foot">{s && <><OpenGame key={id} id={id!} place={place} noMap={() => setOnline(true)}><StudioLine id={id!} s={studio.data} there={builtOnline(s.game)} online={() => setOnline(true)} /></OpenGame>{place.note}</>}<UsageRing accounts={auth.data} lead={s?.leadOn ?? set.data.ai.orchestrator} /></div>
+      <nav aria-label="Screens">{PAGES.map(([p, label]) => <a key={p} href={`#${p}`} className={ring(p).trim() || undefined} aria-current={route.page === p ? 'page' : undefined} title={bar.shut ? label : undefined} onClick={() => setCreating(false)}><Icon of={p} /><span>{label}</span>{badge[p]}</a>)}</nav>
+      <div className={`side-foot${ring('studio')}`}>{s && <><OpenGame key={id} id={id!} place={place} noMap={() => setOnline(true)}><StudioLine id={id!} s={studio.data} there={builtOnline(s.game)} online={() => setOnline(true)} /></OpenGame>{place.note}</>}<UsageRing accounts={auth.data} lead={!tour && s?.leadOn || set.data.ai.orchestrator} /></div>
     </header>
     <main>
-      <ReminderBar game={id} /><UpdateBar /><BackupBar /><BuilderBar /><ForgeBar on={set.data?.modeling === 'vertex-forge'} /><PowerBar /><SignInBar accounts={auth.data} set={set.data} />{id && <StudioEdits key={`e${id}`} id={id} ready={studio.data?.connected.find((c) => c.game === id)?.ready ?? 0} />}{st.data?.paused.map((p) => <PausedBar key={p.provider + p.only} p={p} />)}
+      {!tour && <><ReminderBar game={id} /><UpdateBar /><BackupBar /><BuilderBar /><ForgeBar on={set.data?.modeling === 'vertex-forge'} /><PowerBar /><SignInBar accounts={auth.data} set={set.data} />{id && <StudioEdits key={`e${id}`} id={id} ready={studio.data?.connected.find((c) => c.game === id)?.ready ?? 0} />}{st.data?.paused.map((p) => <PausedBar key={p.provider + p.only} p={p} />)}</>}
       {lost && <p className="lost" role="status">The app is not responding. If this doesn’t go away, close it and open it again.</p>}
       {(games.error || st.error) && <p className="error pad">{games.error || st.error}</p>}
       {!creating && route.page === 'trends' ? <TrendsPage onUse={(t) => { setDraft(t); go('chat'); }} />
         : !creating && route.page === 'library' ? <LibraryPage page={route.name} item={route.item} s={s} online={!auth.data || auth.data.share.online} />
         : !creating && route.page === 'usage' ? <UsagePage games={games.data ?? []} accounts={auth.data} />
-        : !creating && route.page === 'settings' ? <SettingsPage page={route.name} set={set.data} accounts={auth.data} studio={studio.data} />
+        : !creating && route.page === 'settings' ? <SettingsPage page={route.name} set={set.data} accounts={auth.data} studio={studio.data} tour={begin} />
         : creating || (games.data && !games.data.length) ? <StartGame first={!games.data?.length} start={games.data?.length ? '' : draft} onDone={(g) => { setCreating(false); if (g) { setDraft(''); games.reload(); pick(g.id); go('chat'); } }} />
         : !s ? null
         : route.page === 'chat' ? <Chat key={id} s={s} stream={stream} asks={asks} draft={draft} setDraft={setDraft} pics={pics[id!] ?? []} setPics={(f) => setPics((p) => ({ ...p, [id!]: f(p[id!] ?? []) }))} />
@@ -84,7 +101,7 @@ function App() {
         : route.page === 'numbers' ? <NumbersPageView key={id} id={id!} ask={(t) => { setDraft(draft.trim() ? `${draft}\n${t}` : t); go('chat'); }} />
         : route.page === 'agents' ? <Agents s={s} asks={asks} openId={route.id} />
         : <ReviewPage key={id} s={s} queue={toReview} openId={route.id} />}
-    </main>{bar.edge}
+    </main>{bar.edge}{tour && <Tour step={tour.step} go={tourTo} end={tour.end} />}
   </div>;
 }
 
@@ -214,11 +231,12 @@ function ForgeVersion() {
     <div className="row">{u ? <ForgeButton f={f} a={a} /> : <button className="quiet" disabled={a.busy} onClick={() => a.act(async () => { await api('/forge', { check: true }); await l.reload(); setLooked(true); })}>{a.busy ? 'Checking…' : 'Check for updates'}</button>}</div>{a.note}</div>;
 }
 const ISSUES = 'https://github.com/16austin16/Brick-Foreman/issues/new/choose';
-function AboutSection() {
+function AboutSection({ tour }: { tour: () => void }) {
   const u = useUpdate(), rojo = useBuilder(), says: Record<Update['state'], string> = { off: 'This copy was built from the source code, so it does not update itself.', idle: 'New versions download automatically and are installed when you close the app.', looking: 'Checking for a new version…', newest: 'This is the newest version.', loading: `Downloading ${u?.next}${u?.percent != null ? `, ${u.percent}%` : ''}…`, ready: u?.local ? 'A newer build is ready. You get it the next time you open the app.' : `Version ${u?.next} is ready. It will be installed when you close the app.`, failed: `Could not check for a new version: ${u?.error}.` };
   return <><section><h2>Brick Foreman</h2>{u && <div className="set-row"><div><strong>Version {u.version}</strong><p className="muted" role="status">{says[u.state]}</p><News news={u.news} /></div>
     {u.state === 'ready' ? <button className="primary" onClick={() => void window.desktop!.installUpdate()}>Update now</button> : u.state !== 'off' && <button disabled={['looking', 'loading'].includes(u.state)} onClick={() => void window.desktop!.checkUpdate()}>Check now</button>}</div>}
     {rojo && <div className="set-row"><div><strong>Rojo{rojo.version && ` ${rojo.version}`}</strong><p className="muted" title={rojo.folder}>{rojo.state === 'ready' ? 'Builds your games into Roblox places. If you have none of your own, the app downloads one.' : 'Builds your games into Roblox places. It is not here yet.'}</p></div></div>}</section>
+    <section><h2>Help</h2><div className="set-row"><div><strong>Tour of the pages</strong><p className="muted">Explains what each page is for.</p></div><button onClick={tour}>Show the tour</button></div></section>
     <section><h2>Problems and ideas</h2><div className="set-row"><div><strong>Tell us on GitHub</strong><p className="muted">Report something that does not work, or suggest something new. It needs a free GitHub account, and everybody can read it.</p></div><a className="button" href={ISSUES} target="_blank" rel="noreferrer">Open the Issues page</a></div></section></>;
 }
 const usePower = () => { const l = useLoad<PowerOff>(() => api('/poweroff'), 'off'); useStream((k) => { if (k === 'poweroff' || k === 'open') l.reload(); }); return l.data; };
@@ -419,7 +437,7 @@ function ModelingSection({ set }: { set: SettingsData }) {
 }
 const SETS = [['agents', 'Agents'], ['accounts', 'Accounts'], ['studio', 'Roblox Studio'], ['modeling', '3D modeling'], ['backups', 'Backups'], ['about', 'About']] as const;
 /** All categories stay on the page, only hidden, so that a half filled in form is still there after a look at another one. */
-function SettingsPage({ page, set, accounts, studio }: { page: string | null; set: SettingsData; accounts: Accounts; studio?: StudioState | null }) {
+function SettingsPage({ page, set, accounts, studio, tour }: { /** Shows the tour of the pages again. */ tour: () => void; page: string | null; set: SettingsData; accounts: Accounts; studio?: StudioState | null }) {
   const a = useAct(), save = (p: object) => a.act(() => api('/settings', p)), at = SETS.find(([x]) => x === page)?.[0] ?? 'agents', box = useRef<HTMLDivElement>(null); useEffect(() => { box.current?.scrollTo(0, 0); }, [at]);
   return <div className="scroll" ref={box}><div className="settings"><header><h1>Settings</h1><nav className="tabs" aria-label="Settings pages">{SETS.map(([x, l]) => <a key={x} href={`#settings/${x}`} aria-current={x === at ? 'page' : undefined}>{l}</a>)}</nav></header>{a.note}
     <div className="set-page" hidden={at !== 'agents'}>
@@ -440,7 +458,7 @@ function SettingsPage({ page, set, accounts, studio }: { page: string | null; se
     <div className="set-page" hidden={at !== 'studio'}><StudioSection s={studio} set={set} /></div>
     <div className="set-page" hidden={at !== 'modeling'}><ModelingSection set={set} /></div>
     <div className="set-page" hidden={at !== 'backups'}><BackupsSection /></div>
-    <div className="set-page" hidden={at !== 'about'}><AboutSection /></div>
+    <div className="set-page" hidden={at !== 'about'}><AboutSection tour={tour} /></div>
   </div></div>;
 }
 
@@ -745,7 +763,7 @@ function GameLibrary({ s, open, find, none, picks }: Search & { s: State; open: 
   useEffect(() => { lib.reload(); }, [stamp]); useStream((k) => { if (k === 'library' || k === 'open') lib.reload(); });
   useEffect(() => { if (lib.data?.find((i) => i.id === open)?.draw) lib.reload(); }, [open]); // its card may have drawn it a moment ago
   if (lib.error) return <p className="error">{lib.error}</p>; if (!lib.data) return null;
-  const items: LibItem[] = lib.data.map((x) => x.kind === 'model' ? { ...x, glb: `/games/${id}/models/${encodeURIComponent(x.id.slice(6))}.glb`, still: x.pictures[0]?.startsWith('/shots/model-') } : x), x = items.find((i) => i.id === open), ticked = items.filter((i) => picks.now.on.has(i.id));
+  const items: LibItem[] = lib.data.map((x) => x.kind === 'model' ? { ...x, glb: glbOf(`/games/${id}/models/${encodeURIComponent(x.id.slice(6))}.glb`), still: x.pictures[0]?.startsWith('/shots/model-') } : x), x = items.find((i) => i.id === open), ticked = items.filter((i) => picks.now.on.has(i.id));
   const keep = (i: LibItem, main = false) => i.saved ? <a href={`#library/saved/${i.saved}`}>Saved</a> : <button className={main ? 'primary' : ''} aria-label={`Save ${i.name}`} disabled={a.busy} onClick={() => a.act(async () => { await api(`/games/${id}/library/save`, { item: i.id }); await lib.reload(); })}>Save{main && ' for any game'}</button>;
   if (open && !x) return <div className="empty"><p>This is no longer in the game.</p><Back to="library/game" name="This game" /></div>;
   if (x) return <LibraryItem key={x.id} x={x} base="game" how="How it was made"><div className="stack-end">{keep(x, true)}{a.note}</div></LibraryItem>;
@@ -755,7 +773,7 @@ function GameLibrary({ s, open, find, none, picks }: Search & { s: State; open: 
 function SavedLibrary({ s, open, find, none, picks, online }: Search & { s: State | null; open: string | null; online: boolean }) {
   const lib = useLoad<Lib>(() => api('/styles'), 'styles'), [adding, setAdding] = useState<'' | 'learn' | 'write'>(''); useStream((k) => { if (k === 'library' || k === 'open') lib.reload(); });
   if (lib.error) return <p className="error">{lib.error}</p>; if (!lib.data) return null; const { models, styles, studies } = lib.data;
-  const items: LibItem[] = [...models.map((m): LibItem => ({ id: `model-${m.id}`, kind: 'model', name: m.name, about: m.about, guide: m.how, pictures: m.pictures.map((p) => `/models/${m.id}/${p}`), roles: [], careful: false, saved: null, tags: m.tags, key: m.key, glb: `/models/${m.id}.glb`, draw: !m.drawn && !(m.share && m.pictures.length), chosen: !!m.cover, still: !!m.drawn && m.pictures[0] === m.drawn })),
+  const items: LibItem[] = [...models.map((m): LibItem => ({ id: `model-${m.id}`, kind: 'model', name: m.name, about: m.about, guide: m.how, pictures: m.pictures.map((p) => pic(`/models/${m.id}/${p}`)), roles: [], careful: false, saved: null, tags: m.tags, key: m.key, glb: glbOf(`/models/${m.id}.glb`), draw: !m.drawn && !(m.share && m.pictures.length), chosen: !!m.cover, still: !!m.drawn && m.pictures[0] === m.drawn })),
     ...styles.map((x): LibItem => ({ id: `style-${x.id}`, kind: 'style', name: x.name, about: x.about, guide: x.guide, pictures: x.pictures.map((p) => `/styles/${x.id}/${p}`), roles: x.roles, careful: x.careful, saved: null, by: x.by }))];
   const ticked = items.filter((x) => picks.now.on.has(x.id));
   const show = (id?: string) => { setAdding(''); goTo(id ? `library/saved/style-${id}` : 'library/saved'); };
@@ -1139,7 +1157,7 @@ function Agents({ s, asks, openId }: { s: State; asks: Question[]; openId: numbe
     <StudioBar s={s} /><PowerSwitch />
     {!active.length && <p className="muted">No agents at work in this game. Ask the orchestrator for something to build. Up to {s.maxAgents} work at the same time. <a href="#settings/agents">Change</a></p>}
     <div className="cards">{active.map((t) => { const w = waitsFor(t, s.tasks); return <a key={t.id} href={`#agents/${t.id}`} className={`card ${t.id === openId ? 'on' : ''}`} aria-current={t.id === openId || undefined}>
-      {(t.role === 'modeler' || t.shot) && (t.shot ? <img src={`/shots/${t.shot}`} alt={`Latest view of ${t.title}`} /> : <div className="noshot">No picture yet</div>)}
+      {(t.role === 'modeler' || t.shot) && (t.shot ? <img src={pic(`/shots/${t.shot}`)} alt={`Latest view of ${t.title}`} /> : <div className="noshot">No picture yet</div>)}
       <div className="card-body"><p className="status"><span className={`dot ${deskOf(s, t.id)?.dot ?? t.status}`} />{deskOf(s, t.id)?.text ?? statusOf(t)}</p><h3>{t.title}</h3>
         <p className="line">{t.status === 'queued' ? w.length ? `Starts when ${w.map((x) => `"${x.title}"`).join(' and ')} is approved` : (s.paused.some((p) => !p.by) ? 'Waits until your usage is back' : 'Waiting for a free agent') : t.line}</p>
         <p className="meta">{t.agent}{(t.run_ms > 0 || t.since) && <>, <Clock since={t.since} before={t.run_ms} /></>}</p></div></a>; })}</div>
@@ -1175,7 +1193,7 @@ function Pictures({ r, files }: { r: Review; files: ReviewFile[] }) {
   const list = [...pairs, ...single], flat = list.flatMap((x, i) => x.pics.map((_, k) => ({ i, k }))), p = big && list[big.i]; if (!list.length && !videos.length) return null;
   const step = (n: number) => setBig((x) => x && flat[(flat.findIndex((y) => y.i === x.i && y.k === x.k) + n + flat.length) % flat.length]);
   const figure = (x: (typeof list)[number], i: number) => <figure key={i}><div>{x.pics.map((y, k) => <button key={k} title="Make it bigger" onClick={() => setBig({ i, k })}><img src={y.src} alt={y.label ? `${x.name}, ${y.label.toLowerCase()}` : x.name} loading="lazy" />{y.label && <span>{y.label}</span>}</button>)}</div><figcaption>{x.name}</figcaption></figure>;
-  return <section className="ba" aria-label="Pictures of the work">{videos.map((x) => <Video key={x.video} src={`/shots/${x.video}`} poster={`/shots/${x.shot}`} name={titled(x)} seconds={x.seconds} />)}{pairs.map(figure)}{single.length > 0 && <div className="shots">{single.map((x, i) => figure(x, pairs.length + i))}</div>}
+  return <section className="ba" aria-label="Pictures of the work">{videos.map((x) => <Video key={x.video} src={pic(`/shots/${x.video}`)} poster={`/shots/${x.shot}`} name={titled(x)} seconds={x.seconds} />)}{pairs.map(figure)}{single.length > 0 && <div className="shots">{single.map((x, i) => figure(x, pairs.length + i))}</div>}
     {p && <dialog ref={box} className="ba-big" aria-label={p.name} onClose={() => setBig(null)} onClick={(e) => { if (e.target === e.currentTarget) box.current?.close(); }} onKeyDown={(e) => { if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { e.preventDefault(); step(e.key === 'ArrowRight' ? 1 : -1); } }}>
       <header>{p.pics.length > 1 && <div className="seg" role="group" aria-label="Which picture">{p.pics.map((y, k) => <button key={k} aria-pressed={big.k === k} onClick={() => setBig({ ...big, k })}>{y.label}</button>)}</div>}<strong>{p.name}</strong><button onClick={() => box.current?.close()}>Close</button></header>
       <button className="ba-view" title={p.pics.length > 1 ? 'Click to switch between before and after' : flat.length > 1 ? 'Click for the next picture' : undefined} onClick={() => p.pics.length > 1 ? setBig({ ...big, k: 1 - big.k }) : step(1)}>{p.pics.map((y, k) => <img key={y.src} src={y.src} alt={big.k === k ? (y.label ? `${p.name}, ${y.label.toLowerCase()}` : p.name) : ''} hidden={big.k !== k} />)}</button></dialog>}</section>;
@@ -1205,7 +1223,7 @@ function Drawer({ s, t, asks }: { s: State; t: LiveTask; asks: Question[] }) {
     <div className="log" ref={log} onScroll={(e) => { const x = e.currentTarget; stick.current = x.scrollHeight - x.scrollTop - x.clientHeight < 60; }}>
       <details><summary>The brief</summary><Rich text={t.brief} /></details>
       {(JSON.parse(t.styles) as string[]).map((x) => <p key={x} className="muted small">Following the design choice <a href={`#library/saved/style-${x}`}>{x}</a></p>)}
-      {ev.data?.map((e) => <div key={e.id} className={`ev ${e.kind}`}><time>{new Date(e.created).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time><div>{e.image ? <a href={`/shots/${e.image}`} target="_blank" rel="noreferrer"><img src={`/shots/${e.image}`} alt={e.text} loading="lazy" /></a> : ['text', 'owner', 'orchestrator', 'reviewer', 'mate'].includes(e.kind) ? <Rich text={e.text} /> : e.text}</div></div>)}
+      {ev.data?.map((e) => <div key={e.id} className={`ev ${e.kind}`}><time>{new Date(e.created).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time><div>{e.image ? <a href={pic(`/shots/${e.image}`)} target="_blank" rel="noreferrer"><img src={pic(`/shots/${e.image}`)} alt={e.text} loading="lazy" /></a> : ['text', 'owner', 'orchestrator', 'reviewer', 'mate'].includes(e.kind) ? <Rich text={e.text} /> : e.text}</div></div>)}
       {asks.map((q) => <QuestionCard key={q.id} q={q} from={asker(s, q)} />)}
     </div>
     <footer>{a.note}
@@ -1241,7 +1259,7 @@ function ReviewItem({ s, t }: { s: State; t: LiveTask }) {
   const extra = list.filter((x) => /textures\//i.test(x.path)), shown = allFiles || extra.length === list.length ? list : list.filter((x) => !extra.includes(x));
   const decide = (action: 'approve' | 'deny' | 'change') => a.act(async () => { const next = goLater(); await api(`/reviews/${r.id}/decide`, { action, note, ...(action === 'change' && { pictures: pics }) }); setNote(''); setPics([]); setAsk(''); setPicked(null); if (action !== 'change') next('review'); });
   const change = () => { if (note.trim() || pics.length) decide('change'); else noteBox.current?.focus(); };
-  const src = f && `/api/reviews/${r.id}/blob?path=${encodeURIComponent(f.path)}`;
+  const src = f && pic(`/api/reviews/${r.id}/blob?path=${encodeURIComponent(f.path)}`);
   const verdict: Record<Review['status'], string> = { pending: t.status === 'checking' ? 'The Reviewer is checking this version. It shows up for you when that is done.' : t.busy ? 'The agent is still working on it.' : '', approved: 'You approved this version.', undone: 'You approved this version and undid it later. It is not in the game.', denied: 'You denied this version.', changes: r.sent_back ? 'The Reviewer sent this version back.' : r.note?.startsWith('The orchestrator asked: ') ? 'Sent back for a change.' : 'You asked for a change.', replaced: 'A newer version replaced this one.' };
   return <article className="review">
     <header><div><h2>{t.title}</h2><p className="muted">{t.agent}</p></div>{versions.length > 1 && <div className="seg" role="group" aria-label="Version">{versions.map((v) => <button key={v.id} aria-pressed={v.id === r.id} onClick={() => setPicked(v.id)}>Version {v.version}</button>)}</div>}</header>
@@ -1364,4 +1382,4 @@ function TrendDetail({ g, picked, toggle, close }: { g: TrendGame; picked: boole
     <div className="log"><PlayersGraph id={g.universeId} />{d.error && <p className="error">{d.error}</p>}{!d.data && !d.error && <p className="muted">Loading…</p>}{d.data && <><dl><div><dt>Playing now</dt><dd>{num(d.data.players)}</dd></div><div><dt>Visits</dt><dd>{num(d.data.visits)}</dd></div><div><dt>Favorites</dt><dd>{num(d.data.favorites)}</dd></div><div><dt>Server size</dt><dd>{d.data.maxPlayers}</dd></div><div><dt>Made</dt><dd>{day(d.data.created)}</dd></div><div><dt>Last update</dt><dd>{day(d.data.updated)}</dd></div></dl><p className="muted">By {d.data.creator}</p><p className="desc">{d.data.description}</p></>}</div>
     <footer className="row"><button className="primary" onClick={toggle}>{picked ? 'Remove from ideas' : 'Use for ideas'}</button><a className="btn" href={`https://www.roblox.com/games/${g.placeId}`} target="_blank" rel="noreferrer">Open on Roblox</a></footer></aside>;
 }
-createRoot(document.getElementById('root')!).render(<StrictMode><App /></StrictMode>);
+createRoot(document.getElementById('root')!).render(<StrictMode><Root /></StrictMode>);

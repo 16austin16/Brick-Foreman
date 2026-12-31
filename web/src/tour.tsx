@@ -1,0 +1,33 @@
+import { useEffect, useRef } from 'react';
+import { Rich } from './rich.tsx';
+
+/** page: the screen that opens for this step. at: what gets a ring around it, a page's own entry otherwise. */
+export interface Step { page?: string; at?: string; title: string; text: string; /** What the small line at the end says instead of the usual one. */ note?: string }
+export const STEPS: Step[] = [
+  { title: 'Welcome to Brick Foreman', text: 'Take a quick look at every page and what it is for.\n\nThe pages show **Food Truck Town** for now, a made-up game, so you see what they look like in use. Click around if you like: nothing you do here reaches your own games.' },
+  { at: 'game', title: 'Your games', text: 'Everything here belongs to a game. You choose which one you work on at the top left.\n\n- **New game** starts from your idea, or from a game you already have.\n- A game you import is backed up first.' },
+  { page: 'chat', title: 'Orchestrator', text: 'This is who you talk to. It plans the game with you and hands the work to the agents.\n\n- Say what you want in your own words. You can paste pictures too.\n- When it needs a decision, it asks. Click an answer or write your own.\n- On the right you see what is in progress and what is settled about the game.' },
+  { page: 'agents', title: 'Agents', text: 'See who is working on what.\n\n- Click an agent to see each step, write to it, or stop it.\n- Agents test in Studio windows of their own, which open and close by themselves.\n- Closing the app stops the agents. You can resume them the next time.' },
+  { page: 'review', title: 'Review', text: 'Finished work waits here. Nothing goes into your game before you approve it.\n\n- Turn models around, read how to check a change, or try it in Studio first.\n- Then approve it, request a change, or deny it.\n- Changed your mind later? Open it again to undo it.' },
+  { at: 'studio', title: 'Play your game', text: 'At the bottom left, **Open game in Studio** opens your game with what you have approved. Then press **Play** in Studio.\n\n- **Play as** starts you with a test save, such as a new player.\n- Turn on **Syncing** in **Settings**, **Roblox Studio**, and approved work goes into your open place by itself.' },
+  { page: 'admin', title: 'Admin', text: 'For a game that people already play. Ask the orchestrator to set these up for you.\n\n- **Controls** are buttons that reach your running servers, such as a message to all players. Only you can press them.\n- **Feedback** shows what players wrote to you, and you can answer.\n- **Notes** is the list from your game\'s own admin menu.' },
+  { page: 'roblox', title: 'Roblox page', text: 'Everything for putting your game on Roblox. Agents never publish, only you do.\n\n- Write the title and description, and ask the orchestrator for an icon and pictures.\n- Add a Roblox API key once. After that, one button publishes the game.\n- Restart the servers, or plan an update for later.' },
+  { page: 'numbers', title: 'Numbers', text: 'How your published game is doing: players, how many come back, sales, and when new players leave.\n\n**What to fix first** says where to start, and hands it to the orchestrator if you want.' },
+  { page: 'library', title: 'Library', text: 'Models and ways of making things, to use in any game.\n\n- **This game** has what was made here. **Saved** is what you keep for your other games.\n- **Shared with me** is from your friends, and **Public** is from everybody. You only sign in to share something yourself.' },
+  { page: 'trends', title: 'Trending', text: 'What people play on Roblox right now.\n\nTick a few games you like and click **Get ideas**. The orchestrator looks at what makes them work and suggests ideas for a game of your own.' },
+  { page: 'usage', title: 'Usage', text: 'Agents run on your Claude or ChatGPT plan. This page shows what each agent and game used of it.\n\nIn **Settings**, **Agents** you can let agents stop at a percentage, so some is left for you.' },
+  { page: 'settings', title: 'Settings', note: 'These are your own settings. You can change them after the tour.', text: 'How your agents work.\n\n- **Agents**: how many work at once, and which model each one uses.\n- **Accounts**: your Claude and ChatGPT sign-ins.\n- **Roblox Studio** and **3D modeling**: what agents need to test games and make models.\n- **Backups**: a daily copy of all your games and chats.' },
+  { title: 'That is everything', text: 'You can see this tour again in **Settings**, **About**.\n\nThe [step-by-step tutorial](https://github.com/16austin16/Brick-Foreman/blob/main/docs/TUTORIAL.md) builds a first game with you, from the first message to playing it.' },
+];
+/** The step for a page, when the owner goes there by themselves during the tour. */
+export const stepOf = (page: string) => STEPS.findIndex((s) => s.page === page);
+
+/** The card in the corner. It is not a modal one: the page behind can be used and looked at. */
+export function Tour({ step, go, end }: { step: number; go: (step: number) => void; end: (finished: boolean) => void }) {
+  const s = STEPS[step], next = useRef<HTMLButtonElement>(null), last = step === STEPS.length - 1; useEffect(() => { next.current?.focus({ preventScroll: true }); }, []);
+  return <section className="tour" role="dialog" aria-label="Tour" onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); end(false); } }}>
+    <div className="tour-text" aria-live="polite" key={step} tabIndex={-1}>{step > 0 && !last && <p className="muted small">{step} of {STEPS.length - 2}</p>}<h2>{s.title}</h2>
+      <Rich text={s.text} />{step > 0 && !last && <p className="muted small">{s.note ?? 'You are looking at an example game.'}</p>}</div>
+    <div className="tour-row">{!last && <button className="quiet" onClick={() => end(false)}>Skip tour</button>}<span />{step > 0 && <button onClick={() => go(step - 1)}>Back</button>}<button ref={next} className="primary" onClick={() => last ? end(true) : go(step + 1)}>{last ? 'Start building' : step ? 'Next' : 'Show me around'}</button></div>
+  </section>;
+}

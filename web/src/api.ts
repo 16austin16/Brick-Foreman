@@ -15,7 +15,16 @@ export interface AgentEvent { id: number; kind: string; text: string; image: str
 export interface World { placed: { name: string; model: string; cf: number[]; scale: number; change: 'new' | 'moved' | ''; path: string | null }[]; gone: string[]; parts: { cf: number[]; size: number[]; color: number[]; see: number }[] }
 export interface ReviewFile { status: string; path: string; diff: string | null }
 
-export async function api<T = any>(path: string, body?: unknown): Promise<T> {
+/** Takes the place of the app while the tour shows an example game (sample.ts). */
+export interface Example { answer(path: string, body?: unknown): Promise<unknown>; /** The picture or model that stands for a file of the app. */ file(path: string): string | undefined }
+let shown: Example | null = null;
+export const setExample = (x: Example | null) => { shown = x; };
+/** Where a picture is loaded from. */
+export const pic = (path: string) => shown?.file(path) ?? path;
+/** The same for a 3D model. The example does not have all of them. */
+export const glbOf = (path: string) => shown ? shown.file(path) : path;
+export const api = <T = any>(path: string, body?: unknown): Promise<T> => shown ? shown.answer(path, body) as Promise<T> : realApi<T>(path, body);
+export async function realApi<T = any>(path: string, body?: unknown): Promise<T> {
   let r: Response;
   try { r = await fetch(`/api${path}`, body === undefined ? undefined : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); }
   catch { throw new Error('The app is not responding. Close it and open it again.'); }
@@ -26,6 +35,7 @@ export async function api<T = any>(path: string, body?: unknown): Promise<T> {
 
 /** Sends one picture as it is, and gets back the name it is kept under. */
 export async function sendPicture(game: number, file: Blob): Promise<string> {
+  if (shown) await shown.answer('/pictures', {});
   const r = await fetch(`/api/games/${game}/pictures`, { method: 'POST', headers: { 'Content-Type': file.type }, body: file }).catch(() => { throw new Error('The app is not responding. Close it and open it again.'); });
   const v = await r.json().catch(() => ({})); if (!r.ok) throw new Error(v.error ?? `Error ${r.status}`); return v.name;
 }

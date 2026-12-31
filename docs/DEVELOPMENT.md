@@ -170,7 +170,7 @@ Settings > Roblox Studio > Turn on adds a small plugin (`BrickForeman.lua`) to S
 
 ## Releases and updates
 
-Every change adds a line to `CHANGELOG.md`, under "Next version" at the top.
+Every change adds a line to `CHANGELOG.md`, under "Next version" at the top. A significant new feature also goes into the tour: its words in `web/src/tour.tsx` and example data for its page in `web/src/sample.ts`. A new page always needs both.
 
 1. Raise `version` in `package.json`, for example to `0.1.0-beta.3`, and run `npm install --package-lock-only`. In `CHANGELOG.md`, put the version in place of "Next version".
 2. `npm run release`.
