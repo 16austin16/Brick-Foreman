@@ -25,6 +25,16 @@ export function newer(releases, version, start = `${REPO}/releases/download/`) {
 export function newsOf(releases, version, upTo) {
   return (Array.isArray(releases) ? releases : []).flatMap((r) => { const v = r.draft ? undefined : (r.assets ?? []).map((a) => FILE.exec(a.name)?.[1]).find(Boolean), text = typeof r.body === 'string' ? r.body.replace(/\r/g, '').trim().slice(0, 20_000) : ''; return v && text && compare(v, version) > 0 && compare(v, upTo) <= 0 && (!v.includes('-') || version.includes('-')) ? [{ version: v, text }] : []; }).sort((a, b) => compare(b.version, a.version));
 }
+/** For a copy built from the source code: the points in the change log that its own does not have, under their headings. */
+export function changesSince(own, next) {
+  const lines = (t) => t.replace(/\r/g, '').split('\n'), had = new Set(lines(own).filter((l) => l.startsWith('- '))), out = []; let head = '', section = 0;
+  for (const l of lines(next)) {
+    if (l.startsWith('## ')) { section++; head = ''; } else if (/^\*\*[^*]+\*\*$/.test(l)) head = l;
+    if (!own && section > 1) break; // an older build kept no change log: then only what is not released yet
+    if (section && l.startsWith('- ') && !had.has(l)) { if (head) { out.push(`${out.length ? '\n' : ''}${head}`); head = ''; } out.push(l); }
+  }
+  return out.join('\n').slice(0, 20_000);
+}
 const sum = (file) => new Promise((ok, no) => { const h = createHash('sha256'); createReadStream(file).on('data', (d) => h.update(d)).on('error', no).on('end', () => ok(h.digest('hex'))); });
 
 /** state: idle (nothing looked for yet), looking, newest, loading, ready, failed. */

@@ -14,7 +14,7 @@ test('a version built while the app is open waits beside it, and the open app ke
   mkdirSync(join(code, 'server'), { recursive: true }); mkdirSync(join(code, 'desktop')); writeFileSync(join(code, 'server/luau-worker.ts'), 'old'); writeFileSync(join(code, 'desktop/main.mjs'), 'old');
   mkdirSync(next); writeFileSync(join(next, 'stale.txt'), 'x'); wait(join(import.meta.dirname, '..'), resources);
   assert.equal(readFileSync(join(code, 'server/luau-worker.ts'), 'utf8'), 'old'); assert.equal(readFileSync(join(code, 'desktop/main.mjs'), 'utf8'), 'old');
-  for (const f of ['server/luau-worker.ts', 'server/index.ts', 'desktop/main.mjs', 'desktop/start.mjs', 'desktop/home.mjs', 'desktop/preload.cjs', 'package.json']) assert.ok(existsSync(join(next, f)), f);
+  for (const f of ['server/luau-worker.ts', 'server/index.ts', 'desktop/main.mjs', 'desktop/start.mjs', 'desktop/home.mjs', 'desktop/preload.cjs', 'desktop/links.mjs', 'CHANGELOG.md', 'package.json']) assert.ok(existsSync(join(next, f)), f);
   assert.ok(!existsSync(join(next, 'stale.txt')) && !existsSync(`${next}.new`)); assert.match(readFileSync(join(code, 'package.json'), 'utf8'), /"main": "desktop\/start\.mjs"/); assert.ok(existsSync(join(code, 'desktop/start.mjs')));
   for (const f of ['/desktop/start.mjs', '/desktop/home.mjs']) assert.ok(!LEFT_OUT.some((r: RegExp) => r.test(f)), `${f} is part of the app`);
 });

@@ -7,10 +7,9 @@ import { dirname, join } from 'node:path';
 import { draw } from './draw.mjs';
 import { data, HOME, installed, NAME, ROOT } from './home.mjs';
 import { rightClick, WORDS } from './menu.mjs';
-import { REPO, updater } from './update.mjs';
+import { linkKind } from './links.mjs';
+import { changesSince, updater } from './update.mjs';
 
-const LINKS = [`${REPO}/issues/new/choose`, 'https://github.com/16austin16/Vertex-Forge/releases', 'https://www.blender.org/download/', 'https://code.claude.com/docs/en/setup', 'https://platform.claude.com/settings/keys'];
-const CREATOR = 'https://create.roblox.com/dashboard/';
 const KEY = randomBytes(32).toString('hex'); // only this window knows it, so a browser cannot open the app
 const keyFiles = { claude: join(data, 'claude-key.bin'), roblox: join(data, 'roblox-key.bin') }, passFile = join(data, 'share-pass.bin'), answers = new Map();
 /** Closes the app and turns this PC off. */ let leaveFor = null, /** Closes it to install an update. */ updateNow = null, /** Closes it and opens it again. */ restart = null;
@@ -89,7 +88,8 @@ async function start() {
   const updates = installed ? updater({ version: app.getVersion(), dir: join(data, 'updates'), changed: (now) => { if (!win.isDestroyed()) win.webContents.send('update', now); }, ...(near ? { feed: process.env.GAME_MAKER_UPDATES, start: near } : {}) }) : null;
   if (updates) { setTimeout(() => void updates.check(), near ? 0 : 10_000); setInterval(() => void updates.check(), 4 * 3_600_000); }
   // A copy built from the source code never downloads anything, but a build that was made while it was open waits beside it (start.mjs puts it in place).
-  const beside = !installed && app.isPackaged ? join(dirname(ROOT), 'next') : '', built = () => { try { return beside ? String(statSync(beside).mtimeMs) : ''; } catch { return ''; } }, local = () => ({ state: built() ? 'ready' : 'off', local: true, version: app.getVersion(), next: built(), percent: null, error: '', news: [] });
+  const notes = (dir) => { try { return readFileSync(join(dir, 'CHANGELOG.md'), 'utf8'); } catch { return ''; } }, changes = () => { const text = beside && changesSince(notes(ROOT), notes(beside)); return text ? [{ version: 'build', text }] : []; };
+  const beside = !installed && app.isPackaged ? join(dirname(ROOT), 'next') : '', built = () => { try { return beside ? String(statSync(beside).mtimeMs) : ''; } catch { return ''; } }, local = () => ({ state: built() ? 'ready' : 'off', local: true, version: app.getVersion(), next: built(), percent: null, error: '', news: changes() });
   if (beside) { let last = built(); setInterval(() => { const now = built(); if (now !== last && !quitting && !win.isDestroyed()) { last = now; win.webContents.send('update', local()); } }, 10_000); }
   ipcMain.handle('update', (e) => ours(e) ? updates?.info() ?? (beside ? local() : null) ?? { state: 'off', version: app.getVersion(), next: '', percent: null, error: '', news: [] } : null);
   ipcMain.handle('check-update', (e) => { if (ours(e)) void updates?.check(); });
@@ -105,10 +105,15 @@ async function start() {
   });
   ipcMain.handle('remove-key', (e, which) => { if (ours(e) && Object.hasOwn(keyFiles, which)) { rmSync(keyFiles[which], { force: true }); server.send({ forgetKey: true, which }); } });
 
-  // Roblox pages open in the normal browser; screenshots open in a small window of the app; nothing else opens.
+  // Screenshots open in a small window of the app, web pages in the normal browser, and nothing else opens.
+  let asking = false;
+  const outside = async (url) => {
+    const kind = linkKind(url); if (kind === 'open') return void shell.openExternal(url); if (kind === 'no' || asking) return; asking = true;
+    try { const a = await dialog.showMessageBox(win, { type: 'question', title: NAME, message: `Open ${new URL(url).hostname} in your browser?`, detail: new URL(url).href, buttons: ['Open', 'Cancel'], defaultId: 0, cancelId: 1, noLink: true }); if (a.response === 0) await shell.openExternal(url); } finally { asking = false; }
+  };
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith(`${origin}/shots/`) || url.startsWith(`${origin}/pasted/`)) return { action: 'allow', overrideBrowserWindowOptions: { title: NAME, autoHideMenuBar: true, width: 1000, height: 700 } };
-    if (url.startsWith('https://www.roblox.com/') || url.startsWith(CREATOR) || LINKS.includes(url)) shell.openExternal(url);
+    void outside(url);
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith(`${origin}/`)) e.preventDefault(); });

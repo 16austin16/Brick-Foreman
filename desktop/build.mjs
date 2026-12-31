@@ -7,13 +7,13 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'vite';
 
 /** The files of this folder that the app itself needs. */
-const PARTS = ['start.mjs', 'home.mjs', 'main.mjs', 'preload.cjs', 'draw.mjs', 'menu.mjs', 'update.mjs', 'icon.ico'];
+const PARTS = ['start.mjs', 'home.mjs', 'main.mjs', 'preload.cjs', 'draw.mjs', 'menu.mjs', 'update.mjs', 'links.mjs', 'icon.ico'];
 /** What is not part of the app. */
 export const LEFT_OUT = [/^\/(app|data|games|library|release|share|web|test|docs|\.claude|\.git|\.github)($|\/)/, /^\/[^/]+\.(md|cmd|lnk)$/, /^\/(config\.json|vite\.config\.js|tsconfig\.json|package-lock\.json|\.git\w+)$/, /^\/desktop\/(build\.mjs|release\.mjs|installer\.nsh)$/];
 /** Puts a new version beside the one that is open. */
 export function wait(root, resources) {
   const next = join(resources, 'next'), half = `${next}.new`; for (const d of [half, next]) rmSync(d, { recursive: true, force: true });
-  for (const f of ['server', 'dist', ...PARTS.map((p) => `desktop/${p}`), 'package.json']) if (f !== 'dist' || existsSync(join(root, f))) cpSync(join(root, f), join(half, f), { recursive: true });
+  for (const f of ['server', 'dist', ...PARTS.map((p) => `desktop/${p}`), 'package.json', 'CHANGELOG.md']) if (!['dist', 'CHANGELOG.md'].includes(f) || existsSync(join(root, f))) cpSync(join(root, f), join(half, f), { recursive: true });
   renameSync(half, next); // only a complete one is ever put in place
   for (const f of ['desktop/home.mjs', 'desktop/start.mjs', 'package.json']) cpSync(join(root, f), join(resources, 'app', f)); // what does that; an open app has read these already
 }
@@ -37,7 +37,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     asar: false, // the Claude program inside has to be a real file to be started
     win32metadata: { FileDescription: name, ProductName: name, CompanyName: '' },
     ignore: LEFT_OUT,
-    afterCopy: [async ({ buildPath }) => writeFileSync(join(buildPath, 'home.json'), JSON.stringify({ home: root }))],
+    afterCopy: [async ({ buildPath }) => { writeFileSync(join(buildPath, 'home.json'), JSON.stringify({ home: root })); cpSync(join(root, 'CHANGELOG.md'), join(buildPath, 'CHANGELOG.md')); }],
   }).catch((e) => { throw /EBUSY|EPERM|resource busy/.test(e.message) ? new Error(`Close ${name} first, then build again.`) : e; });
   const exe = join(out, `${name}.exe`), q = (s) => `'${s.replaceAll("'", "''")}'`;
   execFileSync('powershell.exe', ['-NoProfile', '-Command', `$s=(New-Object -ComObject WScript.Shell).CreateShortcut(${q(join(root, `${name}.lnk`))}); $s.TargetPath=${q(exe)}; $s.WorkingDirectory=${q(out)}; $s.Save()`]);

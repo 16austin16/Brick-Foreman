@@ -7,7 +7,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 // @ts-ignore plain JavaScript, because Electron loads it as it is
-import { compare, newer, newsOf, updater } from '../desktop/update.mjs';
+import { compare, newer, newsOf, updater, changesSince } from '../desktop/update.mjs';
+// @ts-ignore the same
+import { linkKind } from '../desktop/links.mjs';
 import { claudeAccount } from '../server/claude.ts';
 import { openDb } from '../server/db.ts';
 
@@ -29,6 +31,15 @@ test('the notes of every version in between are shown, newest first', async () =
   assert.deepEqual(newsOf(list, '0.1.0-beta.1', '0.1.0-beta.3'), [{ version: '0.1.0-beta.3', text: '**0.1.0-beta.3**\n- x' }, { version: '0.1.0-beta.2', text: '**0.1.0-beta.2**\n- x' }]);
   assert.deepEqual(v([...list, release('0.1.1', { body: 'y' }), release('0.1.2', { body: 'z', draft: true }), release('0.1.3', { body: null })], '0.1.0', '0.2.0'), ['0.1.1'], 'a finished version hears nothing of betas, drafts or empty notes'); assert.deepEqual(newsOf({ message: 'rate limit' }, '0.1.0', '0.2.0'), []);
   const d = dir(), exe = Buffer.from('new'), u = updater({ version: '0.1.0-beta.1', dir: d, start: START, changed: () => {}, ask: async (url: string) => String(url).includes('api.github') ? new Response(JSON.stringify([release('0.1.0-beta.2', { body: 'Better' }, { digest: `sha256:${sha(exe)}` })])) : new Response(exe) }); await u.check(); assert.deepEqual([u.info().state, u.info().news], ['ready', [{ version: '0.1.0-beta.2', text: 'Better' }]]);
+});
+test('a build from the source code says what its change log has that the one before did not', () => {
+  const own = '# New\n\n## Next version\n\n**Better**\n- One\n\n## 0.1.0\n\n**New**\n- Old\n', next = '# New\r\n\r\n## Next version\r\n\r\n**New**\r\n- Two\r\n- Three\r\n\r\n**Better**\r\n- One\r\n- Four\r\n\r\n## 0.1.0\r\n\r\n**New**\r\n- Old\r\n';
+  assert.equal(changesSince(own, next), '**New**\n- Two\n- Three\n\n**Better**\n- Four'); assert.equal(changesSince('', next), '**New**\n- Two\n- Three\n\n**Better**\n- One\n- Four', 'without its own, only what is not released'); assert.equal(changesSince(next, next), ''); assert.equal(changesSince(own, ''), '');
+});
+test('pages the app names open at once, others after a question, and nothing else opens', () => {
+  for (const u of ['https://www.roblox.com/games/1', 'https://create.roblox.com/dashboard/creations', 'https://github.com/16austin16/Vertex-Forge/releases']) assert.equal(linkKind(u), 'open', u);
+  for (const u of ['https://rojo.space/docs', 'http://example.com', 'https://www.roblox.com.example.com/', 'https://github.com/16austin16/Vertex-Forge/releases?x=1', 'https://create.roblox.com/other']) assert.equal(linkKind(u), 'ask', u);
+  for (const u of ['file:///C:/a', 'javascript:alert(1)', 'ms-settings:', 'https://www.roblox.com@example.com/', 'nothing', `https://a.b/${'x'.repeat(2000)}`]) assert.equal(linkKind(u), 'no', u);
 });
 test('an update is downloaded, checked, kept over a restart, and never used when it is damaged', async () => {
   const d = join(dir(), 'updates'), exe = Buffer.alloc(300_000, 'new version'), seen: string[] = []; let list: any[] = [], status = 200, body = exe, loads = 0;
