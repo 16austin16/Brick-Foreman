@@ -6,6 +6,7 @@ import { freemem } from 'node:os';
 import { basename, join } from 'node:path';
 import type { Content } from './filetools.ts';
 import { keepBehind, letGo, readyBehind } from './behind.ts';
+import { family, memoryReader, windowSizes, type Reading, type Sizes } from './memory.ts';
 import { cleanEnv } from './runner.ts';
 import { begin, comeBack, finish, goAway, type Together } from './together.ts';
 
@@ -13,8 +14,8 @@ import { begin, comeBack, finish, goAway, type Together } from './together.ts';
 export interface Seat { task: number; title: string; who: string; game: number; gameName: string }
 export interface DeskState { using: (Seat & { since: number })[]; waiting: (Seat & { since: number })[] }
 export interface Link { call(name: string, args: object, ms?: number): Promise<Content[]>; close(): void }
-export interface Window { alive(): boolean; close(force?: boolean): Promise<void>; /** Process numbers of the Studio windows this one opened, for a test with several players. */ kids?(): Promise<number[]>; /** Waits for those to close, and closes what is left of them. */ end?(pids: number[]): Promise<void> }
-export interface DeskDeps { changed: () => void; /** Where Studio is installed, for tests. */ folder?: string; found?: () => boolean; connect?: () => Promise<Link>; start?: (file: string, script?: string) => Window; /** Without a call for this long, Studio goes back. */ idleMs?: number; /** The longest one agent keeps it while others wait. */ turnMs?: number; openMs?: number; /** How many windows at the same time. */ limit?: () => number; /** The most windows the owner allows, those of tests with several players included; 0: no such limit. */ windows?: () => number; /** Which Studio would be started now. */ version?: () => string | null; /** Free memory of the PC in GB. */ free?: () => number }
+export interface Window { /** Its process number. */ pid?: number; alive(): boolean; close(force?: boolean): Promise<void>; /** Process numbers of the Studio windows this one opened, for a test with several players. */ kids?(): Promise<number[]>; /** Waits for those to close, and closes what is left of them. */ end?(pids: number[]): Promise<void> }
+export interface DeskDeps { changed: () => void; /** Where Studio is installed, for tests. */ folder?: string; found?: () => boolean; connect?: () => Promise<Link>; start?: (file: string, script?: string) => Window; /** Without a call for this long, Studio goes back. */ idleMs?: number; /** The longest one agent keeps it while others wait. */ turnMs?: number; openMs?: number; /** How many windows at the same time. */ limit?: () => number; /** The most windows the owner allows, those of tests with several players included; 0: no such limit. */ windows?: () => number; /** Which Studio would be started now. */ version?: () => string | null; /** Free memory of the PC in GB. */ free?: () => number; /** Measures the Studio windows. */ read?: () => Promise<Reading | null>; /** Where what was measured is kept. */ sizes?: { get(): Sizes; set(v: Sizes): void } }
 
 const ROBLOX = join(process.env.LOCALAPPDATA ?? '', 'Roblox'), wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const HELP = 'Studio opened but does not let agents in. The owner can allow it: in Studio open Assistant, click ..., Manage MCP Servers, and turn on "Enable Studio as MCP server". If Studio says that it is out of date, they close every Studio window and start Studio once from the Start menu, which updates it.';
@@ -37,10 +38,10 @@ async function connectStudio(): Promise<Link> {
 function startStudio(file: string, script?: string): Window {
   const p = spawn(join(studioFolder()!, 'RobloxStudioBeta.exe'), script ? prepared(file, script) : [file], { detached: true, stdio: 'ignore', env: cleanEnv() as NodeJS.ProcessEnv }); const born = new Date().toISOString(); let over = false; p.on('exit', () => { over = true; if (p.pid) letGo(p.pid); }); p.on('error', () => { over = true; }); p.unref(); if (p.pid) keepBehind(p.pid);
   const kill = (...how: string[]) => new Promise<void>((r) => execFile('taskkill', ['/PID', String(p.pid), ...how], { windowsHide: true }, () => r()));
-  // Only Studio windows that this very window started: their parent is its process number, and they are newer than it.
-  const kids = () => new Promise<number[]>((ok, no) => execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `Get-CimInstance Win32_Process -Filter "ParentProcessId=${p.pid} and Name='RobloxStudioBeta.exe'" | ?{$_.CreationDate.ToUniversalTime() -ge [datetime]::Parse('${born}').ToUniversalTime()} | %{$_.ProcessId}`], { windowsHide: true, timeout: 15_000 }, (e, out) => e ? no(e) : ok(out.split(/\s+/).filter(Boolean).map(Number))));
-  const end = async (pids: number[]) => { for (let i = 0; i < 16; i++) { const left = (await kids().catch(() => pids)).filter((x) => pids.includes(x)); if (!left.length) break; if (i >= 6) for (const x of left) await new Promise<void>((r) => execFile('taskkill', ['/PID', String(x), '/F'], { windowsHide: true }, () => r())); await wait(400); } pids.forEach(letGo); };
-  return { kids, end, alive: () => !over, close: async (force) => { if (over) return; if (!force) { await kill(); for (let i = 0; i < 32 && !over; i++) await wait(250); } if (!over) await kill('/T', '/F'); for (let i = 0; i < 20 && !over; i++) await wait(100); } };
+  // Only Studio windows that this very window started, or that those started, such as a player who comes back: their parent is known, and they are newer than it. A known one still counts when its parent is gone.
+  const kids = (known: number[] = []) => new Promise<number[]>((ok, no) => execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `$a=@(Get-CimInstance Win32_Process -Filter "Name='RobloxStudioBeta.exe'" | ?{$_.CreationDate.ToUniversalTime() -ge [datetime]::Parse('${born}').ToUniversalTime()}); $f=@(${[p.pid, ...known].join(',')}); do { $n=@($a | ?{$f -contains $_.ParentProcessId -and $f -notcontains $_.ProcessId} | %{$_.ProcessId}); $f+=$n } while ($n.Count); $a | ?{$f -contains $_.ProcessId -and $_.ProcessId -ne ${p.pid}} | %{$_.ProcessId}`], { windowsHide: true, timeout: 15_000 }, (e, out) => e ? no(e) : ok(out.split(/\s+/).filter(Boolean).map(Number))));
+  const end = async (pids: number[]) => { for (let i = 0; i < 16; i++) { const left = (await kids(pids).catch(() => pids)).filter((x) => pids.includes(x)); if (!left.length) break; if (i >= 6) for (const x of left) await new Promise<void>((r) => execFile('taskkill', ['/PID', String(x), '/F'], { windowsHide: true }, () => r())); await wait(400); } pids.forEach(letGo); };
+  return { pid: p.pid, kids: () => kids(), end, alive: () => !over, close: async (force) => { if (over) return; if (!force) { await kill(); for (let i = 0; i < 32 && !over; i++) await wait(250); } if (!over) await kill('/T', '/F'); for (let i = 0; i < 20 && !over; i++) await wait(100); } };
 }
 
 /** Whether a Studio has this place open. Studio leaves a file next to it that says so, with the number of its process first; after a crash that file stays, and is cleared away here. */
@@ -49,8 +50,8 @@ export function openInStudio(place: string, running = (pid: number) => { try { r
   let pid = 0; try { pid = Number(/^\d+/.exec(readFileSync(lock, 'utf8'))?.[0] ?? 0); } catch { /* somebody is writing it */ } if (!pid || running(pid)) return true;
   try { rmSync(lock, { force: true }); return false; } catch { return true; }
 }
-/** A window with a small game takes about 3 GB while it plays; the rest is for the owner's own programs. */
-const WINDOW_GB = 3, SPARE_GB = 4;
+/** For the owner's own programs. */
+const SPARE_GB = 4;
 /** Closes the player list, and a player's menu opened from it. The short wait lets it leave the screen. */
 const LIST_AWAY = `local S = game:GetService("StarterGui") if S:GetCoreGuiEnabled(Enum.CoreGuiType.PlayerList) then S:SetCoreGuiEnabled(Enum.CoreGuiType.PlayerList, false) task.wait(0.15) end return "ok"`;
 /** Roblox Studio for agents. Each gets a window of its own with its own version in it, never one of the owner's. They play at the same time, and wait only when this PC is short of memory. */
@@ -67,10 +68,29 @@ export function studioDesk(d: DeskDeps) {
     if (window?.alive() && link && id && !force) { await link.call('start_stop_play', { is_start: false, studio_id: id }, 15_000).catch(() => {}); await link.call('save_place', { studio_id: id }, 15_000).catch(() => {}); }
     await window?.close(force); link?.close(); if (file) for (const f of [file, `${file}.lock`, ...(script ? [script] : [])]) try { rmSync(f, { force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* still held for a moment; the next build of this name replaces it */ }
   }
-  /** Why the next one has to wait, if it has to. The first window always may open. Windows that are not up yet have not taken their memory. */
+  const reader = d.read || d.start ? null : memoryReader(), read = d.read ?? reader?.read, sizes = windowSizes(d.sizes); let last: Reading | null = null, lastAt = 0, reading = false;
+  /** Looks how big the windows are now. What has room after that may open. */
+  async function measure() {
+    if (!read || reading) return; reading = true;
+    try { const r = await read(); lastAt = Date.now(); if (!r) return; last = r; sizes.see(using.flatMap((t) => { const pid = t.window?.pid, me = pid && r.studios.get(pid); return me ? [{ pid, game: which(t), extra: false, gb: me.gb }, ...family(r, pid).map((k) => ({ pid: k, game: which(t), extra: true, gb: r.studios.get(k)!.gb }))] : []; })); }
+    catch { /* goes on with what is known */ } finally { reading = false; }
+    const had = waiting.length; next(); if (had !== waiting.length) d.changed();
+  }
+  /** GB that a new window can have: less what the open ones will still take, since a window grows for minutes. */
+  function room() {
+    const r = last && Date.now() - lastAt < 60_000 ? last : null; let still = 0;
+    for (const t of using) {
+      if (t.over) continue; const own = sizes.of(which(t)).gb, pid = t.window?.pid, more = (t.extra ?? 0) * sizes.of(which(t), true).gb;
+      still += Math.max(0, own - (r ? (pid && r.studios.get(pid)?.gb) || 0 : t.id ? own : 0)) + Math.max(0, more - (r ? pid ? family(r, pid).reduce((n, k) => n + r.studios.get(k)!.gb, 0) : 0 : t.starting ? 0 : more));
+    }
+    return Math.min(free(), r?.commit ?? Infinity) - still;
+  }
+  /** Whose size counts. The app's own windows for uploads hold an almost empty place, so they do not count for the game. */
+  const which = (s: { task: number; game: number }) => s.task < 0 ? 0 : s.game, round = (gb: number) => Math.max(1, Math.round(gb));
+  /** Why the next one has to wait, if it has to. The first window always may open. */
   const open = () => using.reduce((n, t) => n + 1 + (t.extra ?? 0), 0), allowed = () => d.windows?.() || Infinity;
   const version = d.version ?? (() => d.start ? null : studioFolder());
-  const full = () => !using.length ? '' : crowd ? 'another agent is first in line, for a test with several players' : using.some((t) => t.version && t.version !== version()) ? 'Studio got an update, so the windows of the old version close first' : open() >= allowed() ? `the owner allows ${allowed()} Studio ${allowed() === 1 ? 'window' : 'windows'} at the same time` : using.length >= Math.max(1, d.limit?.() ?? 8) ? 'the others are still using it' : free() - using.filter((t) => !t.id).length * WINDOW_GB < WINDOW_GB + SPARE_GB ? 'this PC is short of free memory for another window' : '';
+  const full = (game = which(waiting[0] ?? using[0] ?? { task: -1, game: 0 })) => !using.length ? '' : crowd ? 'another agent is first in line, for a test with several players' : using.some((t) => t.version && t.version !== version()) ? 'Studio got an update, so the windows of the old version close first' : open() >= allowed() ? `the owner allows ${allowed()} Studio ${allowed() === 1 ? 'window' : 'windows'} at the same time` : using.length >= Math.max(1, d.limit?.() ?? 8) ? 'the others are still using it' : room() < sizes.of(game).gb + SPARE_GB ? `this PC is short of free memory for another window, which takes about ${round(sizes.of(game).gb)} GB` : '';
   function next() { while (waiting.length && !full()) { const w = waiting.shift()!; using.push({ ...brief(w), since: Date.now(), last: Date.now(), calls: 0 }); w.go(); } }
   function release(t: Turn, reason?: string, force = false): Promise<void> {
     if (t.over) return t.closing ?? Promise.resolve(); if (reason) why.set(t.task, reason);
@@ -85,11 +105,16 @@ export function studioDesk(d: DeskDeps) {
     for (const t of quiet) if (now - t.last > idleMs) void release(t, 'You did not use Studio for a while, so it was closed. Call open_studio if you still need it.');
     const longest = quiet.find((t) => !t.over && now - t.since > turnMs); if ((waiting.length || crowd) && longest && !using.some((t) => t.over)) void release(longest, 'Another agent was waiting, so your turn in Studio ended. Call open_studio to get in line again if you still need it.');
     const had = waiting.length; next(); if (had !== waiting.length) d.changed(); // memory may have become free
+    if ((using.length || waiting.length) && now - lastAt >= 15_000) void measure();
   }, Math.min(5000, idleMs / 2)); watch.unref();
   return {
     available: d.found ?? (() => !!studioFolder()),
     /** A window could open now, without taking anybody's turn. */
-    room: () => !waiting.length && !full(),
+    room: (game = 0) => !waiting.length && !full(game),
+    /** GB a window of this game takes, and whether that was measured on this PC. */ size: (game: number) => { const s = sizes.of(game); return { ...s, gb: round(s.gb) }; },
+    measure,
+    /** GB that are free for more windows of this game, and that a test with so many players needs. */
+    memory: (game: number, players: number) => ({ free: Math.max(0, Math.floor(room())), needs: Math.ceil((players + 1) * sizes.of(game, true).gb + SPARE_GB) }),
     state: (): DeskState => ({ using: using.filter((t) => !t.over).map(brief), waiting: waiting.map(brief) }),
     /** Opens this agent's version, once there is room for its window. Called again, it opens the newest version instead. */
     async open(seat: Seat, build: () => Promise<string | { path: string; script?: string }>, onWait?: (why: string) => void) {
@@ -108,7 +133,7 @@ export function studioDesk(d: DeskDeps) {
           try { t.id = (JSON.parse(text).studios ?? []).find((s: any) => typeof s.file === 'string' && basename(s.file).toLowerCase() === name)?.id; } catch { /* not ready yet */ }
           if (!t.id) await wait(d.connect ? 10 : 1000);
         }
-        }); still();
+        }); still(); void measure();
       } catch (e) { if (mine(seat.task) === t) await release(t); else await away(t, true); throw e; }
       finally { t.calls--; t.last = Date.now(); }
     },
@@ -130,14 +155,15 @@ export function studioDesk(d: DeskDeps) {
     },
     /** Plays with several players at once, each in a window of its own. Waits until there is room for all of them. Ends like any other test. */
     async together(task: number, players: number, onWait?: (why: string) => void) {
+      if (read && mine(task)?.id) await measure();
       const t = mine(task); if (!t?.id) throw new Error(why.get(task) ?? 'Call open_studio first.'); if (t.many || t.starting) throw new Error('A test with several players is running already.');
-      const more = players + 1, gb = more * WINDOW_GB + SPARE_GB, tell = 'and say in your summary what you could not test.', same = t.id, here = () => { if (mine(task) !== t || t.id !== same) throw new Error(why.get(task) ?? 'Studio was closed.'); if (!t.window!.alive()) { void release(t); throw new Error('The Studio window was closed. Call open_studio if you still need it.'); } };
+      const more = players + 1, gb = () => Math.ceil(more * sizes.of(which(t), true).gb + SPARE_GB), tell = 'and say in your summary what you could not test.', same = t.id, here = () => { if (mine(task) !== t || t.id !== same) throw new Error(why.get(task) ?? 'Studio was closed.'); if (!t.window!.alive()) { void release(t); throw new Error('The Studio window was closed. Call open_studio if you still need it.'); } };
       /** Why it cannot start yet. What waiting would never change is an error. */
       const short = () => {
         if (more + 1 > allowed()) throw new Error(`The owner allows ${allowed()} Studio ${allowed() === 1 ? 'window' : 'windows'} at the same time, and a test with ${players} players needs ${more + 1}: yours, one for the server and one for each player. Test with ${allowed() > 3 ? `${allowed() - 2} players` : 'one player'}, ${tell}`);
         if (open() + more > allowed()) return `a test with ${players} players needs ${more + 1} of the ${allowed()} windows the owner allows, and other agents are using some`;
-        if (free() >= gb) return ''; if (using.length > 1) return 'this PC is short of free memory for that many windows until other agents are done';
-        throw new Error(`This PC does not have enough free memory for ${more} more Studio windows now: ${Math.floor(free())} GB are free, and this needs ${gb}. No other agent has Studio open, so waiting does not help. Test with one player, ${tell}`);
+        if (room() >= gb()) return ''; if (using.length > 1) return 'this PC is short of free memory for that many windows until other agents are done';
+        throw new Error(`This PC does not have enough free memory for ${more} more Studio windows now: ${Math.max(0, Math.floor(room()))} GB are free, and this needs ${gb()}. No other agent has Studio open, so waiting does not help. Test with one player, ${tell}`);
       };
       const first = short(); // before anybody's place in line changes
       if (crowd) { const e = 'Another agent waits for room for a test with several players, so your window was closed to let it start. Your turn comes next: call open_studio, which waits for it, and then studio_play_together again.'; void release(t, e); throw new Error(e); }
@@ -158,8 +184,6 @@ export function studioDesk(d: DeskDeps) {
     folder: () => d.folder ?? (d.start ? null : studioFolder()),
     /** Tells an agent's open window apart from every other, or null when there is none. */
     window: (task: number) => { const t = mine(task); return t?.id && t.window?.alive() && (!t.version || t.version === version()) ? `${t.id} ${t.file}` : null; },
-    /** GB of memory that are free on this PC, and that a test with so many players takes. */
-    memory: (players: number) => ({ free: Math.floor(free()), needs: (players + 1) * WINDOW_GB + SPARE_GB }),
     /** Whose window is used: 1 for the first player. */
     player(task: number, n: number) { const m = mine(task)?.many; if (!m) throw new Error('Only one player is playing. Call studio_play_together first.'); if (n < 1 || n > m.players.length) throw new Error(`There are ${m.players.length} players.`); m.at = n - 1; },
     /** How many players play in this agent's window. */ players: (task: number) => mine(task)?.many?.players.length ?? 1,
@@ -175,7 +199,7 @@ export function studioDesk(d: DeskDeps) {
     fresh(task: number) { barred.delete(task); why.delete(task); },
     /** The owner closes one agent's window, or all of them. Those agents finish without it. */
     free(task?: number) { for (const t of using.filter((x) => !x.over && (task === undefined || x.task === task))) { barred.add(t.task); void release(t, 'The owner took Studio back. Finish without it, and say in your summary what you could not test.', true); } },
-    async shutdown() { clearInterval(watch); for (const w of waiting.splice(0)) w.no(new Error('Stopped')); await Promise.all(using.map((t) => release(t, 'Stopped', true))); },
+    async shutdown() { clearInterval(watch); reader?.stop(); for (const w of waiting.splice(0)) w.no(new Error('Stopped')); await Promise.all(using.map((t) => release(t, 'Stopped', true))); },
   };
 }
 export type Desk = ReturnType<typeof studioDesk>;

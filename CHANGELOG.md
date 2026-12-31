@@ -10,6 +10,8 @@
 - The library's This game page shows only models. It no longer lists every approved piece as a design choice; you save those yourself, in Review.
 - Learn from a project can now also learn from a game you have in Brick Foreman. It reads how approved work was made too, not only the files.
 - A test with several players waits until enough Studio windows are free. Before, the agent was told to leave the test out when other agents had windows open.
+- The app measures how much memory Studio windows take in each of your games, instead of counting on 3 GB for each. Agents wait when another window would not fit, and Settings shows the number.
+- In a test with several players, the window of a player who comes back stays behind your other windows too.
 - Clearer wording in the app, the installer and the uninstaller, which now says that your games stay.
 - Fixed: work could stay with the Reviewer or an agent forever when your ChatGPT usage reached the limit you set just as it started.
 - A check by the Reviewer that is silent for 10 minutes starts again once by itself, and none takes longer than 45 minutes. The orchestrator can also restart one when you ask.

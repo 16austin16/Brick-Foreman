@@ -12,6 +12,7 @@ import { codexEnv, codexLimits, codexModels, codexPainter, codexProgram, codexRu
 import { loadConfig, ROOT } from './config.ts';
 import { openDb, removedGames } from './db.ts';
 import { openOnline, openPrepared, studioDesk } from './desk.ts';
+import { keptSizes } from './memory.ts';
 import { Engine, UserError } from './engine.ts';
 import { gameImages, type Drawing } from './images.ts';
 import { photoSearch } from './photos.ts';
@@ -43,7 +44,7 @@ const KEY = process.env.GAME_MAKER_KEY; delete process.env.GAME_MAKER_KEY;
 const db = openDb(join(cfg.dataDir, 'maker.db')); keepWork(join(cfg.dataDir, 'worked'));
 const charts = trends(db, cfg.shareUrl);
 // Everyone's page shows who has Studio, whatever game it is for.
-const desk = studioDesk({ limit: () => engine.settings.get().maxAgents, windows: () => engine.settings.get().maxStudios, changed: () => { for (const x of db.all<{ id: number }>('SELECT id FROM games')) send('change', { gameId: x.id }); } });
+const desk = studioDesk({ sizes: keptSizes(db), limit: () => engine.settings.get().maxAgents, windows: () => engine.settings.get().maxStudios, changed: () => { for (const x of db.all<{ id: number }>('SELECT id FROM games')) send('change', { gameId: x.id }); } });
 // Drawings are made by the desktop app's own window, so without it agents do not get that tool.
 const drawings = new Map<number, (m: { data?: string; error?: string }) => void>(); let drawn = 0;
 const draw = process.send && ((job: Drawing) => new Promise<Buffer>((ok, no) => { const id = ++drawn, late = setTimeout(() => { drawings.delete(id); no(new Error('The drawing took too long. Try again.')); }, 60_000); drawings.set(id, (m) => { clearTimeout(late); drawings.delete(id); if (m.data) ok(Buffer.from(m.data, 'base64')); else no(new Error(m.error ?? 'It could not be drawn')); }); process.send!({ draw: id, job }); }));
@@ -158,7 +159,7 @@ const routes: [string, RegExp, Handler][] = [
   ['POST', /^\/api\/share\/(cancel|sign-out)$/, async (q, _r, _i, url) => { await body(q); if (url.pathname.endsWith('cancel')) sharing.cancel(); else await sharing.signOut(); return {}; }],
   ['POST', /^\/api\/auth\/sign-in$/, async (q) => { if (provider((await body(q)).provider) === 'codex') accounts.codex.start(); else accounts.claude.open(); return {}; }],
   ['POST', /^\/api\/auth\/claude$/, async (q) => { const { mode } = await body(q); if (mode !== 'plan' && mode !== 'key') throw new UserError('Unknown choice'); await accounts.claude.set(mode); return accounts.claude.info(); }],
-  ['GET', /^\/api\/settings$/, () => ({ ...engine.getSettings(), max: MAX_AGENTS, models: { claude: claudeList, codex: [{ id: '', name: 'Recommended by Codex', about: '', efforts: ['low', 'medium', 'high'] }, ...codexList] } })],
+  ['GET', /^\/api\/settings$/, () => ({ ...engine.getSettings(), max: MAX_AGENTS, windows: db.all<{ id: number; name: string }>('SELECT id, name FROM games ORDER BY created').map((x) => ({ name: x.name, ...desk.size(x.id) })).filter((x) => x.known), models: { claude: claudeList, codex: [{ id: '', name: 'Recommended by Codex', about: '', efforts: ['low', 'medium', 'high'] }, ...codexList] } })],
   ['POST', /^\/api\/settings$/, async (q) => { const b = await body(q); return engine.setSettings({ ...(b.maxAgents !== undefined ? { maxAgents: b.maxAgents } : {}), ...(b.maxStudios !== undefined ? { maxStudios: b.maxStudios } : {}), ...(b.stopAt && typeof b.stopAt === 'object' ? { stopAt: { ...(b.stopAt.claude !== undefined ? { claude: b.stopAt.claude } : {}), ...(b.stopAt.codex !== undefined ? { codex: b.stopAt.codex } : {}) } as any } : {}), ...(b.review !== undefined ? { review: b.review === true } : {}), ...(b.studio !== undefined ? { studio: b.studio === true } : {}), ...(b.store !== undefined ? { store: b.store === true } : {}), ...(b.addModels !== undefined ? { addModels: b.addModels === true } : {}), ...(b.brief !== undefined ? { brief: b.brief === true } : {}), ...(b.switchOver !== undefined ? { switchOver: b.switchOver === true } : {}), ...(b.paint !== undefined ? { paint: b.paint === true } : {}), ...(b.paintKeep !== undefined ? { paintKeep: b.paintKeep } : {}), ...(b.modeling !== undefined ? { modeling: b.modeling } : {}), ...(b.ai ? { ai: b.ai } : {}) }); }],
   ['POST', /^\/api\/agents$/, async (q) => { const b = await body(q); return engine.saveKind({ id: b.id, name: b.name, role: b.role, about: b.about, count: b.count, provider: provider(b.provider), model: b.model, effort: b.effort, stay: b.stay === true }); }],
   ['POST', /^\/api\/agents\/remove$/, async (q) => { const b = await body(q); engine.removeKind(text(b.id)); return {}; }],
