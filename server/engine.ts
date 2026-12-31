@@ -21,7 +21,7 @@ import type { Photo, PhotoSearch } from './photos.ts';
 import { drawing, gameImages, IMAGES, imageSize, madeForPage, smaller, type Drawing } from './images.ts';
 import { bigFiles, keepLarge, LEFT_OUT, leftOut, lostWork, type Large, largeWork, sizeOf, swapLarge } from './leftout.ts';
 import { PLAYERS, PLAYER_NAME, openPlayer, playerNames, readPlayer } from './testplayers.ts';
-import { deskFile, openInStudio, type Desk } from './desk.ts';
+import { BOOK, deskFile, openInStudio, type Desk } from './desk.ts';
 import { pieces, shapes } from './reading.ts';
 import { changed as changedMap, faultsInWords, findFaults, type Work } from './faults.ts';
 import { driveRoute, LONGEST_DRIVE } from './driving.ts';
@@ -953,16 +953,18 @@ export class Engine extends EventEmitter {
     const push = handle.push.bind(handle); handle.push = (text) => push(this.withPhotos(t, text));
     this.live.set(t.id, { handle, since: run.startedAt }); this.changed(game.id);
     handle.done.then(async (r) => {
-      await this.d.desk?.leave(t.id); this.d.tests?.saves.start(slotOf(t.game_id, { task: t.id })); await blender?.close();
+      const letGo = async () => { await this.d.desk?.leave(t.id); this.d.tests?.saves.start(slotOf(t.game_id, { task: t.id })); }, more = r.error === OUT_OF_STEPS && !(run.submitted || run.already || run.cannot) && run.didAnything && (this.more.get(t.id) ?? 0) < MAX_MORE;
+      // With new steps it goes on in the same Studio window, or a long test would start over.
+      const kept = more && !this.moving.has(t.id) && this.task(t.id).status === 'running' && !!this.d.desk?.holds(t.id); if (!kept) await letGo(); await blender?.close();
       if (tab) await this.d.vf.closeTab(tab, this.sourceFile(t.id)).catch((e) => this.event(t, 'problem', `Could not put its Vertex Forge tab away: ${e.message}`));
       const now = this.task(t.id), waiting = db.get(`SELECT id FROM questions WHERE task_id=? AND answer IS NULL`, t.id);
       if (r.limit) { this.usedUp(provider, r.limit); if (run.submitted || run.already || run.cannot || waiting) r.error = undefined; } // what it finished before that counts
-      if (run.submitted) this.more.delete(t.id); const onward = r.error === OUT_OF_STEPS && !(run.submitted || run.already || run.cannot || waiting) && run.didAnything && (this.more.get(t.id) ?? 0) < MAX_MORE;
+      if (run.submitted) this.more.delete(t.id); const onward = more && !waiting;
       if (r.error === OUT_OF_STEPS) r.error = run.submitted || run.already || run.cannot || waiting ? undefined : 'It used up the steps of one run before handing anything in. Its files and conversation are kept, and it goes on when you resume it';
       const unread = !!r.error && !run.didAnything; // it failed before reading anything, so it gets the same messages again
-      const box = [...(unread ? inbox : []), ...(onward ? ['[App] The steps of one run were used up, so this is a new one. Go on where you stopped, and hand the work in when it is done.'] : []), ...r.undelivered.filter((x) => !x.startsWith(RULES) && !x.startsWith(AGAIN) && !x.startsWith(NEWER)), ...JSON.parse(now.inbox)], late = r.undelivered.filter((x) => x.startsWith(RULES));
+      const box = [...(unread ? inbox : []), ...(onward ? [`[App] The steps of one run were used up, so this is a new one. Go on where you stopped, and hand the work in when it is done.${kept ? ' Your Studio window is still open, just as you left it, also when the game is playing in it.' : ''}`] : []), ...r.undelivered.filter((x) => !x.startsWith(RULES) && !x.startsWith(AGAIN) && !x.startsWith(NEWER)), ...JSON.parse(now.inbox)], late = r.undelivered.filter((x) => x.startsWith(RULES));
       this.waits.get(t.id)?.done('');
-      const f: Partial<Task> = { inbox: JSON.stringify(box), ...(late.length ? { notes: JSON.stringify([...late, ...JSON.parse(now.notes || '[]')]) } : {}), run_ms: now.run_ms + Date.now() - run.startedAt, cost: now.cost + this.used({ who: 'agent', name: who.name, session: now.session_id, game: game.id, task: t.id }, who.ai, run.startedAt, r.used), ...(unread ? { session_id: t.session_id, provider: t.provider } : {}) };
+      let goes = false; const f: Partial<Task> = { inbox: JSON.stringify(box), ...(late.length ? { notes: JSON.stringify([...late, ...JSON.parse(now.notes || '[]')]) } : {}), run_ms: now.run_ms + Date.now() - run.startedAt, cost: now.cost + this.used({ who: 'agent', name: who.name, session: now.session_id, game: game.id, task: t.id }, who.ai, run.startedAt, r.used), ...(unread ? { session_id: t.session_id, provider: t.provider } : {}) };
       this.live.delete(t.id);
       const move = this.moving.get(t.id), tooLate = !!move && (run.submitted || !!run.already || !!waiting); this.moving.delete(t.id);
       if (now.status === 'running') {
@@ -970,7 +972,7 @@ export class Engine extends EventEmitter {
         else if (r.stopped && !tooLate) Object.assign(f, { status: 'stopped', line: run.submitted && !waiting && !box.length && this.settings.get().review ? HELD : 'Stopped' });
         else if (r.lost && unread) { Object.assign(f, { status: 'queued', session_id: t.session_id, provider: '', line: 'Starting again from what is saved' }); this.event(t, 'start', 'Its old conversation is no longer on this PC, so it carries on from its files and your messages'); }
         else if (r.error && r.limit) { const next = this.maker(now).ai, goes = !this.paused(next); Object.assign(f, { status: 'queued', line: goes ? `Goes on with ${PLAN[next.provider]}` : WAITS }); this.event(t, 'step', goes ? `Your ${this.spent(provider)}, so it goes on with ${PLAN[next.provider]} from the files and what was said` : `Your ${this.spent(provider)}. Its files and conversation are kept, and it goes on by itself when the usage is back`); }
-        else if (onward) { this.more.set(t.id, (this.more.get(t.id) ?? 0) + 1); Object.assign(f, { status: 'queued', line: 'Goes on with new steps' }); this.event(t, 'step', 'This is a long task, so it goes on with new steps'); }
+        else if (onward) { this.more.set(t.id, (this.more.get(t.id) ?? 0) + 1); Object.assign(f, { status: 'queued', line: 'Goes on with new steps' }); goes = kept; this.event(t, 'step', 'This is a long task, so it goes on with new steps'); }
         else if (r.error) { this.more.delete(t.id); Object.assign(f, { status: 'failed', error: r.error, line: r.error.slice(0, 200) }); this.event(t, 'problem', r.error); }
         else if (waiting) Object.assign(f, { status: 'waiting', line: 'Waiting for your answer' });
         else if (box.length) Object.assign(f, { status: 'queued' });
@@ -979,6 +981,7 @@ export class Engine extends EventEmitter {
         else if (run.cannot) { Object.assign(f, { status: 'stopped', line: `Could not do it: ${run.cannot}`, error: null }); this.event(t, 'problem', `Stopped, because it cannot do this: ${run.cannot}`); }
         else { const said = run.lastSaid.replace(/\s+/g, ' ').trim(), last = said.length > 400 ? `${said.slice(0, 400)}...` : said; Object.assign(f, { status: 'failed', error: `The agent ended without handing anything in.${last ? ` The last thing it said: "${last}"` : ''} Resume it or send it a message.`, line: last ? `Handed nothing in. It said: ${last}` : 'Ended without handing anything in' }); }
       }
+      if (kept && !goes) await letGo();
       this.setTask(t.id, f); if (f.status === 'checking') this.startCheck(t.id); else if (f.status === 'review') this.combine(game.id);
       if (tooLate) this.notifyLead(game.id, `[App] Task ${t.id} (${t.title}) stayed with its agent: it ${waiting ? 'asked the owner something' : 'finished'} before it could be handed over.`);
       if (signedOutOf(r.error)) this.emit('signed-out', signedOutOf(r.error));
@@ -1102,12 +1105,15 @@ export class Engine extends EventEmitter {
         return [{ type: 'text', text: `Saved as ${IMAGES}/${name}.png` }, { type: 'image', data: png.toString('base64'), mime: 'image/png' }];
       } }];
   }
+  /** How each agent left its Studio window, for its next run. */
+  private left = new Map<number, () => { view: { before: boolean; opened: number } | null; device: Device; upright: boolean; playing: boolean; stored: boolean }>();
   /** Studio for one agent: a few ways to look and play. It cannot save, publish, upload, open other places or change the edit view. */
   private studioTools(t: Task, who: string): AppTool[] {
     const { desk, rojo, cfg } = this.d; if (!desk || !rojo || !this.settings.get().studio || !desk.available()) return [];
     desk.fresh(t.id); const id = t.id, seat = { task: id, title: t.title, who, game: t.game_id, gameName: this.game(t.game_id).name }, use = (name: string, args: object, ms?: number) => desk.call(id, name, args, ms);
     const side = z.enum(['Edit', 'Client', 'Server']).default('Edit').describe('Edit when not playing; Client or Server while playing'), n = z.number(), point = z.tuple([n, n, n]);
     const line = (text: string) => this.setTask(id, { line: text }); let view: { before: boolean; opened: number } | null = null, device: Device = 'computer', upright = false, playing = false, /** Datastores work in the window that is open. */ stored = false, lastLook = '';
+    if (desk.holds(id)) { const was = this.left.get(id)?.(); if (was) ({ view, device, upright, playing, stored } = was); } this.left.set(id, () => ({ view, device, upright, playing, stored }));
     // Every picture stays in the conversation and is read again with each step, so one that is only for a check is small, and the same one is not given twice.
     const quick = async (parts: Content[], sharp = false): Promise<Content[]> => Promise.all(parts.map(async (p): Promise<Content> => {
       if (p.type !== 'image') return p; const data = Buffer.from(p.data, 'base64'), key = createHash('sha1').update(data).digest('hex') + sharp; if (key === lastLook) return { type: 'text', text: 'Exactly the same picture as the last one: nothing changed.' }; lastLook = key;
@@ -1211,6 +1217,8 @@ export class Engine extends EventEmitter {
       { name: 'studio_walk', description: 'Walk the player to a position or to a thing, while playing. It may stop a little short, so check where it got to.', schema: { to: point.optional(), path: z.string().optional().describe('Like game.Workspace.Coin') }, run: ({ to, path }) => { if (!to && !path) throw new Error('Say where to: to or path.'); return use('character_navigation', { datamodel_type: 'Client', ...(path ? { instance_path: path } : { x: to[0], y: to[1], z: to[2] }) }, 60_000); } },
       { name: 'studio_keys', description: 'Press keys while playing, in order.', schema: { actions: z.array(z.object({ action: z.enum(['keyDown', 'keyUp', 'keyPress', 'textInput', 'wait']), key_code: z.string().optional().describe('Like W, Space, E, LeftShift'), text: z.string().optional(), wait_time_ms: z.number().max(10_000).optional() })).min(1).max(30) }, run: ({ actions }) => use('user_keyboard_input', { datamodel_type: 'Client', actions }) },
       { name: 'studio_mouse', description: 'Move and click the mouse in the game while playing, in order. Point at screen coordinates or at a thing such as LocalPlayer.PlayerGui.Shop.Buy.', schema: { actions: z.array(z.object({ action: z.enum(['moveTo', 'mouseButtonDown', 'mouseButtonUp', 'mouseButtonClick', 'scrollUp', 'scrollDown', 'wait']), instance_path: z.string().optional(), x: n.optional(), y: n.optional(), mouse_button: z.enum(['left', 'right']).optional(), wait_time_ms: z.number().max(10_000).optional() })).min(1).max(30) }, run: ({ actions }) => use('user_mouse_input', { datamodel_type: 'Client', actions }) },
+      { name: 'studio_book', description: 'Keep your Studio window for a set time. Otherwise your turn can end after 15 minutes when other agents wait, and after 5 minutes without a call. Only for a test that is worth nothing when it is cut short, such as a game that has to run for 30 minutes: others may have to wait for you. Call it after open_studio, and count in the time it takes to get the game ready. Only one agent at a time can book. End it with 0 as soon as that test is done.', schema: { minutes: z.number().int().min(0).max(BOOK) }, run: async ({ minutes }) => {
+        const until = desk.book(id, minutes); return until ? `Your window is yours until ${new Date(until).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}. Opening your version again or stopping the game still starts it over, so change no files before the test is done.` : 'The booking is over. Your window stays open until you close it or your turn ends.'; } },
       { name: 'close_studio', description: 'Close your Studio window.', schema: {}, run: async () => { await desk.leave(id); return 'Studio is closed.'; } },
     ];
   }
@@ -1531,7 +1539,7 @@ export class Engine extends EventEmitter {
   stop(taskId: number, by: 'owner' | 'orchestrator' = 'owner') {
     const t = this.task(taskId), l = this.live.get(taskId);
     if (l) { const m = this.moving.get(taskId); if (m) Object.assign(m, { status: 'stopped', line: 'Stopped' }); if (l.look) l.look.skipped = true; l.handle.stop(); }
-    else if (['queued', 'waiting'].includes(t.status)) this.setTask(taskId, { status: 'stopped', line: 'Stopped' });
+    else if (['queued', 'waiting'].includes(t.status)) { this.setTask(taskId, { status: 'stopped', line: 'Stopped' }); if (!this.starting.has(taskId)) void this.d.desk?.leave(taskId); } // between two runs its Studio window may still be open
     else if (t.status === 'checking' && t.line === WAITS) this.toOwner(taskId, 'You skipped the check, so the Reviewer has not looked at this version.');
     else if (t.status === 'checking') this.atCheck.get(taskId)?.give('ended'); // still getting ready
     this.event(t, by, by === 'owner' ? 'Stopped by you' : 'Paused by the orchestrator');
@@ -1883,7 +1891,7 @@ export function describe(tool: string, i: any, dir: string): string {
     case 'get_approved_work': return 'Bringing in what was approved meanwhile';
     case 'paint_image': return `Making a picture${i.caption || i.name ? `: ${i.caption ?? i.name}` : ''}`;
     case 'make_image': return `Drawing ${i.name ?? 'an image'}`;
-    case 'open_studio': return i.before ? 'Asking for Studio, to see the game as it is now' : 'Asking for Studio'; case 'close_studio': return 'Done with Studio'; case 'studio_play': return i.on ? 'Playing the game in Studio' : 'Stopped playing in Studio';
+    case 'open_studio': return i.before ? 'Asking for Studio, to see the game as it is now' : 'Asking for Studio'; case 'close_studio': return 'Done with Studio'; case 'studio_book': return i.minutes ? `Booking Studio for ${i.minutes} minutes` : 'Studio is no longer booked'; case 'studio_play': return i.on ? 'Playing the game in Studio' : 'Stopped playing in Studio';
     case 'studio_find_faults': return 'Looking for faults in the map'; case 'studio_drive': return 'Letting a car drive the route'; case 'studio_output': return 'Reading the output in Studio'; case 'studio_look': return 'Looking at the game in Studio'; case 'studio_find': case 'studio_inspect': return 'Looking through the game in Studio';
     case 'studio_video': return `Recording a video for you: ${i.name ?? ''}`; case 'studio_device': return `Trying it on a ${i.device ?? 'phone'}`; case 'studio_check_screen': return 'Checking the screen';
     case 'studio_animation': return `Looking at the animation ${i.name ?? ''}`; case 'store_search': return `Searching the Creator Store for ${i.query ?? ''}`; case 'store_look': return 'Looking at something from the Creator Store';

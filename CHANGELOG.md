@@ -1,5 +1,11 @@
 # What's new
 
+## Next version
+
+- An agent can book its Studio window for up to an hour, for a test that must not be cut short, such as letting the game run for 30 minutes. The Agents page shows until when.
+- Fixed: an agent that got new steps for a long task lost its Studio window, so a test in it had to start over.
+- Fixed: when Studio lost its connection for a few seconds, the agent started its test over. Now it waits until Studio is back.
+
 ## 0.1.0 beta 4, 30 December 2026
 
 **The app**

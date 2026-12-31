@@ -121,6 +121,7 @@ Agents that write code can play the game in Roblox Studio before you see it. The
 - Each agent gets a Studio window of its own with its own version. The app only ever talks to that window, never to places you have open, and closes it afterwards.
 - They can play, look, read the output, walk, press keys and run short code while playing. They cannot save, publish, upload or open other places.
 - An agent loses Studio when it hands in, stops, does nothing there for 5 minutes, or has had it for 15 minutes while others wait. "Take Studio back" ends it at once.
+- For a test that must not be cut short, one agent at a time can book its window for up to 60 minutes (`studio_book`). A test with several players that has to wait for that holds nobody else up. When an agent gets new steps, its window stays open for the next run. When Studio loses its connection for a moment, the call waits up to 30 seconds and is sent again.
 - It needs Studio's own "Enable Studio as MCP server" (Assistant > ... > Manage MCP Servers). Turn it off in Settings > Roblox Studio. Code: `server/desk.ts`; `test/desk.test.ts`.
 
 ## What the orchestrator can do by itself

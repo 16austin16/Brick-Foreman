@@ -10,15 +10,15 @@ import { openInStudio, studioDesk, studioFolder, type DeskDeps } from '../server
 import { smaller } from '../server/images.ts';
 import { Engine } from '../server/engine.ts';
 import { findRojo } from '../server/rojo.ts';
-import type { RunOptions, Runner, RunResult } from '../server/runner.ts';
+import { OUT_OF_STEPS, type RunOptions, type Runner, type RunResult } from '../server/runner.ts';
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms)), cleanup: (() => void)[] = []; after(() => cleanup.forEach((f) => f()));
 /** Studio as the desk sees it. The owner's own places are open all along. */
-function fake(o: Partial<DeskDeps> & { deaf?: boolean } = {}) {
+function fake(o: Partial<DeskDeps> & { deaf?: boolean; /** Studio has no connection now. */ cut?: () => boolean } = {}) {
   const open = new Map<string, string>(), calls: { name: string; args: any }[] = [], log: string[] = []; let most = 0, n = 0;
   const desk = studioDesk({ found: () => true, changed: () => {}, free: () => 100, limit: () => 1, ...o,
     start: (file) => { const id = `w${++n}`; assert.ok(existsSync(file)); open.set(id, file); most = Math.max(most, open.size); log.push(`open ${id}`); return { alive: () => open.has(id), close: async (force) => { await wait(15); if (open.delete(id)) log.push(`${force ? 'force' : 'close'} ${id}`); } }; },
-    connect: async () => ({ close: () => {}, call: async (name, args: any) => { calls.push({ name, args });
+    connect: async () => ({ close: () => {}, call: async (name, args: any) => { if (o.cut?.()) { if (name === 'list_roblox_studios') return [{ type: 'text', text: '{"studios":[]}' }]; throw new Error('No Roblox Studio instances are connected. Ask the user to confirm that Studio is running'); } calls.push({ name, args });
       if (name === 'list_roblox_studios') return [{ type: 'text', text: JSON.stringify({ studios: [{ id: 'owner', name: 'My Game', placeId: 5 }, { id: 'owner2', name: null, file: 'agent-test-1.rbxl.rbxl' }, ...(o.deaf ? [] : [...open].map(([id, f]) => ({ id, name: null, file: basename(f) })))] }) }];
       if (name === 'screen_capture') return [{ type: 'image', data: 'aGk=', mime: 'image/jpeg' }]; if (name === 'get_console_output') return [{ type: 'text', text: 'a\na\na\nb' }]; return [{ type: 'text', text: 'ok' }]; } }) });
   cleanup.push(() => void desk.shutdown()); return { desk, open, calls, log, most: () => most, gone: (id: string) => open.delete(id) };
@@ -59,6 +59,19 @@ test('nobody can keep it: stopped, idle, too long, window closed, or taken back'
   await two; await assert.rejects(x.desk.call(1, 'x', {}), /did not use Studio for a while/); x.desk.free(); await assert.rejects(x.desk.call(2, 'x', {}), /owner took Studio back/); await assert.rejects(x.desk.open(seat(2), build), /owner took Studio back/); x.desk.fresh(2);
   await x.desk.open(seat(2), build); x.gone([...x.open.keys()][0]); await assert.rejects(x.desk.call(2, 'x', {}), /window was closed/); await x.desk.open(seat(4), build); await x.desk.leave(4);
   const y = fake({ idleMs: 400, turnMs: 100 }); await y.desk.open(seat(1), build); const next = y.desk.open(seat(2), build); for (const t0 = Date.now(); Date.now() - t0 < 5000 && y.desk.state().using[0]?.task === 1;) { await y.desk.call(1, 'x', {}).catch(() => {}); await wait(20); } await next; await assert.rejects(y.desk.call(1, 'x', {}), /Another agent was waiting/);
+});
+test('a booked window is left alone until its time is up, and only one can be booked', async () => {
+  const x = fake({ idleMs: 100, turnMs: 50, limit: () => 2 }); assert.throws(() => x.desk.book(1, 30), /open_studio first/); await x.desk.open(seat(1), build); await x.desk.open(seat(2), build); const until = x.desk.book(1, 45); assert.ok(Math.abs(until - Date.now() - 45 * 60_000) < 1000);
+  assert.deepEqual(x.desk.state().using.map((u) => u.until), [until, undefined]); assert.throws(() => x.desk.book(2, 5), /Another agent has booked its window until \d+:\d\d [AP]M/);
+  const three = x.desk.open(seat(3), build); await three; assert.deepEqual(x.desk.state().using.map((u) => u.task), [1, 3], 'the one that is not booked made room'); await wait(300); assert.ok(x.desk.holds(1), 'neither idle nor waiting agents end it'); await x.desk.call(1, 'x', {});
+  assert.ok(x.desk.book(1, 60) - until < 16 * 60_000 && x.desk.book(1, 60) <= Date.now() + 60 * 60_000, 'may be made longer'); assert.equal(x.desk.book(1, 0), 0); for (let i = 0; i < 300 && x.desk.holds(1); i++) await wait(20); await assert.rejects(x.desk.call(1, 'x', {}), /did not use Studio for a while|Another agent was waiting/); await x.desk.leave(3);
+  const y = fake({ limit: () => 9, windows: () => 4 }), said: string[] = []; await y.desk.open(seat(1), build); y.desk.book(1, 30); await y.desk.open(seat(2), build); const many = assert.rejects(y.desk.together(2, 2, (w) => said.push(w)), /Studio was closed|Stopped/); await wait(30); assert.match(said[0], /booked its window until/);
+  await y.desk.open(seat(3), build); assert.equal(y.open.size, 3, 'nobody waits for a test that cannot start yet'); await assert.rejects(y.desk.together(3, 2), /one more already waits/); assert.ok(y.desk.holds(3)); const four = y.desk.open(seat(4), build); await four; y.desk.book(1, 0); let why = ''; const five = y.desk.open(seat(5), build, (w) => { why = w; }); await wait(20); assert.match(why, /first in line/);
+  await y.desk.leave(2); await many; await five; for (const t of [1, 3, 4, 5]) await y.desk.leave(t);
+});
+test('when Studio loses its connection for a moment, the same call goes through afterwards, once', async () => {
+  let cut = false; const x = fake({ cut: () => cut, backMs: 400 }); await x.desk.open(seat(1), build); cut = true; setTimeout(() => { cut = false; }, 60); await x.desk.call(1, 'execute_luau', { code: 'a' }); assert.equal(x.calls.filter((c) => c.name === 'execute_luau').length, 1);
+  cut = true; await assert.rejects(x.desk.call(1, 'execute_luau', { code: 'b' }), /did not get it back/); setTimeout(() => x.desk.free(1), 60); await assert.rejects(x.desk.call(1, 'execute_luau', { code: 'c' }), /owner took Studio back/); assert.equal(x.calls.filter((c) => c.name === 'execute_luau').length, 1);
 });
 test('a crashed Studio does not keep a place open for ever', () => {
   const d = mkdtempSync(join(tmpdir(), 'rgm lock-')), place = join(d, 'a.rbxl'), lock = `${place}.lock`; cleanup.push(() => rmSync(d, { recursive: true, force: true })); const is = (pid: number) => { writeFileSync(lock, `${pid}\nRobloxStudioBeta\nPC\n`); return openInStudio(place); };
@@ -101,13 +114,15 @@ test('a Studio that does not answer is closed again, explained, and does not blo
   const x = fake({ deaf: true, openMs: 100 }); const one = assert.rejects(x.desk.open(seat(1), build), /Enable Studio as MCP server/), two = assert.rejects(x.desk.open(seat(2), async () => { throw new Error('does not build'); }), /does not build/); await one; await two; assert.equal(x.open.size, 0); assert.deepEqual(x.desk.state().using, []);
 });
 test('agents that write code get Studio, wait when there is no room, and always close it', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'rgm-')), cfg = loadConfig({ dataDir: join(root, 'data'), libraryDir: join(root, 'library'), gamesDir: join(root, 'games'), maxAgents: 2, review: true }), db = openDb(join(cfg.dataDir, 't.db')), x = fake(), seen: RunOptions[] = [];
+  const root = mkdtempSync(join(tmpdir(), 'rgm-')), cfg = loadConfig({ dataDir: join(root, 'data'), libraryDir: join(root, 'library'), gamesDir: join(root, 'games'), maxAgents: 2, review: true }), db = openDb(join(cfg.dataDir, 't.db')), x = fake(), seen: RunOptions[] = [], runs: Record<number, RunOptions[]> = {};
   const runner: Runner = (o) => {
     seen.push(o); let stop = () => {}; const stopped = new Promise<void>((r) => { stop = r; }), use = async (n: string, a: any = {}) => { const t = o.tools.find((t) => t.name === n); if (!t) throw new Error(`no tool ${n}`); return await t.run(a); };
-    const id = Number(/Task (\d+)/.exec(o.prompt)?.[1]);
+    const id = Number(basename(o.cwd)); (runs[id] ??= []).push(o);
     const work = async () => {
       if (o.tools.some((t) => t.name === 'finish_check')) { await assert.rejects(use('open_studio'), /no tool/); await use('finish_check', { ok: true, report: 'Read it', fixes: '' }); return; }
       if (!o.tools.some((t) => t.name === 'submit_for_review')) return;
+      if (/Long|Halts/.test(o.prompt) && runs[id].length === 1) { await assert.rejects(use('studio_find_faults'), /open_studio/); await use('open_studio'); await use('studio_play', { on: true }); assert.match(await use('studio_book', { minutes: 30 }) as string, /yours until/); o.onEvent({ kind: 'text', text: 'Testing' } as any); throw new Error(OUT_OF_STEPS); }
+      if (/Long/.test(o.prompt)) { assert.equal(x.open.size, 1); assert.equal(((await use('studio_look', { side: 'Client' })) as any)[0].type, 'image'); await assert.rejects(use('studio_find_faults'), /Stop playing first/, 'it knows that the game is playing'); await use('studio_play', { on: false }); writeFileSync(join(o.cwd, 'src/Long.luau'), 'return 1\n'); await use('submit_for_review', { summary: 's', how_to_check: 'h', method: '', no_pictures: 'Nothing visible' }); return; }
       mkdirSync(join(o.cwd, 'src/server'), { recursive: true }); writeFileSync(join(o.cwd, `src/server/A${id}.server.luau`), 'print(1)\n'); await use('open_studio'); const made = join(cfg.dataDir, 'builds'); assert.match(readFileSync(join(made, readdirSync(made).find((f) => f.startsWith(`agent-test-${id}-`) && f.endsWith('.luau'))!), 'utf8'), /"quiet":"-- Only in the Studio copies/, 'the owner does not hear agents'); if (/One/.test(o.prompt)) for (let i = 0; i < 300 && !x.desk.state().waiting.length; i++) await wait(10); await use('studio_play', { on: true });
       assert.deepEqual(await use('studio_output'), [{ type: 'text', text: 'a (3 times)\nb' }]); assert.equal(((await use('studio_look', { side: 'Client' })) as any)[0].type, 'image'); assert.match(((await use('studio_look', { side: 'Client' })) as any)[0].text, /Exactly the same picture/); await assert.rejects(async () => use('studio_walk', {}), /Say where/);
       if (/Forgets/.test(o.prompt)) return void await wait(50); await use('submit_for_review', { summary: 's', how_to_check: 'h', method: '', no_pictures: 'Nothing visible' }); assert.ok(!x.desk.state().using.some((u) => u.task === id), 'handing in closes it');
@@ -119,6 +134,8 @@ test('agents that write code get Studio, wait when there is no room, and always 
   const ends = async (id: number, status: string) => { for (let i = 0; i < 600 && (engine.task(id).status !== status || engine.state(game.id).tasks.find((t) => t.id === id)!.busy); i++) await wait(20); assert.equal(engine.task(id).status, status, engine.task(id).error ?? ''); };
   const ids = ['One', 'Two', 'Forgets'].map(add); await ends(ids[0], 'review'); await ends(ids[1], 'review'); await ends(ids[2], 'failed'); assert.equal(x.most(), 1); assert.equal(x.open.size, 0); assert.deepEqual(engine.state(game.id).studio, { using: [], waiting: [] });
   assert.ok(db.all<{ text: string }>(`SELECT text FROM events WHERE text LIKE 'Waiting for Studio:%'`).length > 0); const reviewer = seen.find((o) => o.tools.some((t) => t.name === 'finish_check'))!; assert.ok(!/open_studio/.test(reviewer.system) && /only for bugs and syntax/.test(reviewer.system)); assert.deepEqual(reviewer.tools.map((t) => t.name), ['run_luau', 'finish_check']); assert.match(reviewer.system, /its own Studio window, where running code needs Play/);
+  const long = add('Long'); for (let i = 0; i < 600 && !runs[long]?.[1]; i++) await wait(20); assert.match(runs[long][1].prompt, /Your Studio window is still open, just as you left it/); await ends(long, 'review'); assert.equal(x.open.size, 0);
+  const halt = add('Halts'), tick = engine.tick.bind(engine); engine.tick = () => {}; for (let i = 0; i < 600 && !(runs[halt] && engine.task(halt).status === 'queued'); i++) await wait(20); await wait(50); assert.equal(engine.task(halt).status, 'queued'); assert.equal(x.open.size, 1); engine.stop(halt); engine.tick = tick; assert.equal(engine.task(halt).status, 'stopped'); for (let i = 0; i < 100 && x.open.size; i++) await wait(20); assert.equal(x.open.size, 0, 'stopped between two runs, so its window closes');
   engine.setSettings({ studio: false }); seen.length = 0; const off = add('Off'); await ends(off, 'failed'); assert.match(engine.task(off).error!, /no tool open_studio/); assert.match(seen[0].system, /You cannot run the game/); assert.ok(!seen[0].system.includes('open_studio'));
 });
 });
