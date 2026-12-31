@@ -12,6 +12,7 @@
 - A test with several players waits until enough Studio windows are free. Before, the agent was told to leave the test out when other agents had windows open.
 - The app measures how much memory Studio windows take in each of your games, instead of counting on 3 GB for each. Agents wait when another window would not fit, and Settings shows the number.
 - In a test with several players, the window of a player who comes back stays behind your other windows too.
+- On the Roblox page you can remove pictures from "Made for this page", one by one or several at once, and put them back.
 - Clearer wording in the app, the installer and the uninstaller, which now says that your games stay.
 - Fixed: work could stay with the Reviewer or an agent forever when your ChatGPT usage reached the limit you set just as it started.
 - A check by the Reviewer that is silent for 10 minutes starts again once by itself, and none takes longer than 45 minutes. The orchestrator can also restart one when you ask.

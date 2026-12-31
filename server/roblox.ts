@@ -4,6 +4,7 @@ import type { Entry, Where } from './savedata.ts';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { basename, extname, join } from 'node:path';
 import type { Db, Game } from './db.ts';
+import { createHash } from 'node:crypto';
 import { gameImages, imageSize, madeForPage } from './images.ts';
 import { gameModels } from './models.ts';
 import { readNumbers, type Numbers } from './numbers.ts';
@@ -17,7 +18,7 @@ export interface OnlineCopy { file: string; version: number; why?: string }
 /** A version of the place as Roblox keeps it. live: it was published. */
 export interface SavedPlace { version: number; at: number; live: boolean }
 export interface RobloxPage {
-  linked: { universe: number; place: number } | null; title: string; about: string; icon: string | null; /** Roblox does not show the new icon yet. */ iconWait: boolean; images: Art[]; /** Made by agents and approved. */ made: { name: string; url: string; square: boolean; /** Meant for the Roblox page; the others can still be the icon of a pass or product. */ page: boolean }[];
+  linked: { universe: number; place: number } | null; title: string; about: string; icon: string | null; /** Roblox does not show the new icon yet. */ iconWait: boolean; images: Art[]; /** Made by agents and approved. */ made: { name: string; url: string; square: boolean; /** Meant for the Roblox page; the others can still be the icon of a pass or product. */ page: boolean; /** It was, and the owner took it off the list. */ away?: boolean }[];
   info: { by: string; players: number; visits: number; favorites: number; updated: string } | null; visibility: 'public' | 'private' | null;
   /** What would be pushed: the place kept for Studio, or one built from the files when there is none. */
   place: { from: 'studio' | 'files'; saved: number | null; models: number }; pushed: { at: number; version: number } | null; /** Built in its place on Roblox, so publishing from here would replace that; possible is false when there is no map here to replace it with. */ online: { possible: boolean; /** The newest version saved there, and whether players have it. null: not known. */ saved: SavedPlace | null; /** The key may fetch it, so it can be published from here. */ may: boolean } | null;
@@ -57,6 +58,9 @@ export function roblox({ db, dataDir, build, changed, animations: motions, untou
   const game = (id: number) => { const g = db.get<Game>('SELECT * FROM games WHERE id=?', id); if (!g) throw new Error('No such game'); return g; };
   /** What the orchestrator drew in the chat, newest first. */
   const drawnInChat = (id: number) => db.all<{ pictures: string; page: number | null }>(`SELECT pictures, page FROM messages WHERE game_id=? AND role='assistant' AND pictures<>'[]' ORDER BY id DESC LIMIT 40`, id).flatMap((m) => (JSON.parse(m.pictures) as string[]).flatMap((name) => { const file = join(dataDir, 'pasted', String(id), name), size = existsSync(file) && imageSize(readFileSync(file)); return size ? [{ name, file, square: size[0] === size[1], page: !!m.page }] : []; }));
+  /** Pictures the owner took off "Made for this page", by what is in them: a new version of one with the same name shows up again. Nothing is deleted. */
+  const AWAY = (id: number) => `page-away:${id}`, away = (id: number) => new Set<string>(JSON.parse(db.get<{ value: string }>('SELECT value FROM settings WHERE key=?', AWAY(id))?.value ?? '[]')), mark = (f: string) => createHash('sha1').update(readFileSync(f)).digest('hex').slice(0, 16);
+  const madeHere = (g: Game) => [...gameImages(g.path).map((x) => ({ name: x.name, file: join(g.path, x.path), square: x.square, page: madeForPage(join(g.path, x.path)), url: `/games/${g.id}/images/${encodeURIComponent(x.name)}` })), ...drawnInChat(g.id).map((x) => ({ ...x, url: `/pasted/${g.id}/${x.name}` }))];
   /** The place the owner saved in Studio. One that is still as the app made it does not count: it may be older than what was approved since. */
   const studioPlace = (g: Game) => { const f = join(g.path, `${basename(g.path)}.rbxl`); return existsSync(f) && !untouched(g) ? f : null; };
   const noMap = (g: Game) => g.imported && !studioPlace(g) ? `The map of this game is not in its files, so publishing would replace your game with one that has no map. In Studio, open your place, choose File > Download a Copy, and save it as ${join(g.path, `${basename(g.path)}.rbxl`)} first.` : '';
@@ -201,7 +205,7 @@ export function roblox({ db, dataDir, build, changed, animations: motions, untou
     },
     async page(id: number): Promise<RobloxPage> {
       const g = game(id), s = saved(g), from = studioPlace(g), mine = (x: string): Art => ({ id: x, url: x.startsWith('file:') ? `/art/${id}/${x.slice(5)}` : null });
-      const out: RobloxPage = { linked: s.universe ? { universe: s.universe, place: s.place! } : null, title: s.title ?? g.name, about: s.about ?? '', icon: s.icon ? mine(s.icon).url : null, iconWait: false, images: (s.images ?? []).map(mine), made: [...gameImages(g.path).map((x) => ({ name: x.name, square: x.square, page: madeForPage(join(g.path, x.path)), url: `/games/${id}/images/${encodeURIComponent(x.name)}` })), ...drawnInChat(id).map((x) => ({ name: x.name, square: x.square, page: x.page, url: `/pasted/${id}/${x.name}` }))], info: null, visibility: null,
+      const off = away(id), out: RobloxPage = { linked: s.universe ? { universe: s.universe, place: s.place! } : null, title: s.title ?? g.name, about: s.about ?? '', icon: s.icon ? mine(s.icon).url : null, iconWait: false, images: (s.images ?? []).map(mine), made: madeHere(g).map(({ file, ...x }) => x.page && off.has(mark(file)) ? { ...x, page: false, away: true } : x), info: null, visibility: null,
         place: { from: from ? 'studio' : 'files', saved: from ? statSync(from).mtimeMs : null, models: gameModels(g.path).length }, pushed: s.pushed ?? null, online: onlinePlace(g) && { possible: !g.imported || !!from, saved: null, may: mayFetch() }, key: keyInfo, busy: busy.get(id) ?? '', problem: problem.get(id) ?? '', group: s.group ?? null, animations: motions ? await motions.list(id).catch(() => []) : [], unsent: !!s.universe && (s.title !== undefined || !!s.icon || !!s.images), known: !s.universe };
       if (!s.universe) return out;
       const u = s.universe, [info, icon, shown, own, order, last] = await Promise.all([look(`https://games.roblox.com/v1/games?universeIds=${u}`).then((r) => r.data?.[0]?.id === 0 ? null : r.data?.[0], () => null), look(iconUrl(u), s.sent ? 10_000 : undefined).then((r) => r.data?.[0], () => null),
@@ -267,6 +271,11 @@ export function roblox({ db, dataDir, build, changed, animations: motions, untou
       game(id); if (!/\.(png|jpe?g)$/i.test(path) || !statSync(path, { throwIfNoEntry: false })?.isFile()) throw new Error('Choose a .png or .jpg picture'); if (statSync(path).size > 20e6) throw new Error('That picture is over 20 MB');
       const size = imageSize(readFileSync(path)); if (!size) throw new Error('That picture could not be read'); if (square && size[0] !== size[1]) throw new Error(`The icon has to be square, best 512 by 512. This one is ${size[0]} by ${size[1]}.`);
       const name = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}${extname(path).toLowerCase()}`; mkdirSync(art(id), { recursive: true }); copyFileSync(path, join(art(id), name)); return { id: `file:${name}`, url: `/art/${id}/${name}` };
+    },
+    /** Takes pictures off "Made for this page", or puts them back. */
+    putAway(id: number, names: string[], off: boolean) {
+      const l = madeHere(game(id)).filter((x) => x.page && names.includes(x.name)), now = away(id); if (!l.length) throw new Error('That image is no longer there');
+      for (const x of l) if (off) now.add(mark(x.file)); else now.delete(mark(x.file)); db.run('INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', AWAY(id), JSON.stringify([...now])); changed();
     },
     addMade(id: number, name: string, square: boolean) { const g = game(id), m = gameImages(g.path).find((x) => x.name === name), path = m ? join(g.path, m.path) : drawnInChat(id).find((x) => x.name === name)?.file; if (!path) throw new Error('That image is no longer there'); return this.addArt(id, path, square); },
     art: file,

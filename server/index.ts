@@ -235,10 +235,11 @@ const routes: [string, RegExp, Handler][] = [
   }],
   ['GET', /^\/api\/roblox-owners$/, (_q, _r, _i, url) => onRoblox.owners(url.searchParams.has('fresh')).catch((e) => { throw new UserError(e.message); })],
   ['GET', /^\/api\/game-icons$/, () => onRoblox.icons()],
-  ['POST', /^\/api\/games\/(\d+)\/roblox\/(link|unlink|save|push|picture|owner|animate)$/, async (q, _r, id, url) => {
+  ['POST', /^\/api\/games\/(\d+)\/roblox\/(link|unlink|save|push|picture|made|owner|animate)$/, async (q, _r, id, url) => {
     const b = await body(q); try {
       switch (url.pathname.split('/').pop()) {
         case 'link': await onRoblox.link(id, text(b.link)); break; case 'unlink': onRoblox.unlink(id); planned.cancel(id); break; case 'animate': onRoblox.animate(id, text(b.name)); break; case 'owner': await onRoblox.owner(id, Number.isSafeInteger(b.group) ? b.group : null); break; case 'save': onRoblox.save(id, b); break; case 'push': void (b.saved === true ? onRoblox.pushSaved(id) : onRoblox.push(id, b.replace === true)); break;
+        case 'made': onRoblox.putAway(id, Array.isArray(b.names) ? b.names.map(text) : [], b.away === true); break;
         case 'picture': return b.made !== undefined ? onRoblox.addMade(id, text(b.made), b.square === true) : onRoblox.addArt(id, text(b.path), b.square === true);
       } return {};
     } catch (e: any) { throw new UserError(e.message); }
