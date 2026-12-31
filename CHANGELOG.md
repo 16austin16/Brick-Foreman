@@ -1,5 +1,10 @@
 # What's new
 
+## Next version
+
+**New**
+- **Where the tokens go**, on the Usage page: what your agents spend on thinking, writing, new material and reading long chats, for each agent and tool, and what stands out the most. The app reads the conversations that Claude Code saved on your PC when you click **Analyze**. It keeps only counts and uses no tokens for it. Runs on Codex are not in it.
+
 ## 0.1.0 beta 8, 31 December 2026
 
 **New**

@@ -100,7 +100,7 @@ Code: `server/importing.ts`, `server/sessions.ts`; tests: `test/import.test.ts`.
 ## Your own agents and usage
 
 - **Settings > Your own agents**: any number of kinds (up to 20), such as a car modeler on Opus at extra high and a prop modeler on Haiku. Each has a name, a purpose, a model, a thinking time and how many of it may work at once. The orchestrator picks the one that fits and can add them (`save_agent`) when asked. "Agents at the same time" only limits how many work at once.
-- **Usage**: how full the Claude plan is (asked from Claude Code, whole account) and what this app used per agent, piece of work and game. Prices are Claude Code's own estimate at API prices. Codex gives tokens only. Code: `server/usage.ts`.
+- **Usage**: how full the Claude plan is (asked from Claude Code, whole account) and what this app used per agent, piece of work and game. Prices are Claude Code's own estimate at API prices. Codex gives tokens only. Code: `server/usage.ts`. "Where the tokens go" reads the conversations Claude Code saved, in a program of its own, and keeps only counts (`token_reads`). Code: `server/tokens.ts`.
 - The plan limits come from a call Anthropic marks as experimental (`usage_EXPERIMENTAL_…` in `server/runner.ts`), so it may need a change after an update of Claude Code.
 
 ## Library models

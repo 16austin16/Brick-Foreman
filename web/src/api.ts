@@ -19,6 +19,7 @@ export interface ReviewFile { status: string; path: string; diff: string | null 
 export interface Example { answer(path: string, body?: unknown): Promise<unknown>; /** The picture or model that stands for a file of the app. */ file(path: string): string | undefined }
 let shown: Example | null = null;
 export const setExample = (x: Example | null) => { shown = x; };
+export const exampleOn = () => !!shown;
 /** Where a picture is loaded from. */
 export const pic = (path: string) => shown?.file(path) ?? path;
 /** The same for a 3D model. The example does not have all of them. */
@@ -49,12 +50,13 @@ export type { SavedModel } from '../../server/models.ts';
 export type { GameItem } from '../../server/engine.ts';
 export type { Style } from '../../server/styles.ts';
 export type { PlanLimit, Usage, UsageRow } from '../../server/usage.ts';
+export type { Part, TokenRow, TokenUse } from '../../server/tokens.ts';
 export type { Study } from '../../server/engine.ts';
 export type { ClaudeInfo } from '../../server/claude.ts';
 export interface Account { state: 'checking' | 'in' | 'out' | 'signing-in' | 'unfinished' | 'missing' | 'installing'; percent: number | null; error: string }
 
 /** What the server tells the page about. */
-const KINDS = ['auth', 'roblox', 'settings', 'usage', 'library', 'import', 'shares', 'studio', 'programs', 'poweroff', 'updating', 'backups', 'admin', 'change', 'event', 'delta', 'reminders'] as const;
+const KINDS = ['auth', 'roblox', 'settings', 'usage', 'tokens', 'library', 'import', 'shares', 'studio', 'programs', 'poweroff', 'updating', 'backups', 'admin', 'change', 'event', 'delta', 'reminders'] as const;
 type Listener = (kind: typeof KINDS[number] | 'open' | 'lost', v: any) => void;
 const listeners = new Set<Listener>();
 let source: EventSource | null = null;

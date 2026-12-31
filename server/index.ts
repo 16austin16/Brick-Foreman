@@ -28,6 +28,7 @@ import { CLAUDE_MODELS, MAX_AGENTS, type Model, type Provider } from './settings
 import { studio } from './studio.ts';
 import { trends } from './trends.ts';
 import type { PlanLimit } from './usage.ts';
+import { tokens } from './tokens.ts';
 import { reminders } from './reminders.ts';
 import { hearsRestarts } from './restartnote.ts';
 import { gameNotes } from './notes.ts';
@@ -56,6 +57,7 @@ const drawings = new Map<number, (m: { data?: string; error?: string }) => void>
 const draw = process.send && ((job: Drawing) => new Promise<Buffer>((ok, no) => { const id = ++drawn, late = setTimeout(() => { drawings.delete(id); no(new Error('The drawing took too long. Try again.')); }, 60_000); drawings.set(id, (m) => { clearTimeout(late); drawings.delete(id); if (m.data) ok(Buffer.from(m.data, 'base64')); else no(new Error(m.error ?? 'It could not be drawn')); }); process.send!({ draw: id, job }); }));
 // A plan only: an API key costs money for every run, so nothing moves to one by itself.
 const standby = (p: Provider) => p === 'codex' ? accounts.codex.info().state === 'in' : accounts.claude.info().state === 'in' && !accounts.claude.info().payPerUse;
+const tokenUse = tokens({ db, changed: () => send('tokens', {}) });
 const remind = reminders({ db, say: (id, text) => engine.tell(id, text), show: (title, body) => process.send?.({ note: { title, body } }), changed: () => send('reminders', {}) });
 const controls = adminControls({ db, folder: (id) => engine.game(id).path, publish: (id, topic, message) => onRoblox.broadcast(id, topic, message), player: (name) => onRoblox.player(name), changed: () => send('admin', {}) });
 const forge = vertexForge(cfg.vertexForge.port, () => made3d.mcpServer());
@@ -178,6 +180,7 @@ const routes: [string, RegExp, Handler][] = [
   ['POST', /^\/api\/agents$/, async (q) => { const b = await body(q); return engine.saveKind({ id: b.id, name: b.name, role: b.role, about: b.about, count: b.count, provider: provider(b.provider), model: b.model, effort: b.effort, stay: b.stay === true }); }],
   ['POST', /^\/api\/agents\/remove$/, async (q) => { const b = await body(q); engine.removeKind(text(b.id)); return {}; }],
   ['GET', /^\/api\/usage$/, (_q, _r, _i, url) => engine.usage(Number(url.searchParams.get('since')) || 0, Number(url.searchParams.get('game')) || null)],
+  ['GET', /^\/api\/usage\/tokens$/, (_q, _r, _i, url) => tokenUse.use(Number(url.searchParams.get('since')) || 0, Number(url.searchParams.get('game')) || null)],
   ['GET', /^\/api\/usage\/limits$/, (_q, _r, _i, url) => planLimits(provider(url.searchParams.get('who')))],
   ['POST', /^\/api\/setup$/, async (q) => { const b = await body(q); return engine.finishSetup(b.provider ? provider(b.provider) : undefined); }],
   ['GET', /^\/api\/styles$/, () => ({ styles: engine.styles.list(), models: engine.models.list(), studies: engine.listStudies() })],
@@ -371,6 +374,6 @@ server.listen(cfg.port, '127.0.0.1', () => {
   engine.oldDrawings(); engine.oldDrawn(); engine.oldVideos(); engine.wake(); void Promise.race([robloxKey, new Promise((r) => setTimeout(r, 20_000).unref())]).then(() => { if (!closing) planned.start(); }); remind.start(); backup.start(); forgeUpdates.start(); void studioSync.start(); void studioSync.lookBack(); engine.goOn(); engine.tick(); accounts.claude.check(); accounts.codex.check(); if (!process.send) void sharing.check();
 });
 let closing = false;
-const close = () => { if (closing) return; closing = true; planned.stop(); remind.stop(); backup.stop(); forgeUpdates.stop(); sharing.stop(); accounts.claude.stop(); ahead.stop(); studioSync.stop(); engine.shutdown(); const t0 = Date.now(); setInterval(() => { if (engine.idle() || Date.now() - t0 > 6000) process.exit(0); }, 100); };
+const close = () => { if (closing) return; closing = true; planned.stop(); remind.stop(); tokenUse.stop(); backup.stop(); forgeUpdates.stop(); sharing.stop(); accounts.claude.stop(); ahead.stop(); studioSync.stop(); engine.shutdown(); const t0 = Date.now(); setInterval(() => { if (engine.idle() || Date.now() - t0 > 6000) process.exit(0); }, 100); };
 for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(s, close);
 process.on('disconnect', close); // the desktop window closed, or crashed
