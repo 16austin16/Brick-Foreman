@@ -37,7 +37,9 @@ test('a Codex agent has only our tools, every call passes the gate, and it can b
     tools: [{ name: 'submit_for_review', description: 'Hand in', schema: { summary: z.string() }, run: async (a) => { submitted = a.summary; during(); await new Promise((r) => setTimeout(r, 300)); return 'Submitted.'; } }], onEvent: (e) => events.push(e) })).done;
   const call = (name: string, a: object, i: number) => ({ type: 'function_call', id: `f${i}`, call_id: `c${i}`, name, arguments: JSON.stringify(a) });
   steps.push({ ...call('request_user_input', { questions: [{ id: 'a', header: 'A', question: 'A?', options: [{ label: 'x', description: 'x' }, { label: 'y', description: 'y' }] }] }, 0), namespace: 'message_user' }, call('Edit', { file_path: 'a.luau', old_string: '1', new_string: '2' }, 1), call('Write', { file_path: '../escaped.txt', content: 'x' }, 2), call('Read', { file_path: join(root, 'codex', 'config.toml') }, 3), call('submit_for_review', { summary: 'It works' }, 4));
-  const r = await go('Do the task'); assert.equal(r.error, undefined); assert.deepEqual(r.used, { cost: null, input: 10 * asked.length, cached: 0, output: asked.length }); const first = asked.length; assert.ok(r.ok);
+  // Stopped while it starts: nobody may wait for an answer that never comes.
+  for (const ms of [0, 50]) { const p = go('Never mind'); await new Promise((ok) => setTimeout(ok, ms)); handle!.stop(); const end = await Promise.race([p, new Promise<null>((ok) => setTimeout(ok, 8000, null))]); assert.equal(end?.stopped, true); }
+  events.length = 0; const r = await go('Do the task'); assert.equal(r.error, undefined); assert.deepEqual(r.used, { cost: null, input: 10 * asked.length, cached: 0, output: asked.length }); const first = asked.length; assert.ok(r.ok);
   const names = (asked[0].tools ?? []).map((t: any) => t.name ?? t.type).sort();
   assert.deepEqual(names, ['Edit', 'Glob', 'Grep', 'Read', 'Write', 'message_user', 'submit_for_review']); // message_user is Codex's own question tool; it is refused below
   assert.match(JSON.stringify(asked[0].input), /You are the Scripter/); assert.doesNotMatch(JSON.stringify(asked[0].input), /skills_instructions/);

@@ -802,6 +802,33 @@ test('a Reviewer that fails, is stopped or is cut off by closing the app never b
   x.engine.setSettings({ review: true }); hang = true; const d = x.add(game.id, 'D'); await checking(d); const again = new Engine({ cfg: x.cfg, db: (x.engine as any).d.db, runner: (() => {}) as any, trends: {} as any, vf: {} as any }); assert.equal(again.task(d).status, 'review'); x.engine.stop(d); await x.until(d, 'review');
 });
 
+test('a check that hangs starts again by itself once, never blocks the work, and the orchestrator can restart it', async () => {
+  type Way = 'silent' | 'busy' | 'fine'; let ways: Way[] = []; const late: (() => Promise<unknown>)[] = [];
+  const x = setup(async (o, use) => {
+    if (!o.system.includes('You are the Reviewer')) { if (o.tools.some((t) => t.name === 'submit_for_review')) { write(o, `${basename(o.cwd)}.txt`, String(Math.random())); await use('submit_for_review', SUB); } return; }
+    const way = ways.shift() ?? 'fine'; if (way === 'fine') { await use('finish_check', { ok: true, report: 'Checked', fixes: '' }); return; }
+    const beat = way === 'busy' ? setInterval(() => o.alive?.(), 10) : undefined; // stopping it changes nothing: like a program that is gone without a word
+    await new Promise<void>((ok) => late.push(async () => { clearInterval(beat); await use('finish_check', { ok: false, report: 'Too late', fixes: '- nothing' }); ok(); }));
+  }, { review: true });
+  const { id } = await x.engine.createGame('Hang'); x.engine.chat(id, 'hi'); const tool = async (n: string, a: any = {}) => String(await x.runs[0].tools.find((t) => t.name === n)!.run(a)), t = (n: number) => x.engine.task(n), checks = () => x.runs.filter((r) => /You are the Reviewer/.test(r.system)).length;
+  const wait = async (f: () => unknown) => { for (let i = 0; i < 900 && !f(); i++) await new Promise((r) => setTimeout(r, 20)); assert.ok(f()); }, said = (n: number) => x.db.all<{ text: string }>('SELECT text FROM events WHERE task_id=? ORDER BY id', n).map((e) => e.text).join('\n');
+  x.engine.watch = { every: 20, quiet: 2000, all: 60_000, stop: 100 };
+  ways = ['silent']; const a = x.add(id, 'A'); await x.until(a, 'review'); assert.equal(checks(), 2); assert.equal(x.pending(a).report, 'Checked'); assert.match(said(a), /Nothing came from the Reviewer/);
+  // The one that was given up speaks after all: too late.
+  await late.shift()!(); await new Promise((r) => setTimeout(r, 60)); assert.equal(t(a).status, 'review'); assert.equal(x.pending(a).report, 'Checked');
+  ways = ['silent', 'silent']; const b = x.add(id, 'B'); await x.until(b, 'review'); assert.equal(checks(), 4); assert.match(x.pending(b).report, /went silent twice/); assert.equal(x.engine.busy(), 0);
+  // It is not silent, but does not come to an end either.
+  x.engine.watch = { every: 20, quiet: 2000, all: 3000, stop: 100 }; ways = ['busy']; const c = x.add(id, 'C'); await x.until(c, 'review'); assert.equal(checks(), 5); assert.match(x.pending(c).report, /did not finish checking this version within/);
+  // Skipped or paused while it hangs: that ends it as well.
+  x.engine.watch = { every: 20, quiet: 60_000, all: 60_000, stop: 100 }; ways = ['silent']; const d = x.add(id, 'D'); await wait(() => checks() === 6); x.engine.stop(d); await x.until(d, 'review'); assert.match(x.pending(d).report, /You skipped the check/);
+  ways = ['silent']; const e = x.add(id, 'E'); await wait(() => checks() === 7); await tool('pause_agents', { ids: [e] }); await wait(() => !(x.engine as any).starting.has(e)); assert.equal(t(e).status, 'stopped'); await tool('resume_agents', { ids: [e] }); await x.until(e, 'review'); assert.equal(x.pending(e).report, 'Checked');
+  // The orchestrator starts one again that hangs, and one that ended without a check.
+  ways = ['silent']; const f = x.add(id, 'F'); await wait(() => checks() === 9); assert.match(await tool('list_tasks'), /\[checking\].*with the Reviewer for 0 minutes/); assert.match(await tool('restart_check', { id: f }), /starts again/); await x.until(f, 'review'); assert.equal(checks(), 10); assert.equal(x.pending(f).report, 'Checked');
+  await tool('restart_check', { id: b }); await x.until(b, 'review'); assert.equal(checks(), 11); assert.equal(x.pending(b).report, 'Checked');
+  await x.engine.decide(x.pending(a).id, 'approve', ''); await assert.rejects(tool('restart_check', { id: a }), /no version of it/); x.engine.setSettings({ review: false }); await assert.rejects(tool('restart_check', { id: b }), /turned off/);
+  for (const f of late) await f();
+});
+
 test('the orchestrator sets, lists and removes reminders of its own game, and the state says what runs it', async () => {
   const x = setup(async () => {}), said: string[] = []; (x.engine as any).d.remind = reminders({ db: x.db, say: (_id, t) => said.push(t), show: () => {}, changed: () => {} }); const { id } = await x.engine.createGame('Clock'), other = await x.engine.createGame('Other'); x.engine.chat(id, 'hi'); x.engine.chat(other.id, 'hi');
   const tool = async (i: number, n: string, a: any = {}) => String(await x.runs[i].tools.find((t) => t.name === n)!.run(a));

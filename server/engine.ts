@@ -78,7 +78,11 @@ const WAITS = 'Waits for your usage to reset, then goes on by itself', SOON = 15
 /** The line of a stopped task whose version was handed in, but not checked yet. Resuming it starts the check, not its agent. */
 const HELD = 'Paused before the Reviewer was done. Resume it to go on with the check';
 const signedOutOf = (e?: string): Provider | null => e === SIGNED_OUT ? 'claude' : e === SIGNED_OUT_CODEX ? 'codex' : null;
-type Live = { handle: RunHandle; since: number; checking?: boolean };
+type Live = { handle: RunHandle; since: number; checking?: boolean; look?: Look };
+/** One check by the Reviewer. `over`: the app gave up on it, and what it still does counts for nothing. Times are counted in rounds of the watch, so a PC that slept is no silence. */
+interface Look { since: number; quiet: number; all: number; /** Since it was told to stop. */ ending: number; skipped?: boolean; over: boolean; watch?: NodeJS.Timeout; give(why: 'quiet' | 'long' | 'again' | 'ended'): void }
+/** In ms: how often to look, how long the Reviewer may be silent, how long a check may take, and how long it may take to stop. The longest check so far took 17 minutes. */
+const WATCH = { every: 5000, quiet: 10 * 60_000, all: 45 * 60_000, stop: 15_000 };
 /** After this many returns by the Reviewer in a row, the owner decides. */
 /** Width of a picture that is only for a check. */
 const QUICK = 1120;
@@ -92,6 +96,7 @@ interface Unread { text: string; owner: boolean }
 export class Engine extends EventEmitter {
   private d: Deps;
   private live = new Map<number, Live>();
+  private atCheck = new Map<number, Look>(); /** Only tests change it. */ watch = WATCH;
   /** Tasks whose agent is being stopped so that another one goes on, and what changes then. */
   private moving = new Map<number, Partial<Task>>();
   private lead = new Map<number, RunHandle>();
@@ -562,6 +567,8 @@ export class Engine extends EventEmitter {
           for (const t of all) if (t.status === 'checking') this.holdCheck(t.id); else this.stop(t.id, 'orchestrator'); const of = (s: string) => all.filter((t) => t.status === s).map((t) => t.id).join(', ');
           return `Paused: ${of('running') || 'none that worked'}${of('queued') ? `. Held, before they started or went on: ${of('queued')}` : ''}${of('checking') ? `. Were with the Reviewer, whose check starts again when they are resumed: ${of('checking')}` : ''}. Give these numbers to resume_agents when the owner wants them to go on.`;
         } },
+      { name: 'restart_check', description: 'Have the Reviewer check a handed-in version again from the start, when its check hangs, or when a version waits for the owner although its check was not finished and the owner wants it checked. A check takes about 2 minutes, a big one up to 20. One that is silent for 10 minutes starts again by itself, so this is seldom needed.', schema: { id: z.number().int() },
+        run: ({ id }: any) => { mine(id); this.recheck(id); return `The check of task ${id} starts again.`; } },
       { name: 'resume_agents', description: 'Let stopped or failed tasks go on where they were, when the owner wants that.', schema: { ids: ids.min(1) },
         run: ({ ids: want }) => { const out = (want as number[]).map((id) => { mine(id); try { this.resume(id); return `${id} goes on`; } catch (e: any) { return `${id}: ${e.message}`; } }); return out.join('\n'); } },
       ...(this.d.remind ? [{ name: 'set_reminder', description: "Remind the owner of something at a time, for example before a deadline they told you. They get a Windows notification, a line at the top of the app and a message in this chat. It shows only while the app is open; one that was missed shows when the app opens again. The owner sees what is set next to the chat. If you are not sure what time it is now, look with list_reminders first.", schema: { text: z.string().min(1).max(300).describe('What the owner reads then, understandable without this chat'), at: z.string().optional().describe("When, on this PC's clock, as 2027-01-02 17:00"), in_minutes: z.number().int().min(1).max(525_600).optional().describe('Instead of at: so many minutes from now') },
@@ -575,7 +582,7 @@ export class Engine extends EventEmitter {
       { name: 'remove_test_saves', description: 'Take test saves out of the game, when the owner asks for that or agreed to it. Nothing else changes, and no published data is touched.', schema: { names: z.array(z.string()).min(1).describe('Exactly as list_test_saves names them') },
         run: async ({ names }) => { const gone = await this.removeSaves(gameId, names); return `Removed: ${gone.join(', ')}. Left: ${playerNames(this.game(gameId).path).join(', ') || 'none'}.`; } },
       { name: 'list_tasks', description: 'All tasks of this game with their status.', schema: {},
-        run: () => db.all<Task>('SELECT * FROM tasks WHERE game_id=? ORDER BY id', gameId).map((t) => `${t.id} [${t.status}] ${t.kind ?? t.role}: ${t.title}${t.depends_on !== '[]' ? ` (needs ${t.depends_on})` : ''}${t.urgent && t.status === 'queued' ? ' (goes first)' : ''}${t.status === 'stopped' && t.line === HELD ? ' (handed in; its check is paused)' : ''}`).join('\n') || 'No tasks yet.' },
+        run: () => db.all<Task>('SELECT * FROM tasks WHERE game_id=? ORDER BY id', gameId).map((t) => `${t.id} [${t.status}] ${t.kind ?? t.role}: ${t.title}${t.depends_on !== '[]' ? ` (needs ${t.depends_on})` : ''}${t.urgent && t.status === 'queued' ? ' (goes first)' : ''}${t.status === 'stopped' && t.line === HELD ? ' (handed in; its check is paused)' : ''}${t.status === 'checking' ? this.atCheck.has(t.id) ? ` (with the Reviewer for ${Math.round((Date.now() - this.atCheck.get(t.id)!.since) / 60_000)} minutes)` : ' (its check waits for usage)' : ''}`).join('\n') || 'No tasks yet.' },
       { name: 'get_task', description: 'Brief, review summaries and owner notes of one task.', schema: { id: z.number().int() },
         run: ({ id }) => { const t = mine(id); return JSON.stringify({ title: t.title, agent: t.kind ?? t.role, status: t.status, brief: t.brief, error: t.error,
           versions: db.all<Review>('SELECT * FROM reviews WHERE task_id=? ORDER BY id', id).map((r) => ({ version: r.version, status: r.status, summary: r.summary, details: r.details || undefined, ownerNote: r.note, makersNotes: r.method })) }, null, 1); } },
@@ -1222,14 +1229,42 @@ export class Engine extends EventEmitter {
     this.setTask(taskId, { status: 'review', line: 'Ready for your review' }); this.event(this.task(taskId), 'reviewer', report);
     if (JSON.parse(this.task(taskId).inbox).length) this.setTask(taskId, { status: 'queued', line: 'Waiting for a free agent' }); // somebody wrote to the agent meanwhile, so it goes on first
   }
-  private startCheck(taskId: number) { this.starting.add(taskId); this.check(taskId).catch((e) => { if (this.task(taskId).status === 'checking') this.toOwner(taskId, `The Reviewer could not check this version: ${e.message}`); }).finally(() => { this.starting.delete(taskId); const t = this.d.db.get<Task>('SELECT * FROM tasks WHERE id=?', taskId); if (t?.status === 'checking' && t.line === WAITS && !this.paused(this.now(this.settings.get().ai.reviewer, 'reviewer'))) return this.startCheck(taskId); if (t?.status === 'review') this.combine(t.game_id); this.tick(); }); }
+  /** Ends in any case: when the Reviewer goes silent, its check starts again once, and after that the owner decides without it. */
+  private startCheck(taskId: number, tries = 0) {
+    const w = this.watch, status = () => this.d.db.get<Task>('SELECT * FROM tasks WHERE id=?', taskId);
+    let give = (_: 'quiet' | 'long' | 'again' | 'ended') => {}; const given = new Promise<'quiet' | 'long' | 'again' | 'ended'>((ok) => { give = ok; });
+    const k: Look = { since: Date.now(), quiet: 0, all: 0, ending: 0, over: false, give: (why) => { if (k.over) return; k.over = true; const l = this.live.get(taskId); if (l?.look === k) { this.live.delete(taskId); l.handle.stop(); } give(why); } };
+    const watch = setInterval(() => {
+      k.quiet += w.every; k.all += w.every; if (k.skipped || status()?.status !== 'checking') k.ending += w.every;
+      if (k.ending >= w.stop) k.give('ended'); else if (!k.ending && k.quiet >= w.quiet) k.give('quiet'); else if (!k.ending && k.all >= w.all) k.give('long');
+    }, w.every); watch.unref(); k.watch = watch;
+    this.atCheck.set(taskId, k); this.starting.add(taskId); let next = -1;
+    Promise.race([this.check(taskId, k), given]).then((why) => {
+      if (!why || status()?.status !== 'checking') return;
+      if (why === 'again') next = 0; else if (why === 'quiet' && !tries) next = 1;
+      if (next >= 0) return this.setTask(taskId, { line: next ? 'The Reviewer went silent, so its check starts again' : 'The check starts again' });
+      this.toOwner(taskId, why === 'ended' ? 'You skipped the check, so the Reviewer has not looked at this version.' : why === 'long' ? `The Reviewer did not finish checking this version within ${Math.round(w.all / 60_000)} minutes, so the app stopped it.` : 'The Reviewer did not finish checking this version: it went silent twice, so the app stopped it.');
+    }).catch((e) => { if (status()?.status === 'checking') this.toOwner(taskId, `The Reviewer could not check this version: ${e.message}`); }).finally(() => {
+      clearInterval(watch); this.atCheck.delete(taskId); this.starting.delete(taskId); const t = status();
+      if (t?.status === 'checking' && next >= 0) { if (next) this.event(t, 'problem', `Nothing came from the Reviewer for ${Math.round(w.quiet / 60_000)} minutes, so the app stopped it and starts the check again`); return this.startCheck(taskId, next); }
+      if (t?.status === 'checking' && t.line === WAITS && !this.paused(this.now(this.settings.get().ai.reviewer, 'reviewer'))) return this.startCheck(taskId); if (t?.status === 'review') this.combine(t.game_id); this.tick();
+    });
+  }
+  /** Starts a check that hangs again, or has the Reviewer look at a version that reached the owner without a finished check. */
+  recheck(taskId: number) {
+    const t = this.task(taskId), k = this.atCheck.get(taskId); if (!this.settings.get().review) throw new UserError('The Reviewer is turned off in Settings');
+    if (t.status === 'checking' && k) { this.event(t, 'orchestrator', 'Had the check started again'); return k.give('again'); }
+    if (t.status === 'checking') throw new UserError('Its check waits until the usage is back, and then starts by itself');
+    if (t.status !== 'review' || this.latest(taskId)?.status !== 'pending' || this.live.has(taskId) || this.starting.has(taskId)) throw new UserError(t.status === 'stopped' && t.line === HELD ? 'Its check is paused. Resume the task to go on with it' : 'There is no version of it that the Reviewer could check now');
+    this.event(t, 'orchestrator', 'Sent it to the Reviewer again'); this.setTask(taskId, { status: 'checking', line: 'The Reviewer is about to look at it' }); this.startCheck(taskId);
+  }
   /** Looks at the version that was just handed in, then passes it on to the owner or returns it to its agent. */
-  private async check(taskId: number) {
+  private async check(taskId: number, k: Look) {
     const judge = this.now(this.settings.get().ai.reviewer, 'reviewer'); if (this.paused(judge)) return this.setTask(taskId, { line: WAITS });
     if (await this.bringIn(taskId) === 'back') return;
     const t = this.task(taskId), game = this.game(t.game_id), dir = this.dir(taskId), r = this.latest(taskId), { cfg, db } = this.d, joined: Joined | null = r.joined ? JSON.parse(r.joined) : null;
-    if (t.status !== 'checking') return;
-    const { provider, model, effort } = judge, files = await g.changes(dir, r.base, r.sha), again = await this.sincePassed(dir, r, files); if (this.task(taskId).status !== 'checking') return;
+    k.quiet = 0; if (k.over || t.status !== 'checking') return;
+    const { provider, model, effort } = judge, files = await g.changes(dir, r.base, r.sha), again = await this.sincePassed(dir, r, files); if (k.over || this.task(taskId).status !== 'checking') return;
     if (again && !again.look.length && !again.gone.length) return this.toOwner(taskId, again.passed.report); // the merge left its own files as they were
     const models = (again?.look ?? files).filter((f) => f.status !== 'D' && /\.glb$/i.test(f.path));
     const past = db.all<Review>('SELECT * FROM reviews WHERE task_id=? AND id<? AND note IS NOT NULL ORDER BY id', taskId, r.id);
@@ -1238,7 +1273,7 @@ export class Engine extends EventEmitter {
     const away = async () => { await blender?.close(); if (tab) await this.d.vf.closeTab(tab, keep).catch((e) => this.event(t, 'problem', `Could not put the Reviewer's Vertex Forge tab away: ${e.message}`)); rmSync(keep, { force: true }); };
     if (models.length && inBlender) { blender = this.blender(null); try { for (const [i, m] of models.entries()) await blender.call('open', { file: join(dir, m.path), add: i > 0 }); } catch (e) { await away(); throw e; } }
     else if (models.length) { this.vfPath(); tab = await this.d.vf.openTab(`Reviewer: ${t.title}`.slice(0, 40)); try { for (const m of models) await this.d.vf.importModel(tab, join(dir, m.path)); } catch (e) { await away(); throw e; } }
-    if (this.task(taskId).status !== 'checking') return away(); // denied or cancelled meanwhile
+    k.quiet = 0; if (k.over || this.task(taskId).status !== 'checking') return away(); // denied or cancelled meanwhile
     const shots = again && r.checked ? [] : pairs(r).flatMap((p) => p.shot ? [{ text: `${p.name}${p.on ? `, on a ${p.on}` : ''}${p.video ? `, a still from a video of ${p.seconds} seconds that the owner can play` : ''}`, file: join(cfg.dataDir, 'shots', p.shot) }] : (['before', 'after'] as const).map((k) => ({ text: `${p.name}, ${k}`, file: join(cfg.dataDir, 'shots', p[k]!) })));
     let verdict: { ok: boolean; report: string; fixes: string } | undefined, session: string | null = null; const startedAt = Date.now();
     this.event(t, 'reviewer', `Checking version ${r.version}${again ? ` after the merge, only ${short([...again.look.map((f) => f.path), ...again.gone])}` : ''}`); this.setTask(taskId, { line: again ? 'The Reviewer is looking at what the merge changed' : 'The Reviewer is looking at it' });
@@ -1249,18 +1284,18 @@ export class Engine extends EventEmitter {
       prompt: `===== What the agent was asked =====\n${this.brief(t, game, files.map((f) => f.path).join('\n')).replace('Files in the game now:', 'Files this work adds or changes:')}\n===== End =====\n\n${this.faults.get(taskId)?.words && this.faults.get(taskId)!.count ? `The app measured the map this work changes. Judge which of these are real, and read in its details what the agent says about them:\n${this.faults.get(taskId)!.words}\n\n` : ''}${notes.length ? `Earlier versions were sent back:\n${notes.map((x) => `- Version ${x.version}, by ${x.sent_back ? 'you' : x.note === OVERLAPPED ? 'the app' : 'the owner'}: ${x.note}${this.notePics(x, game.id).map((p) => `\n  A picture the owner added, open it with Read: ${p}`).join('')}`).join('\n')}\nCheck that those points are really fixed.\n\n` : ''}${joined ? `This version was joined with other approved work${from(joined)}, because both changed these files: ${joined.files.join(', ')}. That was done line by line by the app, and its agent may not have seen the result. ${again ? 'Look' : 'Read these files fully and look'} above all at whether both changes are complete there and work together: nothing lost, nothing defined or connected twice, no names or values that no longer match. Where both only added lines at the same spot, both were kept, so look for entries that are there twice or share a number.${this.purpose(joined)}\n` : ''}${again ? `${again.text}\n\n` : ''}Version ${r.version} is ready to check. The agent says:\n${r.summary}\n${r.details ? `\nIts details, folded away for the owner:\n${r.details}\n` : ''}\n${shots.length ? `Pictures from Studio. Those called before and after are taken from the same spot without and with the work. Open them with Read:\n${shots.map((s) => `- ${s.text}: ${s.file}`).join('\n')}\n\n` : ''}${returns >= MAX_RETURNS ? 'It has already gone back enough times, so it goes to the owner now whatever you find. Report honestly what is still wrong.' : ''}`,
       tools: [...(blender ? blenderTools(blender, dir, join(cfg.dataDir, 'work'), false) : []), ...(t.role === 'scripter' ? [luauTool(dir)] : []), { name: 'finish_check', description: 'Give your verdict.', schema: { ok: z.boolean().describe('true: ready for the owner. false: send it back to the agent'), report: z.string().max(1500).describe('For the owner, one to four plain sentences: what you checked and what is still not perfect'), fixes: z.string().max(5000).default('').describe('For the agent when ok is false: the list of what to fix, one "- " line each') },
         run: (a) => { if (!a.ok && !a.fixes.trim()) throw new Error('Say what to fix.'); verdict = a; return 'Thanks. End your turn now.'; } }],
-      onEvent: (e) => {
-        if (e.kind === 'session') session = e.id;
+      alive: () => { k.quiet = 0; }, onEvent: (e) => {
+        k.quiet = 0; if (e.kind === 'session') session = e.id; if (k.over) return;
         if (e.kind === 'tool') { const line = `Reviewer: ${describe(e.name, e.input ?? {}, dir)}`; this.event(t, 'step', line); if (this.task(taskId).status === 'checking') this.setTask(taskId, { line }); }
         else if (e.kind === 'problem') this.event(t, 'problem', e.text);
         else if (e.kind === 'image') this.event(t, 'look', 'The Reviewer looked at it', this.saveShot(taskId, e));
       },
     });
-    this.live.set(taskId, { handle, since: startedAt, checking: true }); this.changed(game.id);
-    const done = await handle.done; await away(); this.live.delete(taskId);
+    this.live.set(taskId, { handle, since: startedAt, checking: true, look: k }); this.changed(game.id);
+    const done = await handle.done; k.quiet = 0; await away(); if (this.live.get(taskId)?.look === k) this.live.delete(taskId);
     const now = this.task(taskId); this.setTask(taskId, { run_ms: now.run_ms + Date.now() - startedAt, check_cost: now.check_cost + this.used({ who: 'reviewer', name: 'Reviewer', session, game: game.id, task: taskId }, { provider, model, effort: t.careful ? atLeastXhigh(effort) : effort }, startedAt, done.used) });
     if (signedOutOf(done.error)) this.emit('signed-out', signedOutOf(done.error));
-    if (done.limit) this.usedUp(provider, done.limit); if (now.status !== 'checking') return;
+    if (done.limit) this.usedUp(provider, done.limit); if (k.over || now.status !== 'checking') return;
     if (done.limit && !verdict) { this.event(t, 'reviewer', `Your ${this.spent(provider)}, during the check. The Reviewer checks this version again with your other account, or when the usage is back.`); return this.setTask(taskId, { line: WAITS }); }
     if (verdict && !verdict.ok && returns < MAX_RETURNS) {
       db.update('reviews', r.id, { status: 'changes', note: verdict.fixes, report: verdict.report, sent_back: 1 });
@@ -1495,9 +1530,10 @@ export class Engine extends EventEmitter {
   }
   stop(taskId: number, by: 'owner' | 'orchestrator' = 'owner') {
     const t = this.task(taskId), l = this.live.get(taskId);
-    if (l) { const m = this.moving.get(taskId); if (m) Object.assign(m, { status: 'stopped', line: 'Stopped' }); l.handle.stop(); }
+    if (l) { const m = this.moving.get(taskId); if (m) Object.assign(m, { status: 'stopped', line: 'Stopped' }); if (l.look) l.look.skipped = true; l.handle.stop(); }
     else if (['queued', 'waiting'].includes(t.status)) this.setTask(taskId, { status: 'stopped', line: 'Stopped' });
     else if (t.status === 'checking' && t.line === WAITS) this.toOwner(taskId, 'You skipped the check, so the Reviewer has not looked at this version.');
+    else if (t.status === 'checking') this.atCheck.get(taskId)?.give('ended'); // still getting ready
     this.event(t, by, by === 'owner' ? 'Stopped by you' : 'Paused by the orchestrator');
   }
   /** A pause also holds work that is with the Reviewer: otherwise it could come back and start its agent again. */
@@ -1835,7 +1871,7 @@ export class Engine extends EventEmitter {
     if (this.rest.leads.length && soon(ai.orchestrator)) return false;
     return !this.d.db.all<Task>(`SELECT * FROM tasks WHERE status='queued' OR (status='checking' AND line=?)`, WAITS).some((t) => t.status === 'checking' ? soon(ai.reviewer) : (JSON.parse(t.depends_on) as number[]).every((x) => ['approved', 'unneeded'].includes(this.task(x).status)) && soon(this.maker(t).ai));
   }
-  shutdown() { clearInterval(this.alarm); clearInterval(this.lookOut); for (const t of this.later.values()) clearTimeout(t); void this.d.desk?.shutdown(); for (const h of [...this.lead.values(), ...this.studying(), ...[...this.live.values()].map((l) => l.handle)]) h.stop(); }
+  shutdown() { for (const k of this.atCheck.values()) clearInterval(k.watch); clearInterval(this.alarm); clearInterval(this.lookOut); for (const t of this.later.values()) clearTimeout(t); void this.d.desk?.shutdown(); for (const h of [...this.lead.values(), ...this.studying(), ...[...this.live.values()].map((l) => l.handle)]) h.stop(); }
 }
 
 /** The output repeats itself a lot. Same lines in a row become one, and only the latest part is kept. */

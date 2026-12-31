@@ -48,7 +48,7 @@ function connect(exe: string, env: Record<string, string | undefined>, on: { req
   });
   const call = <T = any>(method: string, params: object = {}) => new Promise<T>((ok, no) => { if (over) return no(new Error('Codex is closed')); const id = next++; waiting.set(id, { ok, no }); write({ id, method, params }); });
   return {
-    call, close: () => { over = true; p.stdin.end(); p.kill(); },
+    call, close: () => { if (over) return; over = true; for (const w of waiting.values()) w.no(new Error('Codex is closed')); waiting.clear(); p.stdin.end(); p.kill(); }, // whoever still waits for an answer would wait forever
     hello: async () => { await call('initialize', { clientInfo: { name: 'brick_foreman', title: 'Brick Foreman', version: '1' }, capabilities: { experimentalApi: true, requestAttestation: false } }); write({ method: 'initialized' }); },
   };
 }
@@ -112,7 +112,7 @@ export const codexRunner = (program: () => string | null, env: () => Record<stri
       conn = connect(exe, env(), {
         gone: (why) => finish(why),
         notify: (method, p) => {
-          if (p?.threadId && p.threadId !== thread) return;
+          if (p?.threadId && p.threadId !== thread) return; o.alive?.();
           if (method === 'thread/tokenUsage/updated') { const t = p.tokenUsage.total; if (t.outputTokens !== used?.output) next = true; used = { cost: null, input: t.inputTokens, cached: t.cachedInputTokens, output: t.outputTokens }; }
           if (method === 'turn/started') turn = p.turn.id;
           if (method === 'item/agentMessage/delta') o.onEvent({ kind: 'delta', text: p.delta });

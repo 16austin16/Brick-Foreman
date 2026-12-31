@@ -13,7 +13,7 @@ export type AgentEvent =
   | { kind: 'tool'; name: string; input: any } | { kind: 'problem'; text: string } | { kind: 'image'; data: string; mime: string };
 export interface RunOptions {
   cwd: string; prompt: string; resume?: string; system: string; model: string; maxTurns: number; files: string[]; /** Tokens: a conversation that gets longer than this goes on from a summary of its older part. Every step reads all of it again, so this is most of what a long task costs. */ window?: number;
-  tools: AppTool[]; mcp?: Record<string, McpServerConfig>; gate: Gate; hidden?: string[]; effort?: string; onEvent: (e: AgentEvent) => void;
+  tools: AppTool[]; mcp?: Record<string, McpServerConfig>; gate: Gate; hidden?: string[]; effort?: string; onEvent: (e: AgentEvent) => void; /** Anything at all came from it, also what is no event, such as thinking. */ alive?: () => void;
   /** What to tell it when few steps are left, once in good time and once right before the end. Nothing is said when this gives nothing. */
   nearEnd?: (left: number, last: boolean) => string;
 }
@@ -130,6 +130,7 @@ export const claudeRunner = (program: ClaudeProgram): Runner => (o) => {
         },
       });
       for await (const m of q) {
+        o.alive?.();
         if (m.type === 'system' && m.subtype === 'init') {
           o.onEvent({ kind: 'session', id: m.session_id });
           for (const s of m.mcp_servers) if (s.status === 'failed') o.onEvent({ kind: 'problem', text: `Could not connect to ${s.name}` });
