@@ -24,4 +24,4 @@ Run these in this folder.
    - Discord: discord.com/developers/applications > New Application > OAuth2. Redirect: `<address>/signin/discord/callback`
 6. Store what they give you, one at a time. Wrangler asks for the value, so it is never in a file: `npx wrangler secret put GITHUB_CLIENT_ID`, then `GITHUB_CLIENT_SECRET`, `DISCORD_CLIENT_ID` and `DISCORD_CLIENT_SECRET`.
 7. The app uses this project's service unless you put `"shareUrl": "<address>"` in `config.json`; `""` turns all of it off. Start the app again after that. The buttons are under Settings > Accounts.
-8. To approve uploads yourself: `npx wrangler secret put ADMINS`, with your account number, like `github:123`. After signing in once it is in the `users` table.
+8. To approve uploads yourself: `npx wrangler secret put ADMINS`, with your account number, like `github:123`. After signing in once it is in the `users` table. Admins have no limit on how many things they share; the largest file sizes and the 9 GB for everything together still count.

@@ -10,6 +10,8 @@ export class Refused extends Error { status: number; constructor(message: string
 
 const MB = 1024 * 1024, DAY = 86_400_000;
 export const LIMITS = { glb: 20 * MB, source: 60 * MB, picture: 6 * MB, texture: 10 * MB, share: 90 * MB, waiting: 5, perDay: 20, /** For friends: people for one thing, people in a day, and MB of one maker at the same time. */ people: 20, sends: 60, direct: 500 * MB, /** Stays under the 10 GB that Cloudflare gives for free. */ all: 9 * 1024 * MB };
+/** How much a person may share. Admins look at uploads anyway, so for them only the size of a file and the space there is count. */
+const allowed = (admin: boolean) => admin ? { waiting: 1e6, perDay: 1e6, people: 1e6, sends: 1e6, direct: LIMITS.all } : LIMITS;
 const NAME = /^(?:model\.glb|source\.(?:vforge|blend)|picture-[1-8]\.(?:png|jpg)|texture-(?:[1-9]|1\d|20)\.(?:png|jpg))$/, ID = /^[a-f0-9]{24}$/;
 const TYPES: Record<string, string> = { glb: 'model/gltf-binary', png: 'image/png', jpg: 'image/jpeg' };
 const ext = (n: string) => n.split('.').pop()!, sort = (n: string) => n === 'model.glb' ? 'glb' : n.split(/[.-]/)[0] as 'source' | 'picture' | 'texture';
@@ -60,8 +62,8 @@ async function looksRight(env: Env, key: string, f: FileInfo) {
 
 const shown = (s: Share & { by?: string; by_way?: string }, mine = false) => ({ id: s.id, kind: s.kind, name: s.name, about: s.about, guide: s.guide, ...JSON.parse(s.extra), files: (JSON.parse(s.files) as FileInfo[]).map(({ name, size, sha256, as }) => ({ name, size, sha256, as })), bytes: s.bytes, status: s.status, note: s.note, created: s.created, decided: s.decided, ...(mine ? { ref: s.ref, direct: !!s.direct } : {}), ...(s.by !== undefined ? { by: s.by, way: s.by_way } : {}) });
 
-async function create(env: Env, user: User, req: Request) {
-  const b: any = await req.json().catch(() => null), { kind, files, bytes } = announced(b), direct = b.direct === true ? 1 : 0, now = Date.now(), id = [...crypto.getRandomValues(new Uint8Array(12))].map((x) => x.toString(16).padStart(2, '0')).join('');
+async function create(env: Env, user: User, req: Request, admin: boolean) {
+  const most = allowed(admin), b: any = await req.json().catch(() => null), { kind, files, bytes } = announced(b), direct = b.direct === true ? 1 : 0, now = Date.now(), id = [...crypto.getRandomValues(new Uint8Array(12))].map((x) => x.toString(16).padStart(2, '0')).join('');
   const roles = kind === 'style' ? ['modeler', 'scripter'].filter((r) => Array.isArray(b.roles) && b.roles.includes(r)) : [];
   const row = [id, user.id, words(b.ref, 200, 'The item', true), kind, words(b.name, 80, 'The name', true), words(b.about, 2000, 'The description'), words(b.guide, 20_000, 'How it is made', kind === 'style'), JSON.stringify(kind === 'style' ? { roles: roles.length ? roles : ['modeler'], careful: b.careful === true } : { file: words(b.file, 80, 'The name of the model', true).replace(/[^\w .-]/g, '_'), tags: tags(b.tags) }), JSON.stringify(files), bytes, now, direct];
   // Uploads that were never finished make room again.
@@ -71,12 +73,13 @@ async function create(env: Env, user: User, req: Request) {
     WHERE (SELECT count(*) FROM shares WHERE user_id=?2 AND status IN ('uploading','pending')) < ?13 AND (SELECT count(*) FROM shares WHERE user_id=?2 AND created>?14) < ?15
       AND (SELECT coalesce(sum(bytes),0) FROM shares WHERE status IN ('uploading','pending','approved','direct')) + ?10 <= ?16 AND (?12=0 OR (SELECT coalesce(sum(bytes),0) FROM shares WHERE user_id=?2 AND direct=1 AND status IN ('uploading','direct')) + ?10 <= ?17)
       AND NOT EXISTS (SELECT 1 FROM shares WHERE user_id=?2 AND ref=?3 AND direct=?12 AND status IN ('pending','approved','direct'))`)
-    .bind(...row, LIMITS.waiting, now - DAY, LIMITS.perDay, LIMITS.all, LIMITS.direct).run();
+    .bind(...row, most.waiting, now - DAY, most.perDay, LIMITS.all, most.direct).run();
   if (!r.meta.changes) {
     if (await env.DB.prepare(`SELECT 1 FROM shares WHERE user_id=? AND ref=? AND direct=? AND status IN ('pending','approved','direct')`).bind(user.id, row[2], direct).first()) throw new Refused('You already shared this. Take it back first if you want to share a new version.');
-    const own = await env.DB.prepare(`SELECT coalesce(sum(bytes),0) n FROM shares WHERE user_id=? AND direct=1 AND status IN ('uploading','direct')`).bind(user.id).first<{ n: number }>(); if (direct && own!.n + bytes > LIMITS.direct) throw new Refused(`You can have ${LIMITS.direct / MB} MB shared with friends at the same time. Stop sharing something first.`, 429);
+    const all = await env.DB.prepare(`SELECT coalesce(sum(bytes),0) n FROM shares WHERE status IN ('uploading','pending','approved','direct')`).first<{ n: number }>(); if (all!.n + bytes > LIMITS.all) throw new Refused('There is no space left for shared things. Something has to be taken back or taken down first.', 429);
+    const own = await env.DB.prepare(`SELECT coalesce(sum(bytes),0) n FROM shares WHERE user_id=? AND direct=1 AND status IN ('uploading','direct')`).bind(user.id).first<{ n: number }>(); if (direct && own!.n + bytes > most.direct) throw new Refused(`You can have ${most.direct / MB} MB shared with friends at the same time. Stop sharing something first.`, 429);
     const n = await env.DB.prepare(`SELECT count(*) n FROM shares WHERE user_id=? AND status IN ('uploading','pending')`).bind(user.id).first<{ n: number }>();
-    throw new Refused(n!.n >= LIMITS.waiting ? `You have ${LIMITS.waiting} things waiting for approval. Share more after an admin has looked at them.` : 'Sharing is full for today. Try again tomorrow.', 429);
+    throw new Refused(n!.n >= most.waiting ? `You have ${most.waiting} things waiting for approval. Share more after an admin has looked at them.` : `You can share ${most.perDay} things in a day. Try again tomorrow.`, 429);
   }
   return { id };
 }
@@ -89,18 +92,19 @@ async function put(env: Env, user: User, s: Share, name: string, req: Request) {
   if (!await looksRight(env, key, f)) { await env.PENDING.delete(key); throw new Refused(`${name} is not a file that can be shared`); }
   return {};
 }
-async function finish(env: Env, user: User, s: Share, req: Request) {
+async function finish(env: Env, user: User, s: Share, req: Request, admin: boolean) {
   if (s.user_id !== user.id || s.status !== 'uploading') throw new Refused('Not found', 404);
   for (const f of JSON.parse(s.files) as FileInfo[]) if ((await env.PENDING.head(`${s.id}/${f.name}`))?.size !== f.size) throw new Refused('Not all files have arrived. Try again.');
-  if (s.direct) { const b: any = await req.json().catch(() => null); await send(env, user, s, b?.person); }
+  if (s.direct) { const b: any = await req.json().catch(() => null); await send(env, user, s, b?.person, admin); }
   await env.DB.prepare(`UPDATE shares SET status=? WHERE id=? AND status='uploading'`).bind(s.direct ? 'direct' : 'pending', s.id).run(); return {};
 }
 /** Gives one person something. Whoever blocked the maker looks the same as somebody who is not here. */
-async function send(env: Env, user: User, s: Share, person: unknown) {
+async function send(env: Env, user: User, s: Share, person: unknown, admin: boolean) {
+  const most = allowed(admin);
   if (!Number.isInteger(person) || !await env.DB.prepare('SELECT 1 FROM users u WHERE u.id=? AND u.id<>? AND u.banned=0 AND NOT EXISTS (SELECT 1 FROM blocks WHERE user_id=u.id AND blocked=?)').bind(person, user.id, user.id).first()) throw new Refused('This person is not here any more', 404);
   if (await env.DB.prepare('SELECT 1 FROM sent WHERE share_id=? AND user_id=?').bind(s.id, person).first()) return;
   const now = Date.now(), r = await env.DB.prepare('INSERT OR IGNORE INTO sent(share_id, user_id, created) SELECT ?1,?2,?3 WHERE (SELECT count(*) FROM sent WHERE share_id=?1) < ?4 AND (SELECT count(*) FROM sent x JOIN shares s ON s.id=x.share_id WHERE s.user_id=?5 AND x.created>?6) < ?7')
-    .bind(s.id, person, now, LIMITS.people, user.id, now - DAY, LIMITS.sends).run(); if (!r.meta.changes) throw new Refused(`One thing can be shared with ${LIMITS.people} people, and ${LIMITS.sends} times in a day.`, 429);
+    .bind(s.id, person, now, most.people, user.id, now - DAY, most.sends).run(); if (!r.meta.changes) throw new Refused(`One thing can be shared with ${most.people} people, and you can share with friends ${most.sends} times in a day.`, 429);
 }
 const wipe = async (env: Env, s: Share) => { await env.DB.batch(['sent', 'reports'].map((t) => env.DB.prepare(`DELETE FROM ${t} WHERE share_id=?`).bind(s.id))); await clear(env.PENDING, s); await clear(env.MODELS, s); };
 const given = (env: Env, user: User, s: Share) => env.DB.prepare('SELECT 1 FROM sent WHERE share_id=? AND user_id=?').bind(s.id, user.id).first(), reported = (env: Env, s: Share) => env.DB.prepare('SELECT 1 FROM reports WHERE share_id=?').bind(s.id).first();
@@ -156,21 +160,21 @@ const SEEN = `SELECT s.*, u.name by, u.provider by_way FROM shares s JOIN users 
 /** Everything under /shares. user is signed in; admin says whether they may decide. */
 export async function shares(env: Env, req: Request, url: URL, user: User, admin: boolean): Promise<unknown> {
   const at = `${req.method} ${url.pathname}`;
-  if (at === 'POST /shares') return create(env, user, req);
+  if (at === 'POST /shares') return create(env, user, req, admin);
   if (at === 'GET /shares/mine') {
-    const list = (await env.DB.prepare(`SELECT * FROM shares WHERE user_id=? AND status<>'uploading' ORDER BY created DESC LIMIT 200`).bind(user.id).all<Share>()).results, to = (await env.DB.prepare(`SELECT x.share_id, u.id, u.name, u.handle, u.provider way FROM sent x JOIN shares s ON s.id=x.share_id JOIN users u ON u.id=x.user_id WHERE s.user_id=? ORDER BY x.created`).bind(user.id).all<Person & { share_id: string }>()).results;
+    const list = (await env.DB.prepare(`SELECT * FROM shares WHERE user_id=? AND status<>'uploading' ORDER BY created DESC LIMIT 1000`).bind(user.id).all<Share>()).results, to = (await env.DB.prepare(`SELECT x.share_id, u.id, u.name, u.handle, u.provider way FROM sent x JOIN shares s ON s.id=x.share_id JOIN users u ON u.id=x.user_id WHERE s.user_id=? ORDER BY x.created`).bind(user.id).all<Person & { share_id: string }>()).results;
     return { items: list.map((s) => ({ ...shown(s, true), ...(s.direct ? { to: to.filter((x) => x.share_id === s.id).map(({ share_id: _, ...p }) => p) } : {}) })) };
   }
   if (at === 'GET /shares/with-me') return { items: (await env.DB.prepare(`${SEEN} JOIN sent x ON x.share_id=s.id WHERE x.user_id=? AND s.status='direct' AND u.banned=0 ORDER BY x.created DESC LIMIT 200`).bind(user.id).all<Share & { by: string; by_way: string }>()).results.map((s) => ({ ...shown(s), note: '' })) };
   if (at === 'GET /shares/reported') { if (!admin) throw new Refused('Only for admins', 403); const list = (await env.DB.prepare(`${SEEN} WHERE s.status IN ('approved','direct') AND EXISTS (SELECT 1 FROM reports WHERE share_id=s.id) LIMIT 100`).all<Share & { by: string; by_way: string }>()).results, why = list.length ? (await env.DB.prepare(`SELECT r.share_id, r.note, u.name by FROM reports r JOIN users u ON u.id=r.user_id WHERE r.share_id IN (${some(list.length)}) ORDER BY r.created`).bind(...list.map((s) => s.id)).all<{ share_id: string; note: string; by: string }>()).results : []; return { items: list.map((s) => ({ ...shown(s), reports: why.filter((x) => x.share_id === s.id).map(({ note, by }) => ({ note, by })) })) }; }
-  if (at === 'GET /shares/waiting' || at === 'GET /shares/approved') { if (!admin) throw new Refused('Only for admins', 403); return { items: (await env.DB.prepare(`SELECT s.*, u.name by, u.provider by_way FROM shares s JOIN users u ON u.id=s.user_id WHERE s.status=? ORDER BY ${at.endsWith('waiting') ? 's.created' : 's.decided DESC'} LIMIT 200`).bind(at.endsWith('waiting') ? 'pending' : 'approved').all<Share & { by: string; by_way: string }>()).results.map((s) => shown(s)) }; }
+  if (at === 'GET /shares/waiting' || at === 'GET /shares/approved') { if (!admin) throw new Refused('Only for admins', 403); return { items: (await env.DB.prepare(`SELECT s.*, u.name by, u.provider by_way FROM shares s JOIN users u ON u.id=s.user_id WHERE s.status=? ORDER BY ${at.endsWith('waiting') ? 's.created' : 's.decided DESC'} LIMIT 1000`).bind(at.endsWith('waiting') ? 'pending' : 'approved').all<Share & { by: string; by_way: string }>()).results.map((s) => shown(s)) }; }
   const [, id, rest, name] = url.pathname.match(/^\/shares\/([^/]+)(?:\/(done|verdict|files|people|with-me|block|report)(?:\/([^/]+))?)?$/) ?? []; const s = id && ID.test(id) ? await get(env, id) : null; if (!s) throw new Refused('Not found', 404);
   if (req.method === 'PUT' && rest === 'files' && name) return put(env, user, s, name, req);
-  if (req.method === 'POST' && rest === 'done' && !name) return finish(env, user, s, req);
+  if (req.method === 'POST' && rest === 'done' && !name) return finish(env, user, s, req, admin);
   if (req.method === 'DELETE' && !rest) return takeBack(env, user, s);
   if (req.method === 'POST' && rest === 'verdict' && !name) { if (!admin) throw new Refused('Only for admins', 403); return decide(env, user, s, req); }
   if (rest === 'people' && s.user_id === user.id && s.status === 'direct') {
-    if (req.method === 'POST' && !name) { const b: any = await req.json().catch(() => null); await send(env, user, s, b?.person); return {}; }
+    if (req.method === 'POST' && !name) { const b: any = await req.json().catch(() => null); await send(env, user, s, b?.person, admin); return {}; }
     if (req.method === 'DELETE' && name && /^\d{1,12}$/.test(name)) { await env.DB.prepare('DELETE FROM sent WHERE share_id=? AND user_id=?').bind(s.id, Number(name)).run(); if (!await env.DB.prepare('SELECT 1 FROM sent WHERE share_id=?').bind(s.id).first()) await takeBack(env, user, s); return {}; }
   }
   if (req.method === 'POST' && rest === 'report' && !name && s.user_id !== user.id && (s.status === 'approved' || (s.status === 'direct' && await given(env, user, s)))) { const b: any = await req.json().catch(() => null), note = words(b?.note ?? '', 500, 'What is wrong', true); await env.DB.prepare('INSERT INTO reports(share_id, user_id, note, created) VALUES(?,?,?,?) ON CONFLICT DO UPDATE SET note=excluded.note').bind(s.id, user.id, note, Date.now()).run(); return {}; }

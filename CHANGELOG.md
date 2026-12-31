@@ -1,5 +1,10 @@
 # What's new
 
+## Next version
+
+**Better**
+- Admins of the sharing service can share as much as they like. For everyone else the limits stay as they were.
+
 ## 0.1.0 beta 6, 30 December 2026
 
 **New**
