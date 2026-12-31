@@ -1,15 +1,23 @@
 import { execFile, spawn } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 // Identity and settings are passed per call, so the user's own git config is neither needed nor changed.
 const BASE = ['-c', 'user.name=Brick Foreman', '-c', 'user.email=game-maker@localhost', '-c', 'core.autocrlf=false',
   '-c', 'core.longpaths=true', '-c', 'core.quotepath=false', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null',
   '-c', 'core.fsyncMethod=batch']; // thousands of new files are made safe on disk together, not one by one
 
+/** Project files of the modeling programs. They are most of a game's size, and only a Modeler opens them. */
+export const EDITABLE = /\.(vforge|blend)$/i;
+/** The list of a copy that leaves files out, or null for a full one and for the game itself. It is this copy's own, so the settings of the game's git stay as they are. */
+function thinList(dir: string): string | null {
+  try { const m = /^gitdir: (.+)$/m.exec(readFileSync(join(dir, '.git'), 'utf8')), f = m && join(resolve(dir, m[1].trim()), 'info', 'sparse-checkout'); return f && existsSync(f) ? f : null; } catch { return null; } // the game's own .git is a folder
+}
+export const isThin = (dir: string) => !!thinList(dir);
+const SPARSE = ['-c', 'core.sparseCheckout=true'];
 export function git(cwd: string, ...args: string[]): Promise<string> {
-  return new Promise((ok, no) => execFile('git', [...BASE, ...args], { cwd, maxBuffer: 64e6, windowsHide: true }, (e, out, err) =>
+  return new Promise((ok, no) => execFile('git', [...BASE, ...(isThin(cwd) ? SPARSE : []), ...args], { cwd, maxBuffer: 64e6, windowsHide: true }, (e, out, err) =>
     e ? no(new Error((err || out || e.message).trim())) : ok(out)));
 }
 /** Puts everything new into git, and says which file it is at. */
@@ -30,9 +38,17 @@ export async function initRepo(cwd: string) {
   await git(cwd, 'add', '-A');
   await git(cwd, 'commit', '-m', 'New game');
 }
-export async function addWorktree(repo: string, dir: string, taskId: number) {
-  await git(repo, 'worktree', 'add', '-b', branchOf(taskId), dir, 'main');
+/** thin: without the project files of the modeling programs. They stay part of the history, so nothing is taken out of the game. */
+export async function addWorktree(repo: string, dir: string, taskId: number, thin = false) {
+  const [, a, b] = /(\d+)\.(\d+)/.exec(thin ? await git(repo, '--version') : '') ?? []; if (!thin || Number(a) * 100 + Number(b) < 237) return void await git(repo, 'worktree', 'add', '-b', branchOf(taskId), dir, 'main'); // an older git would not notice when such a file is written after all
+  await git(repo, 'worktree', 'add', '--no-checkout', '-b', branchOf(taskId), dir, 'main');
+  const list = resolve(dir, (await git(dir, 'rev-parse', '--git-path', 'info/sparse-checkout')).trim()); mkdirSync(dirname(list), { recursive: true }); writeFileSync(list, '/*\n!*.vforge\n!*.blend\n'); await git(dir, 'read-tree', '-m', '-u', 'HEAD');
 }
+/** Brings the left-out files into a copy after all. What was changed in it stays. */
+export async function fillWorktree(dir: string) {
+  const list = thinList(dir); if (!list) return; writeFileSync(list, '/*\n'); await git(dir, 'sparse-checkout', 'reapply'); rmSync(list, { force: true });
+}
+const anyway = (dir: string) => isThin(dir) ? ['--sparse'] : [];
 /** Remove the working copy. Work that was denied stays reachable under refs/denied/<id>, out of the branch list. */
 export async function dropWorktree(repo: string, dir: string, taskId: number, keepAs?: string) {
   if (keepAs) await git(repo, 'update-ref', `refs/denied/${taskId}`, keepAs);
@@ -45,7 +61,7 @@ export async function dropWorktree(repo: string, dir: string, taskId: number, ke
   await git(repo, 'branch', '-D', branchOf(taskId)).catch(() => {});
 }
 export async function commitAll(dir: string, message: string) {
-  await git(dir, 'add', '-A');
+  await git(dir, 'add', '-A', ...anyway(dir));
   if ((await git(dir, 'status', '--porcelain')).trim()) await git(dir, 'commit', '-m', message);
   return head(dir);
 }
@@ -101,10 +117,10 @@ export function keepBoth(text: string): { text: string; left: boolean } {
 export async function joinIn(dir: string, main: string, shared: string[], isWhole: (f: string) => boolean): Promise<{ open: string[]; whole: string[]; both: string[] } | null> {
   const message = 'Bring in the approved game', was = await head(dir), m = await mergeInto(dir, main, message, true); if (!m.ok && !m.conflict) return null;
   const list = async () => (await git(dir, 'diff', '--name-only', '--diff-filter=U', '-z')).split('\0').filter(Boolean), at = (sha: string, f: string) => git(dir, 'rev-parse', `${sha}:${f}`).catch(() => ''), whole: string[] = [], both: string[] = [];
-  for (const f of shared.filter(isWhole)) { const mine = await at(was, f); if (mine === await at(main, f)) continue; whole.push(f); if (mine) await git(dir, 'checkout', was, '--', f); else await git(dir, 'rm', '-f', '--quiet', '--', f).catch(() => {}); }
+  for (const f of shared.filter(isWhole)) { const mine = await at(was, f); if (mine === await at(main, f)) continue; whole.push(f); if (mine) await git(dir, 'checkout', '--ignore-skip-worktree-bits', was, '--', f); else await git(dir, 'rm', '-f', '--quiet', ...anyway(dir), '--', f).catch(() => {}); }
   for (const f of m.ok ? [] : await list()) {
     if ((await git(dir, 'ls-files', '-u', '--', f)).trim().split('\n').length !== 3) continue; await git(dir, 'checkout', '--conflict=diff3', '--', f); const file = join(dir, f), text = readFileSync(file, 'latin1'), now = keepBoth(text); // latin1 keeps every byte as it is
-    if (now.text !== text) { writeFileSync(file, now.text, 'latin1'); both.push(f); } if (!now.left && now.text !== text) await git(dir, 'add', '--', f);
+    if (now.text !== text) { writeFileSync(file, now.text, 'latin1'); both.push(f); } if (!now.left && now.text !== text) await git(dir, 'add', ...anyway(dir), '--', f);
   }
   const open = await list(); if (!open.length && (!m.ok || whole.length)) await git(dir, 'commit', '--no-verify', ...(m.ok ? ['--amend'] : []), '-m', message); return { open, whole, both };
 }

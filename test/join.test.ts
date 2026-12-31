@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
@@ -28,4 +28,18 @@ test('saves, maps and models are never half of one and half of the other', async
 });
 test('what a copy touched is known, saved or not', async () => {
   const x = await both('touched', { 'a.txt': 'a\n', 'b.txt': 'b\n' }, { 'a.txt': 'x\n' }, { 'b.txt': 'y\n' }); put(x.dir, { 'c.txt': 'c\n', 'a.txt': 'z\n' }); assert.deepEqual((await g.touchedIn(x.dir)).sort(), ['a.txt', 'b.txt', 'c.txt']); assert.deepEqual(x.shared.files, []);
+});
+test('a copy without the project files of the modeling programs loses none of them, and can get them back', async () => {
+  const repo = join(root, 'thin'), dir = join(root, 'thin-copy'), at = (f: string) => existsSync(join(dir, f)), read = (f: string) => readFileSync(join(dir, f), 'utf8'), kept = async (sha: string) => (await g.git(repo, 'ls-tree', '-r', '--name-only', sha)).trim().split('\n'); mkdirSync(repo);
+  put(repo, { 'S.luau': 's\n', 'Assets/Source/Car.vforge': 'car\n', 'Assets/Source/Van.vforge': 'van\n', 'Assets/Source/Bus.blend': 'bus\n', 'Assets/Source/paint.png': 'p\n' }); await g.initRepo(repo); const config = readFileSync(join(repo, '.git', 'config'), 'utf8');
+  await g.addWorktree(repo, dir, 3, true); assert.deepEqual([at('S.luau'), at('Assets/Source/paint.png'), at('Assets/Source/Car.vforge'), at('Assets/Source/Bus.blend'), g.isThin(dir), g.isThin(repo)], [true, true, false, false, true, false]); assert.equal(await g.git(dir, 'status', '--porcelain'), '');
+  // Work handed in from it changes only what the agent changed.
+  put(dir, { 'S.luau': 'mine\n' }); let sha = await g.commitAll(dir, 'Mine'); assert.deepEqual(await g.changes(repo, 'main', sha), [{ status: 'M', path: 'S.luau' }]); assert.ok((await kept(sha)).includes('Assets/Source/Car.vforge')); assert.deepEqual(await g.touchedIn(dir), ['S.luau']);
+  // Approved work with new project files comes in without a fuss, also when this copy wrote one of them itself.
+  put(repo, { 'Assets/Source/Car.vforge': 'car 2\n', 'Assets/Source/New.vforge': 'new\n', 'N.luau': 'n\n' }); await g.commitAll(repo, 'Approved: Cars (task 1, version 1)'); assert.deepEqual((await g.joinIn(dir, await g.head(repo), [], () => false))!.open, []); assert.deepEqual([at('N.luau'), at('Assets/Source/New.vforge')], [true, false]); assert.equal(await g.git(dir, 'show', 'HEAD:Assets/Source/Car.vforge'), 'car 2\n');
+  put(dir, { 'Assets/Source/Van.vforge': 'my van\n', 'Assets/Source/Mine.vforge': 'm\n' }); sha = await g.commitAll(dir, 'Models'); assert.deepEqual((await g.changes(repo, 'main', sha)).map((c) => c.path), ['Assets/Source/Mine.vforge', 'Assets/Source/Van.vforge', 'S.luau']);
+  put(repo, { 'Assets/Source/Van.vforge': 'their van\n' }); await g.commitAll(repo, 'Approved: Vans (task 2, version 1)'); const shared = await g.sharedWith(repo, sha), m = (await g.joinIn(dir, await g.head(repo), shared.files, (f) => g.EDITABLE.test(f)))!; assert.deepEqual([m.open, m.whole], [[], ['Assets/Source/Van.vforge']]); assert.equal(await g.git(dir, 'show', 'HEAD:Assets/Source/Van.vforge'), 'my van\n');
+  // A Modeler takes over: everything is there, and unfinished work stays.
+  put(dir, { 'S.luau': 'open\n' }); await g.fillWorktree(dir); assert.deepEqual([read('Assets/Source/Car.vforge'), read('Assets/Source/Bus.blend'), read('Assets/Source/New.vforge'), read('S.luau'), g.isThin(dir)], ['car 2\n', 'bus\n', 'new\n', 'open\n', false]); assert.equal(await g.git(dir, 'status', '--porcelain'), ' M S.luau\n'); await g.fillWorktree(dir);
+  assert.equal(readFileSync(join(repo, '.git', 'config'), 'utf8'), config, 'the settings of the game\'s git stay'); await g.dropWorktree(repo, dir, 3); assert.equal(existsSync(dir), false);
 });

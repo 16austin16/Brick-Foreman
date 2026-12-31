@@ -28,7 +28,7 @@ These are made while the app runs and are never committed: `data/` (database, lo
 
 ## How work gets into a game
 
-A game is a Rojo project with git history. Each task gets its own git worktree in `data/work`, so an agent never touches the real folder. Handing in makes a commit there. Approving merges it into `main`. Denied work is kept under `refs/denied/<task number>`. Every tool call of an agent passes `server/gate.ts`, which only lets it write in its own copy.
+A game is a Rojo project with git history. Each task gets its own git worktree in `data/work`, so an agent never touches the real folder. Copies for agents that do not model leave out `.vforge` and `.blend` files with a sparse checkout; `server/git.ts` passes that setting to each call, so the game's own git config stays as it is. Handing in makes a commit there. Approving merges it into `main`. Denied work is kept under `refs/denied/<task number>`. Every tool call of an agent passes `server/gate.ts`, which only lets it write in its own copy.
 
 ## Placing models
 

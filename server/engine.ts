@@ -846,7 +846,7 @@ export class Engine extends EventEmitter {
     const { db } = this.d, left = leftOut(game).length;
     const decisions = this.rules.list(game.id).map((x) => `- ${x.text}`).join('\n'), gone = this.rules.dropped(game.id, t.created).map((x) => `- ${x}`).join('\n');
     const denied = db.all<{ title: string; note: string }>(`SELECT t.title, r.note FROM reviews r JOIN tasks t ON t.id=r.task_id WHERE t.game_id=? AND r.status='denied' AND r.note<>'' ORDER BY r.id DESC LIMIT 8`, game.id).map((x) => `- ${x.title}: ${x.note}`).join('\n');
-    return `Game: ${game.name}\nYour project folder: ${this.dir(t.id)}\n${decisions ? `\nSettled about the game:\n${decisions}\n` : ''}${gone ? `\nThe owner removed these rules after this task was written. They no longer apply, also where the task repeats them:\n${gone}\n` : ''}${denied ? `\nThe owner turned these down before, with the reason:\n${denied}\n` : ''}\nFiles in the game now:\n${files}\n${left ? LEFT_OUT(left) : ''}\nTask ${t.id}: ${t.title}\n\n${t.brief}${this.styleText(t)}`;
+    return `Game: ${game.name}\nYour project folder: ${this.dir(t.id)}\n${decisions ? `\nSettled about the game:\n${decisions}\n` : ''}${gone ? `\nThe owner removed these rules after this task was written. They no longer apply, also where the task repeats them:\n${gone}\n` : ''}${denied ? `\nThe owner turned these down before, with the reason:\n${denied}\n` : ''}\nFiles in the game now:\n${files}\n${left ? LEFT_OUT(left) : ''}${g.isThin(this.dir(t.id)) ? '\nThe project files of the modeling programs (.vforge, .blend) are part of the game, but not in this folder, because only Modelers open them. They are not missing.\n' : ''}\nTask ${t.id}: ${t.title}\n\n${t.brief}${this.styleText(t)}`;
   }
   private taskStyles(t: Task) { return (JSON.parse(t.styles) as string[]).flatMap((id) => { try { return [this.styles.get(id)]; } catch { return []; } }); } // one may have been removed since
   private styleText(t: Task) {
@@ -867,11 +867,12 @@ export class Engine extends EventEmitter {
   private async startAgent(t: Task) {
     const game = this.game(t.game_id), dir = this.dir(t.id), { cfg, db } = this.d;
     if (!existsSync(dir)) {
-      await this.locked(game.id, async () => { await keepUp(game); await g.addWorktree(game.path, dir, t.id); });
+      await this.locked(game.id, async () => { await keepUp(game); await g.addWorktree(game.path, dir, t.id, t.role !== 'modeler'); });
       this.setTask(t.id, { base: await g.head(dir), session_id: null });
       t = this.task(t.id);
     }
-    const files = (await g.git(dir, 'ls-files')).trim().split('\n').slice(0, 250).join('\n');
+    if (t.role === 'modeler') await this.locked(game.id, () => g.fillWorktree(dir)); // another agent may have started it
+    const files = (await g.git(dir, 'ls-files')).trim().split('\n').filter((f) => t.role === 'modeler' || !g.EDITABLE.test(f)).slice(0, 250).join('\n');
     const who = this.maker(t), { provider, model, effort } = who.ai, resume = (t.provider ?? 'claude') === provider ? t.session_id : null;
     const mail: string[] = JSON.parse(t.inbox), notes: string[] = resume ? JSON.parse(t.notes || '[]') : [], inbox = notes.length ? [...notes, ...(mail.length ? mail : ['Continue where you left off.'])] : mail; // a new one reads the rules in its brief
     // Changed between Claude and Codex halfway, or its conversation is gone: the new agent starts from the files, the brief and what the owner said.

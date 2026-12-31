@@ -11,7 +11,7 @@ import { loadConfig } from '../server/config.ts';
 import { openDb, removedGames } from '../server/db.ts';
 import { Engine } from '../server/engine.ts';
 import { inside, makeGate } from '../server/gate.ts';
-import { git } from '../server/git.ts';
+import { git, isThin } from '../server/git.ts';
 import { CLAUDE_MODELS, openSettings } from '../server/settings.ts';
 import { roblox } from '../server/roblox.ts';
 import { gameImages } from '../server/images.ts';
@@ -526,7 +526,7 @@ test('a started task moves to another agent with its files, and never while it i
   x.engine.saveKind({ name: 'Painter', role: 'scripter', about: 'Paints', provider: 'claude', model: 'claude-haiku-5-5', effort: 'low', count: 1 });
   const a = x.add(id, 'A'); await wait(() => t(a).status === 'running' && existsSync(join(x.engine.dir(a), 'half.txt'))); await assert.rejects(tool('change_task', { id: a, agent: 'Painter' }), /move_task/); await assert.rejects(tool('move_task', { id: a, agent: 'scripter' }), /has this task already/); await assert.rejects(tool('move_task', { id: a, agent: 'pilot' }), /no agent "pilot"/);
   // It works: the old one is stopped, the new one goes on in the same folder with a conversation of its own.
-  mode = 'go'; assert.match(await tool('move_task', { id: a, agent: 'Painter', note: 'Make the door blue.' }), /Scripter is being stopped\. Painter then goes on/); await assert.rejects(tool('move_task', { id: a, agent: 'modeler' }), /handed over already/); await x.until(a, 'review'); assert.equal(t(a).kind, 'painter'); assert.equal(agents().length, 2);
+  mode = 'go'; assert.ok(isThin(x.engine.dir(a))); assert.match(await tool('move_task', { id: a, agent: 'Painter', note: 'Make the door blue.' }), /Scripter is being stopped\. Painter then goes on/); await assert.rejects(tool('move_task', { id: a, agent: 'modeler' }), /handed over already/); await x.until(a, 'review'); assert.equal(t(a).kind, 'painter'); assert.equal(agents().length, 2);
   const next = agents()[1]; assert.equal(next.model, 'claude-haiku-5-5'); assert.equal(next.cwd, agents()[0].cwd); assert.equal(next.resume ?? null, null); assert.match(next.system, /you are the Painter/); assert.match(next.prompt, /Another agent already worked on this[^]*Handed over from Scripter to Painter\. Make the door blue\.[^]*The door is half done/); assert.ok(existsSync(join(x.engine.dir(a), 'half.txt')));
   await assert.rejects(tool('move_task', { id: a, agent: 'scripter' }), /request_change first/);
   // Stopped: it stays so until it is resumed. The owner's Stop wins while it is being handed over.
@@ -876,6 +876,13 @@ test('a pause also holds work that is with the Reviewer, and resuming goes on wi
   assert.match(await tool('move_task', { id: a, agent: 'modeler' }).catch((e) => e.message), /waits for the owner/, 'a move that was refused is not remembered'); assert.equal((x.engine as any).moving.size, 0);
   // What was written to the agent during the pause is not passed over.
   x.engine.setSettings({ review: true }); slow = true; const c = x.add(id, 'C'); await wait(() => checks() === 5 && t(c).status === 'checking'); await tool('pause_agents', { ids: [c] }); x.db.update('tasks', c, { inbox: '["Make it blue"]' }); await wait(() => !x.engine.busy()); const n = makes(); x.engine.setSettings({ review: false }); await tool('resume_agents', { ids: [c] }); await wait(() => makes() === n + 1); assert.match(x.runs.at(-1)!.prompt, /Make it blue/); await x.until(c, 'review');
+});
+
+test('only a Modeler gets the project files of the modeling programs, also when it takes over a started task', async () => {
+  const x = setup(async (o, _use, stopped) => { if (!o.system.includes('orchestrator of')) await stopped; }), game = await x.engine.createGame('Thin'), id = game.id, wait = async (f: () => unknown) => { for (let i = 0; i < 300 && !f(); i++) await new Promise((r) => setTimeout(r, 20)); assert.ok(f()); };
+  const source = join(game.path, 'Assets', 'Source', 'Car.vforge'); mkdirSync(dirname(source), { recursive: true }); writeFileSync(source, 'car'); await git(game.path, 'add', '-A'); await git(game.path, 'commit', '-m', 'Car'); x.engine.chat(id, 'hi'); const tool = async (n: string, a: any = {}) => String(await x.runs[0].tools.find((t) => t.name === n)!.run(a));
+  const a = x.add(id, 'A'), run = () => x.runs.find((r) => r.cwd === x.engine.dir(a)), car = () => existsSync(join(x.engine.dir(a), 'Assets', 'Source', 'Car.vforge')); await wait(run); assert.deepEqual([isThin(x.engine.dir(a)), car()], [true, false]); assert.match(run()!.prompt, /They are not missing/); assert.doesNotMatch(run()!.prompt, /Car\.vforge/); writeFileSync(join(x.engine.dir(a), 'half.txt'), 'half');
+  await tool('move_task', { id: a, agent: 'modeler' }); await wait(() => !isThin(x.engine.dir(a)) && car()); assert.ok(existsSync(join(x.engine.dir(a), 'half.txt')));
 });
 
 test('a message to an agent whose check is paused does not lose the version it handed in', async () => {

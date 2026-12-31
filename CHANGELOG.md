@@ -2,6 +2,7 @@
 
 ## Next version
 
+- Agents that do not model get a much smaller copy of the game, without the Vertex Forge and Blender project files. Their tasks start sooner, and Windows Defender has less to check.
 - Fixed: when a check was paused and its agent then got a message, the task failed and its version could not be checked any more. Now that version goes to the Reviewer after all.
 
 ## 0.1.0 beta 5, 30 December 2026

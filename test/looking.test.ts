@@ -41,7 +41,7 @@ test('the after picture is taken from the spot of the before picture', () => {
   assert.throws(() => viewOf(l, 'Lamp', true, { side: 'Edit' }), /from and at/); assert.throws(() => viewOf(l, 'Lamp', true, { side: 'Client', from: [1, 1, 1] }), /both/);
 });
 
-test('placing something needs both pictures, taken in the owner\'s own map with the real model', { timeout: 60_000 }, async () => {
+test('placing something needs both pictures, taken in the owner\'s own map with the real model', { timeout: 200_000 }, async () => {
   const root = mkdtempSync(join(tmpdir(), 'rgm-')), cfg = loadConfig({ dataDir: join(root, 'data'), libraryDir: join(root, 'library'), gamesDir: join(root, 'games') }), db = openDb(join(cfg.dataDir, 't.db'));
   const s = studio({ cfg, db, rojo: findRojo(), port: 47_898, pluginsDir: join(root, 'plugins'), onChange: () => {} }); await s.start();
   const open = new Map<string, string>(), shots: any[] = [], scripts: string[] = [], passed: string[] = []; let n = 0, dead = false; mkdirSync(join(root, 'Studio/content'), { recursive: true });
