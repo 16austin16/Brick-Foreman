@@ -1,5 +1,5 @@
 // The notes from the game's own admin menu: read them, add one, tick them off, and hand them to the orchestrator.
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { api, useLoad, useStream, type State } from './api.ts';
 import type { NotesPage } from '../../server/notes.ts';
 import { PickBar, Tick, TickAll, usePicks, type Pick } from './pick.tsx';
@@ -29,16 +29,16 @@ function Add({ id, p, done }: { id: number; p: NotesPage; done: () => Promise<un
     {error && <p className="error" role="alert">{error}</p>}<div className="row"><button className="primary" disabled={busy || !text.trim()}>{busy ? 'Adding…' : 'Add note'}</button><span className="ok" role="status">{ok && 'Added.'}</span></div></form>;
 }
 
-export function NotesView({ s }: { s: State }) {
+export function NotesView({ s, head }: { s: State; /** Of the Admin page. */ head: ReactNode }) {
   const id = s.game.id, { data, error, reload } = useLoad<NotesPage>(() => api(`/games/${id}/notes`), id), [moving, setMoving] = useState(false), [all, setAll] = useState(false), [busy, setBusy] = useState(false), picks = usePicks(`notes-${id}`);
   useStream((k) => { if (k === 'open') reload(); }); // not on news about the key: looking checks the key, which is such news
   const again = async () => { setBusy(true); await reload(); setBusy(false); };
-  if (error) return <div className="scroll notes"><h1>Notes</h1><p className="error">{error}</p></div>;
-  if (!data) return <div className="scroll notes"><h1>Notes</h1><p className="muted" role="status">Reading the notes from Roblox…</p></div>;
-  if (!data.at || moving) return <div className="scroll notes"><h1>Notes</h1><Connect id={id} p={data} done={() => { setMoving(false); reload(); }} />{moving && <div className="row"><button onClick={() => setMoving(false)}>Cancel</button><button className="danger-quiet" onClick={async () => { await api(`/games/${id}/notes/connect`, { at: null }); setMoving(false); reload(); }}>Stop showing them here</button></div>}</div>;
+  if (error) return <div className="scroll notes">{head}<p className="error">{error}</p></div>;
+  if (!data) return <div className="scroll notes">{head}<p className="muted" role="status">Reading the notes from Roblox…</p></div>;
+  if (!data.at || moving) return <div className="scroll notes">{head}<Connect id={id} p={data} done={() => { setMoving(false); reload(); }} />{moving && <div className="row"><button onClick={() => setMoving(false)}>Cancel</button><button className="danger-quiet" onClick={async () => { await api(`/games/${id}/notes/connect`, { at: null }); setMoving(false); reload(); }}>Stop showing them here</button></div>}</div>;
   const open = data.notes.filter((n) => !n.done), shut = data.notes.filter((n) => n.done), shown = all ? shut : open, pick = (n: { key: string; text: string }): Pick => ({ id: n.key, name: n.text.length > 40 ? `${n.text.slice(0, 40)}…` : n.text });
   const ticked = data.notes.filter((n) => picks.now.on.has(n.key)), tick = (done: boolean) => async (keys: string[]) => { const r = await api<Failed>(`/games/${id}/notes/tick`, { keys, done }); await reload(); return r.failed; };
-  return <div className="scroll notes"><div className="lib-top"><h1>Notes</h1><div className="row"><button disabled={busy} onClick={again}>{busy ? 'Looking…' : 'Look again'}</button><button className="quiet" onClick={() => setMoving(true)}>Change where they are</button></div></div>
+  return <div className="scroll notes">{head}<div className="lib-top"><h2>Notes</h2><div className="row"><button disabled={busy} onClick={again}>{busy ? 'Looking…' : 'Look again'}</button><button className="quiet" onClick={() => setMoving(true)}>Change where they are</button></div></div>
     {data.problem ? <p className="error" role="alert">{data.problem}</p> : <><Add id={id} p={data} done={reload} />
       <div className="lib-top"><div className="seg" role="group" aria-label="Which notes"><button aria-pressed={!all} onClick={() => { picks.clear(); setAll(false); }}>To do ({open.length})</button><button aria-pressed={all} onClick={() => { picks.clear(); setAll(true); }}>Done ({shut.length})</button></div><TickAll picks={picks} list={shown.map(pick)} of={all ? 'done' : 'to do'} /></div>
       {shown.length ? <ul className="note-list">{shown.map((n) => <li key={n.key} className={picks.now.on.has(n.key) ? 'on' : ''}><Tick picks={picks} p={pick(n)} /><div><p>{n.text}</p><p className="muted small">{[n.at && day(n.at), n.place, !n.mine && 'From another admin', n.sent && `Sent to the orchestrator ${day(n.sent)}`].filter(Boolean).join(' · ')}</p></div></li>)}</ul> : <p className="muted">{all ? 'Nothing is ticked off yet.' : 'Nothing to do. New notes from your game show up here.'}</p>}

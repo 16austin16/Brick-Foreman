@@ -31,6 +31,8 @@ import type { PlanLimit } from './usage.ts';
 import { reminders } from './reminders.ts';
 import { hearsRestarts } from './restartnote.ts';
 import { gameNotes } from './notes.ts';
+import { adminControls } from './admin.ts';
+import { gameFeedback } from './feedback.ts';
 import { releases } from './releases.ts';
 import { powerOff } from './poweroff.ts';
 import { preload } from './preload.ts';
@@ -51,10 +53,12 @@ const draw = process.send && ((job: Drawing) => new Promise<Buffer>((ok, no) => 
 // A plan only: an API key costs money for every run, so nothing moves to one by itself.
 const standby = (p: Provider) => p === 'codex' ? accounts.codex.info().state === 'in' : accounts.claude.info().state === 'in' && !accounts.claude.info().payPerUse;
 const remind = reminders({ db, say: (id, text) => engine.tell(id, text), show: (title, body) => process.send?.({ note: { title, body } }), changed: () => send('reminders', {}) });
-const engine = new Engine({ remind, standby, paint: codexPainter(() => codexProgram(cfg.dataDir), () => codexEnv(cfg.dataDir)), cfg, db, desk, draw, photos: photoSearch(), plan: async (p) => (await planLimits(p))?.list ?? null, store: (id, fresh) => onRoblox.store(id, fresh), page: { read: (id) => onRoblox.page(id), picture: (id, url) => onRoblox.picture(id, url), planned: (id) => planned.get(id) }, online: (id, patience) => onRoblox.copy(id, patience), sell: (id, x) => onRoblox.sell(id, x), numbers: (id) => onRoblox.numbers(id), saved: (id, what) => onRoblox.read(id, what), entry: (id, what) => onRoblox.entry(id, what, true), save: (id, what, was, value) => onRoblox.write(id, what, was, value), sellIcon: (id, name) => onRoblox.addMade(id, name, true), runner: claudeRunner(() => accounts.claude.program()), codex: codexRunner(() => codexProgram(cfg.dataDir), () => codexEnv(cfg.dataDir)), trends: charts, vf: vertexForge(cfg.vertexForge.port, () => made3d.mcpServer()), vfServer: () => made3d.mcpServer(), get tests() { return studioSync.tests; }, blender: (keep) => { const exe = made3d.blender(); if (!exe) throw new Error('Blender was not found. Get it or choose its folder in Settings, then press Resume.'); return openBlender(exe, join(cfg.dataDir, 'tools'), keep); }, get rojo() { return made3d.rojo(); },
+const controls = adminControls({ db, folder: (id) => engine.game(id).path, publish: (id, topic, message) => onRoblox.broadcast(id, topic, message), player: (name) => onRoblox.player(name), changed: () => send('admin', {}) });
+const engine = new Engine({ remind, controls, standby, paint: codexPainter(() => codexProgram(cfg.dataDir), () => codexEnv(cfg.dataDir)), cfg, db, desk, draw, photos: photoSearch(), plan: async (p) => (await planLimits(p))?.list ?? null, store: (id, fresh) => onRoblox.store(id, fresh), page: { read: (id) => onRoblox.page(id), picture: (id, url) => onRoblox.picture(id, url), planned: (id) => planned.get(id) }, online: (id, patience) => onRoblox.copy(id, patience), sell: (id, x) => onRoblox.sell(id, x), numbers: (id) => onRoblox.numbers(id), saved: (id, what) => onRoblox.read(id, what), entry: (id, what) => onRoblox.entry(id, what, true), save: (id, what, was, value) => onRoblox.write(id, what, was, value), sellIcon: (id, name) => onRoblox.addMade(id, name, true), runner: claudeRunner(() => accounts.claude.program()), codex: codexRunner(() => codexProgram(cfg.dataDir), () => codexEnv(cfg.dataDir)), trends: charts, vf: vertexForge(cfg.vertexForge.port, () => made3d.mcpServer()), vfServer: () => made3d.mcpServer(), get tests() { return studioSync.tests; }, blender: (keep) => { const exe = made3d.blender(); if (!exe) throw new Error('Blender was not found. Get it or choose its folder in Settings, then press Resume.'); return openBlender(exe, join(cfg.dataDir, 'tools'), keep); }, get rojo() { return made3d.rojo(); },
   models: () => ({ claude: accounts.claude.info().state === 'in' ? claudeList : [], codex: accounts.codex.info().state === 'in' ? codexList : [] }) });
 
 const notes = gameNotes({ db, folder: (id) => engine.game(id).path, entry: (id, what, change) => onRoblox.entry(id, what, change), write: (id, what, was, value) => onRoblox.write(id, what, was, value), me: () => onRoblox.me(), tell: (id, text) => engine.chat(id, text) });
+const feedback = gameFeedback({ db, folder: (id) => engine.game(id).path, keys: (id, box, most) => onRoblox.keys(id, box, most), entry: (id, what, change) => onRoblox.entry(id, what, change), write: (id, what, was, value) => onRoblox.write(id, what, was, value), names: (ids) => onRoblox.names(ids), me: () => onRoblox.me() });
 
 const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.glb': 'model/gltf-binary', '.mp4': 'video/mp4' };
 const json = (res: ServerResponse, code: number, v: unknown) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(v)); };
@@ -228,6 +232,13 @@ const routes: [string, RegExp, Handler][] = [
   ['POST', /^\/api\/games\/(\d+)\/roblox\/sell$/, async (q, _r, id) => { const b = await body(q); return onRoblox.sell(id, b).catch((e) => { throw new UserError(e.message); }); }],
   ['POST', /^\/api\/games\/(\d+)\/roblox\/restart$/, async (q, _r, id) => { const b = await body(q); await wrapAsync(() => onRoblox.restart(id, { all: b.all === true, minutes: Number(b.minutes) || 0, message: b.message })); return {}; }],
   ['GET', /^\/api\/games\/(\d+)\/roblox\/restart-note$/, (_q, _r, id) => ({ shown: hearsRestarts(engine.game(id).path) })],
+  ['GET', /^\/api\/games\/(\d+)\/admin$/, (_q, _r, id) => { engine.game(id); return controls.look(id); }],
+  ['POST', /^\/api\/games\/(\d+)\/admin\/use$/, async (q, _r, id) => { const b = await body(q); engine.game(id); await wrapAsync(() => controls.use(id, b.control, b.button, b.values)); return {}; }],
+  ['GET', /^\/api\/games\/(\d+)\/feedback$/, (_q, _r, id) => wrapAsync(() => feedback.look(id))],
+  ['POST', /^\/api\/games\/(\d+)\/feedback\/(connect|reply|close)$/, async (q, _r, id, url) => {
+    const b = await body(q), what = url.pathname.split('/').pop(); engine.game(id);
+    return wrapAsync(async () => { if (what === 'connect') return feedback.connect(id, b.at ?? null); await (what === 'reply' ? feedback.reply(id, b.player, b.message, b.text === undefined ? '' : b.text) : feedback.close(id, b.player, b.message, b.done === true)); return {}; });
+  }],
   ['GET', /^\/api\/games\/(\d+)\/notes$/, (_q, _r, id) => wrapAsync(() => notes.look(id))],
   ['POST', /^\/api\/games\/(\d+)\/notes\/(connect|add|tick|send)$/, async (q, _r, id, url) => {
     const b = await body(q), what = url.pathname.split('/').pop(), keys = () => { if (!Array.isArray(b.keys) || !b.keys.length || b.keys.length > 200 || !b.keys.every((k: unknown) => typeof k === 'string')) throw new UserError('Choose some notes first'); return b.keys as string[]; };

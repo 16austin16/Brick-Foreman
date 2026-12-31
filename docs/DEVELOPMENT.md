@@ -128,6 +128,14 @@ Agents that write code can play the game in Roblox Studio before you see it. The
 
 `leadTools` in `server/engine.ts`. It creates tasks, and changes those that never started (`change_task`, also what goes first). It pauses and resumes agents and removes added kinds of agent when the owner asks. Changes to notes (`change_notes`, only .md and .txt) and reading saved data (`read_saved_data`) are cards the owner answers first. Reading uses Open Cloud's data store entries with the owner's own key, only GET, one entry at a time, and the owner's yes counts for one store in one game until it is given back. Roblox cannot limit a key to one store, so that limit is the app's.
 
+## The Admin page
+
+Three parts, all about the published game: controls (`server/admin.ts`), feedback (`server/feedback.ts`) and notes (`server/notes.ts`), in `web/src/admin.tsx`, `feedback.tsx` and `notes.tsx`.
+
+**Controls:** the orchestrator describes them with `set_admin_control`: fields, buttons, texts, and when a field shows. They are kept as `controls-<game>` in `settings`. A press checks the values on the server and publishes one message on the MessagingService topic `BrickForeman`; `CONTRACT` in `server/admin.ts` says what is in it and is what scripters get. A control can only be used when a script in the approved game names both the topic and its id. No tool lets an agent use one.
+
+**Feedback:** one entry per player, under a common start of the key. Which fields a message has is worked out from the message. A reply is saved beside the message as `fromApp` and never among the replies, because it is not filtered yet and only a running game can filter it. Whether a script handles `fromApp` is looked up in the code.
+
 ## The game's own notes
 
 `server/notes.ts` shows the notes admins write in the game's own menu. They stay in the game's data store; the app keeps only where they are (`notes-<game>` in `settings`) and which ones went to the orchestrator. The place is guessed from the code and confirmed by the owner. What a note looks like is worked out from the ones that are there, so a new one has the same fields; if every note has a field the app does not know, it only reads. Each change is written over exactly the version that was read, and starts again if the game saved a newer one. Text for other admins has to go through Roblox's filter, which only a running game can ask for, so they get a stand-in for it. Nothing reaches the AI before the owner sends a note to the orchestrator.

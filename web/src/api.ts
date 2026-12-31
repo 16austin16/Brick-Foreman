@@ -44,7 +44,7 @@ export type { ClaudeInfo } from '../../server/claude.ts';
 export interface Account { state: 'checking' | 'in' | 'out' | 'signing-in' | 'unfinished' | 'missing' | 'installing'; percent: number | null; error: string }
 
 /** What the server tells the page about. */
-const KINDS = ['auth', 'roblox', 'settings', 'usage', 'library', 'import', 'shares', 'studio', 'programs', 'poweroff', 'change', 'event', 'delta', 'reminders'] as const;
+const KINDS = ['auth', 'roblox', 'settings', 'usage', 'library', 'import', 'shares', 'studio', 'programs', 'poweroff', 'admin', 'change', 'event', 'delta', 'reminders'] as const;
 type Listener = (kind: typeof KINDS[number] | 'open' | 'lost', v: any) => void;
 const listeners = new Set<Listener>();
 let source: EventSource | null = null;

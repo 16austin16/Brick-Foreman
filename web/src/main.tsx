@@ -9,12 +9,12 @@ import { slug } from '../../server/slug.ts';
 import type { Offer } from '../../server/edits.ts';
 import type { LineId } from '../../server/numbers.ts';
 import type { NumbersPage } from '../../server/roblox.ts';
-import { NotesView } from './notes.tsx';
+import { AdminView } from './admin.tsx';
 import './style.css';
 const Viewer = lazy(() => import('./Viewer.tsx')), World = lazy(() => import('./World.tsx')), PLACEMENTS = 'Assets/Placements.json';
 
-type Page = 'chat' | 'agents' | 'review' | 'notes' | 'numbers' | 'library' | 'trends' | 'usage' | 'roblox' | 'settings';
-const PAGES: [Page, string][] = [['chat', 'Orchestrator'], ['agents', 'Agents'], ['review', 'Review'], ['notes', 'Notes'], ['roblox', 'Roblox page'], ['numbers', 'Numbers'], ['library', 'Library'], ['trends', 'Trending'], ['usage', 'Usage'], ['settings', 'Settings']];
+type Page = 'chat' | 'agents' | 'review' | 'admin' | 'numbers' | 'library' | 'trends' | 'usage' | 'roblox' | 'settings';
+const PAGES: [Page, string][] = [['chat', 'Orchestrator'], ['agents', 'Agents'], ['review', 'Review'], ['admin', 'Admin'], ['roblox', 'Roblox page'], ['numbers', 'Numbers'], ['library', 'Library'], ['trends', 'Trending'], ['usage', 'Usage'], ['settings', 'Settings']];
 const readHash = () => { const [p, id, ...rest] = location.hash.slice(1).split('/'); return { page: (PAGES.some(([x]) => x === p) ? p : 'chat') as Page, id: Number(id) || null, name: id || null, item: rest.length ? decodeURIComponent(rest.join('/')) : null }; };
 const goTo = (hash: string) => { location.hash = hash; };
 const Back = ({ to, name }: { to: string; name: string }) => <a className="back" href={`#${to}`} aria-label={`Back to ${name}`}><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M7.5 2 3.5 6l4 4" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" /></svg>{name}</a>;
@@ -81,7 +81,7 @@ function App() {
   const s = st.data, asks = s?.questions.filter((q) => q.answer === null) ?? [], toReview = s?.tasks.filter((t) => t.status === 'review' && !t.busy) ?? [], working = s?.tasks.filter((t) => t.busy).length ?? 0;
   useEffect(() => { const n = asks.length + toReview.length; document.title = `${n ? `(${n}) ` : ''}${s?.game.name ?? 'Brick Foreman'}`; });
   const pick = (g: number) => { localStorage.setItem('game', String(g)); setGameId(g); };
-  const badge: Record<Page, ReactNode> = { chat: asks.length ? <b className="badge ask">{asks.length}</b> : null, agents: working ? <b className="badge">{working}</b> : null, review: toReview.length ? <b className="badge ask">{toReview.length}</b> : null, notes: null, library: null, trends: null, usage: null, roblox: null, numbers: null, settings: null };
+  const badge: Record<Page, ReactNode> = { chat: asks.length ? <b className="badge ask">{asks.length}</b> : null, agents: working ? <b className="badge">{working}</b> : null, review: toReview.length ? <b className="badge ask">{toReview.length}</b> : null, admin: null, library: null, trends: null, usage: null, roblox: null, numbers: null, settings: null };
   const place = useAct(), bar = useBar('nav');
 
   if (!auth.data || !set.data) return lost || auth.error ? <p className="error pad">The app is not responding. If this doesn’t go away, close it and open it again.</p> : null;
@@ -110,7 +110,7 @@ function App() {
         : !s ? null
         : route.page === 'chat' ? <Chat key={id} s={s} stream={stream} asks={asks} draft={draft} setDraft={setDraft} pics={pics[id!] ?? []} setPics={(f) => setPics((p) => ({ ...p, [id!]: f(p[id!] ?? []) }))} />
         : route.page === 'roblox' ? <RobloxPageView key={id} s={s} ask={(t) => { setDraft(draft.trim() ? `${draft}\n${t}` : t); go('chat'); }} />
-        : route.page === 'notes' ? <NotesView key={id} s={s} />
+        : route.page === 'admin' ? <AdminView key={id} s={s} tab={route.name} ask={(t) => { setDraft(draft.trim() ? `${draft}\n${t}` : t); go('chat'); }} />
         : route.page === 'numbers' ? <NumbersPageView key={id} id={id!} ask={(t) => { setDraft(draft.trim() ? `${draft}\n${t}` : t); go('chat'); }} />
         : route.page === 'agents' ? <Agents s={s} asks={asks} openId={route.id} />
         : <ReviewPage key={id} s={s} queue={toReview} openId={route.id} />}
@@ -488,7 +488,7 @@ function RobloxKeyBox({ p }: { p: RobloxPage }) {
     <div className="row"><button onClick={() => setChange(true)}>Change key</button><button onClick={() => void window.desktop!.removeKey('roblox')}>Remove key</button></div></div>;
   return <form className="key-form" onSubmit={(e) => { e.preventDefault(); void save(); }}><label htmlFor="rk"><strong>Roblox API key</strong></label><div className="row"><input id="rk" type="password" autoComplete="off" spellCheck={false} value={key} onChange={(e) => setKey(e.target.value)} /><button className="primary" disabled={busy || !key.trim()}>{busy ? 'Checking…' : 'Save key'}</button>{change && <button type="button" onClick={() => setChange(false)}>Cancel</button>}</div>
     {error && <p className="error" role="alert">{error}</p>}<p className="muted small">The key lets this app publish for you, with no password. Windows locks it on this PC, and it is only sent to Roblox.</p>
-    <details><summary>How to make one</summary><ol><li>Open <a href="https://create.roblox.com/dashboard/credentials?activeTab=ApiKeysTab" target="_blank" rel="noreferrer">API Keys in the Creator Hub</a> and press Create API Key. Make it under your own account, not a group.</li><li>Under Access Permissions add these, for all your experiences: universe (write), universe-places (write), universe.place (write), and assets (read and write). To publish for groups, also add group (read), which only lets the app see what your role in each group may do, and include those groups under assets. To see and make what players buy, add developer-product (read and write) and game-pass (read and write). To let the orchestrator look at things your game saved, such as notes from an admin menu, add universe-datastores and tick only read under universe-datastores.objects. If it should also change them, which you agree to each time, tick update there too. If you build a game in its place on Roblox and want to publish it from here, add legacy-asset (manage), which lets the app fetch what you saved. Roblox may word them a little differently. After you save the key, this page says if one is missing.</li><li>Save, copy the key, and paste it here.</li></ol></details></form>;
+    <details><summary>How to make one</summary><ol><li>Open <a href="https://create.roblox.com/dashboard/credentials?activeTab=ApiKeysTab" target="_blank" rel="noreferrer">API Keys in the Creator Hub</a> and press Create API Key. Make it under your own account, not a group.</li><li>Under Access Permissions add these, for all your experiences: universe (write), universe-places (write), universe.place (write), and assets (read and write). To publish for groups, also add group (read), which only lets the app see what your role in each group may do, and include those groups under assets. To see and make what players buy, add developer-product (read and write) and game-pass (read and write). To let the orchestrator look at things your game saved, such as notes from an admin menu, add universe-datastores and tick only read under universe-datastores.objects. If it should also change them, which you agree to each time, tick update there too. For your players’ feedback on the Admin page, tick list as well. For the controls there, which reach all running servers, add universe-messaging-service (publish). If you build a game in its place on Roblox and want to publish it from here, add legacy-asset (manage), which lets the app fetch what you saved. Roblox may word them a little differently. After you save the key, this page says if one is missing.</li><li>Save, copy the key, and paste it here.</li></ol></details></form>;
 }
 /** Whose game it will be: yours, or one of the groups Roblox says you can publish for. */
 function OwnerPick({ p, choose, busy }: { p: RobloxPage; choose: (group: number | null) => void; busy: boolean }) {

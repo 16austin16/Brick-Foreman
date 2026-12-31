@@ -60,14 +60,17 @@ export function guessWhere(dir: string): Where | null {
   look(dir); return (best as { at: Where } | null)?.at ?? null;
 }
 
+/** What Roblox said, in words for the owner. The same trouble is worded for the orchestrator elsewhere. */
+export const worded = (e: any): Error => e.needs === 'read' || e.needs === 'update' || e.needs === 'list' ? new Error(`Your Roblox API key may not ${e.needs === 'read' ? 'read' : e.needs === 'list' ? 'list' : 'change'} saved data. In the Creator Hub, open the key, add universe-datastores for this game, tick "read"${e.needs === 'list' ? ', "list"' : ''} and "update" under universe-datastores.objects, and save. Then try again.`)
+  : e.needs === 'publish' ? new Error('Your Roblox API key may not send messages to servers. In the Creator Hub, open the key, add universe-messaging-service for this game, tick "publish", and save. Then try again.')
+  : e.needs === 'key' ? new Error('Save a Roblox API key on the Roblox page first.') : e.needs === 'link' ? new Error('This game is not connected to Roblox yet. That is done on the Roblox page.') : e;
+
 interface Deps { db: Db; folder: (game: number) => string; entry: (game: number, what: Where, change: boolean) => Promise<Entry | undefined>; write: (game: number, what: Where, was: Entry, value: unknown) => Promise<unknown>; /** The owner's own number on Roblox. */ me: () => Promise<number>; tell: (game: number, text: string) => void }
 export function gameNotes({ db, folder, entry, write, me, tell }: Deps) {
   const get = <T>(k: string): T | null => { const r = db.get<{ value: string }>('SELECT value FROM settings WHERE key=?', k); return r ? JSON.parse(r.value) : null; };
   const put = (k: string, v: unknown) => db.run('INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', k, JSON.stringify(v));
   type Kept = { at: Where; /** As it was seen last, for when every note is gone. */ layout: Layout | null }; const kept = (id: number) => get<Kept>(`notes-${id}`), lines = new Map<number, Promise<unknown>>();
-  /** What Roblox said, in words for the owner. The same trouble is worded for the orchestrator elsewhere. */
-  const said = (e: any) => e.needs === 'read' || e.needs === 'update' ? new Error(`Your Roblox API key may not ${e.needs === 'read' ? 'read' : 'change'} saved data. In the Creator Hub, open the key, add universe-datastores for this game, tick "read" and "update" under universe-datastores.objects, and save. Then try again.`)
-    : e.needs === 'key' ? new Error('Save a Roblox API key on the Roblox page first.') : e.needs === 'link' ? new Error('This game is not connected to Roblox yet. That is done on the Roblox page.') : e;
+  const said = worded;
   const NONE = 'Nothing is saved there yet. Write a first note in your game, then look again.', ODD = 'What is saved there does not look like a list of notes, so the app leaves it alone.';
   function understood(k: Kept, was: Entry | undefined) {
     if (!was) throw new Error(NONE); const layout = layoutOf(was.value) ?? k.layout, list = layout && listIn(was.value, layout.inside);

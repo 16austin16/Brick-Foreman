@@ -7,7 +7,9 @@ New here? Start with the [tutorial](TUTORIAL.md).
 - **Orchestrator:** describe your game in a chat, paste pictures, and answer its questions by clicking a card. It can change work that is still waiting, pause agents for you, and correct a line in your notes after you agree.
 - **Reminders:** tell the orchestrator about a deadline and it reminds you in time, with a Windows notification while the app is open.
 - **Saved data:** if you allow it, the orchestrator can look at one thing your published game saved, such as a list of notes from your admin menu. It asks once for each data store. It can also change something there, such as ticking off a note: you see the old and new values first, agree each time, and can bring the old version back.
-- **Notes from your game:** if your game's admin menu has a list of notes, the Notes page shows it. Add notes there too, tick them off, and send the ones you choose to the orchestrator.
+- **Controls for your live game:** the Admin page holds buttons that reach every running server, such as a message to all players or the start of an event. Ask the orchestrator for one: it designs the dialog, with text boxes, menus, sliders, player names, its own buttons and more, and an agent writes the script that listens in your game. Only you can press them.
+- **Feedback from players:** if players can send you feedback in your game, the Admin page shows it, and you can answer there. Your game runs each reply through Roblox's filter and hands it to the player the next time they play. The orchestrator can add the script for that, or a whole feedback form.
+- **Notes from your game:** if your game's admin menu has a list of notes, the Admin page shows it, too. Add notes there too, tick them off, and send the ones you choose to the orchestrator.
 
 ## Agents at work
 

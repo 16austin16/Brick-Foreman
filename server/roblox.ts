@@ -324,6 +324,31 @@ export function roblox({ db, dataDir, build, changed, animations: motions, untou
       if (!may()) throw no('update', "The owner's Roblox API key may read saved data but not change it. Tell them: in the Creator Hub, open the API key and tick \"update\" under universe-datastores.objects for this game. Then ask again. Nothing has to be changed in the app.");
       try { const v = await call('read the saved data', 'GET', entryAt(u, store, scope, entry)); return { value: v.value, revision: String(v.revisionId ?? ''), etag: v.etag, users: v.users, attributes: v.attributes }; } catch (x: any) { if (x.status === 404) return undefined; throw x; }
     },
+    /** The names of the entries that start the same way. */
+    async keys(id: number, { store, scope, prefix }: { store: string; scope: string; prefix: string }, most: number): Promise<{ keys: string[]; more: boolean }> {
+      const u = saved(game(id)).universe, no = (needs: string, text: string) => Object.assign(new Error(text), { needs }); if (!u) throw no('link', 'This game is not on Roblox yet, so it has not saved anything.'); if (!key) throw no('key', 'There is no Roblox API key yet.');
+      const may = () => allows(DATA, 'read') && allows(DATA, 'list'); if (!may()) await this.use(key, true); if (!may()) throw no('list', 'The Roblox API key may not list saved data.');
+      const keys: string[] = [], e = encodeURIComponent; let page = '';
+      do {
+        const v = await call('read the saved data', 'GET', `/cloud/v2/universes/${u}/data-stores/${e(store)}${scope && scope !== 'global' ? `/scopes/${e(scope)}` : ''}/entries?maxPageSize=100&filter=${e(`id.startsWith("${prefix}")`)}${page ? `&pageToken=${e(page)}` : ''}`).catch((x) => { if (x.status === 404) return {}; throw x; });
+        for (const x of v.dataStoreEntries ?? []) { const name = String(x.id ?? decodeURIComponent(String(x.path ?? '').split('/entries/')[1] ?? '')); if (name.startsWith(prefix)) keys.push(name); } page = String(v.nextPageToken ?? '');
+      } while (page && keys.length < most);
+      return { keys: keys.slice(0, most), more: !!page || keys.length > most };
+    },
+    /** A message to every running server. The game has to listen for it. */
+    async broadcast(id: number, topic: string, message: string): Promise<void> {
+      const u = saved(game(id)).universe, no = (needs: string, text: string) => Object.assign(new Error(text), { needs }); if (!u) throw no('link', 'This game is not on Roblox yet.'); if (!key) throw no('key', 'There is no Roblox API key yet.');
+      if (!allows('universe-messaging-service', 'publish')) await this.use(key, true); if (!allows('universe-messaging-service', 'publish')) throw no('publish', 'The Roblox API key may not send messages to servers.');
+      await call('reach the servers', 'POST', `/cloud/v2/universes/${u}:publishMessage`, { topic, message });
+    },
+    /** The number behind a player's name, or null when nobody has it. */
+    async player(name: string): Promise<number | null> {
+      const r = await ask('https://users.roblox.com/v1/usernames/users', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ usernames: [name], excludeBannedUsers: false }), signal: AbortSignal.timeout(15_000) }).catch(() => null), v: any = await r?.json().catch(() => ({})); if (!r?.ok) throw new Error('Roblox could not look up that player just now. Try again.'); return Number(v.data?.[0]?.id) || null;
+    },
+    /** What players are called now. Anybody can see that, so no key goes along. */
+    async names(ids: string[]): Promise<Record<string, string>> {
+      const out: Record<string, string> = {}; for (let i = 0; i < ids.length; i += 100) { const r = await ask('https://users.roblox.com/v1/users', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ userIds: ids.slice(i, i + 100).map(Number), excludeBannedUsers: false }), signal: AbortSignal.timeout(15_000) }), v: any = await r.json().catch(() => ({})); for (const x of r.ok ? v.data ?? [] : []) out[String(x.id)] = String(x.name); } return out;
+    },
     /** Saves a new value, once, and only over the version it was made from. Roblox clears who and what an entry is marked with unless that is sent along. */
     async write(id: number, what: Where, was: Entry, value: unknown): Promise<{ revision: string }> {
       const now = await this.entry(id, what, true); if (!now) throw new Error('It is no longer there.'); if (!was.revision || now.revision !== was.revision) throw new Error('The game saved something newer there in the meantime.');

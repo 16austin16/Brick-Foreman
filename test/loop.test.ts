@@ -5,6 +5,7 @@ import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { reminders } from '../server/reminders.ts';
+import { adminControls } from '../server/admin.ts';
 import { programSignIn, type SignIn } from '../server/auth.ts';
 import { claudeAccount, older } from '../server/claude.ts';
 import { loadConfig } from '../server/config.ts';
@@ -849,6 +850,12 @@ test('the orchestrator sets, lists and removes reminders of its own game, and th
   assert.match(await tool(0, 'list_reminders'), /^It is \w+day, .* now\.\nNo reminders are set\.$/); assert.match(await tool(0, 'set_reminder', { text: 'Ship it', in_minutes: 90 }), /^Reminder 1 is set for .* It is .* now\.$/); assert.match(await tool(0, 'list_reminders'), /\n1: .*: Ship it$/); assert.match(await tool(1, 'list_reminders'), /No reminders/);
   await assert.rejects(tool(0, 'set_reminder', { text: 'x' }), /either/); await assert.rejects(tool(0, 'set_reminder', { text: 'x', at: '2020-01-01 10:00' }), /time has already passed\. It is/); await assert.rejects(tool(1, 'remove_reminder', { id: 1 }), /no reminder 1/); assert.equal(await tool(0, 'remove_reminder', { id: 1 }), 'Removed: Ship it');
   assert.deepEqual(x.engine.state(id).leadOn, { provider: x.engine.settings.get().ai.orchestrator.provider, model: x.engine.settings.get().ai.orchestrator.model });
+});
+test('the orchestrator designs controls for the Admin page of its own game, and cannot use them', async () => {
+  const x = setup(async () => {}); let sent = 0; (x.engine as any).d.controls = adminControls({ db: x.db, folder: (id) => x.engine.game(id).path, publish: async () => { sent++; }, player: async () => null, changed: () => {} }); const { id } = await x.engine.createGame('Live'), other = await x.engine.createGame('Other'); x.engine.chat(id, 'hi'); x.engine.chat(other.id, 'hi');
+  const tool = async (i: number, n: string, a: any = {}) => String(await x.runs[i].tools.find((t) => t.name === n)!.run(a));
+  assert.match(await tool(0, 'set_admin_control', { id: 'announce', name: 'Tell everyone', fields: [{ id: 'words', kind: 'long_text', label: 'Message' }] }), /"Tell everyone" is added\. The owner cannot use it until .*with this in the brief:\n.*"BrickForeman"/); assert.match(await tool(0, 'list_admin_controls'), /^\{"id":"announce".*"ready":false\}\n\nWhen the owner/); assert.match(await tool(1, 'list_admin_controls'), /^There are none yet/);
+  await assert.rejects(tool(0, 'set_admin_control', { id: 'announce', name: 'X', fields: [{ id: 'a b', kind: 'text', label: 'A' }] }), /id of its own/); await assert.rejects(tool(1, 'remove_admin_control', { id: 'announce' }), /There are: none/); assert.match(await tool(0, 'remove_admin_control', { id: 'announce' }), /is gone/); assert.equal(sent, 0);
 });
 test('a test save is gone after the approval unless it is to stay, and the orchestrator can remove saves', async () => {
   let mine: Record<string, object> = {}, only = false; const save = (about: string, more = {}) => ({ about, ...more, saves: [{ store: 'P', key: '{player}', value: 1 }] }), x = setup(async (o, use) => { if (o.tools.some((t) => t.name === 'submit_for_review')) { if (!only) write(o, `${basename(o.cwd)}.txt`, String(Math.random())); for (const [n, v] of Object.entries(mine)) write(o, `Assets/TestPlayers/${n}.json`, JSON.stringify(v)); await use('submit_for_review', SUB); } });

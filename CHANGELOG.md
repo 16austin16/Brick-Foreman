@@ -1,9 +1,17 @@
 # What's new
 
-## Next version
+## 0.1.0 beta 6, 30 December 2026
 
+**New**
+- New page: Admin. It holds controls that reach every running server of your game, such as a message to all players or the start of an event. Ask the orchestrator for one: it designs the dialog, with text boxes, menus, sliders, player names, its own buttons and more, and an agent writes the script your game needs. Only you can press the buttons. Your Roblox API key needs one more permission for it, which the Roblox page describes.
+- The Admin page also shows what players wrote in your game's own feedback form, and you can reply from the app. Your game runs each reply through Roblox's filter and hands it to the player. The orchestrator can add the script for that, or a whole feedback form.
+
+**Better**
+- The Notes page is now part of the Admin page.
 - Agents that do not model get a much smaller copy of the game, without the Vertex Forge and Blender project files. Their tasks start sooner, and Windows Defender has less to check.
-- Fixed: when a check was paused and its agent then got a message, the task failed and its version could not be checked any more. Now that version goes to the Reviewer after all.
+
+**Fixed**
+- When a check was paused and its agent then got a message, the task failed and its version could not be checked any more. Now that version goes to the Reviewer after all.
 
 ## 0.1.0 beta 5, 30 December 2026
 
