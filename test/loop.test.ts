@@ -52,7 +52,7 @@ const GLB = (() => { const j = JSON.stringify({ asset: { version: '2.0' }, acces
 const SUB = { summary: 'Done', how_to_check: 'Look' };
 const clean = async (p: string) => assert.equal((await git(p, 'status', '--porcelain')).trim(), '');
 
-describe('core loop', { concurrency: true }, () => {
+describe('core loop', { concurrency: 14 }, () => {
 test('scripters hand in brief summaries, with the rest folded away, unless the owner turns that off', async () => {
   const long = 'word '.repeat(100), said: string[] = [], x = setup(async (o, use) => {
     write(o, 'src/shared/A.luau', `return "${o.prompt.length} ${said.length}"\n`); const has = 'details' in o.tools.find((t) => t.name === 'submit_for_review')!.schema; said.push(`${has} ${/brief summaries/.test(o.system)}`);

@@ -1,6 +1,6 @@
 # What's new
 
-## Next version
+## 0.1.0 beta 7, 30 December 2026
 
 **New**
 - The orchestrator can look through what friends shared with you, and through all your saved models. When something fits, it asks with a button, and your yes saves it in your library and adds it to the game.
