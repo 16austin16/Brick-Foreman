@@ -8,6 +8,7 @@ import { reminders } from '../server/reminders.ts';
 import { adminControls } from '../server/admin.ts';
 import { programSignIn, type SignIn } from '../server/auth.ts';
 import { claudeAccount, older } from '../server/claude.ts';
+import { monthOf } from '../server/credit.ts';
 import { loadConfig } from '../server/config.ts';
 import { openDb, removedGames } from '../server/db.ts';
 import { Engine } from '../server/engine.ts';
@@ -288,6 +289,31 @@ test('at the percentage the owner set, work stops where it is, waits, and goes o
   // One kind of model only, and off again.
   name = 'This week, Opus only'; x.engine.setSettings({ stopAt: { claude: 60 } as any }); await wait(() => e.rest.pauses[0]?.only === 'opus'); assert.ok(!e.paused({ provider: 'claude', model: 'claude-sonnet-5-6' })); x.engine.setSettings({ stopAt: { claude: 0 } as any }); assert.deepEqual(e.rest.pauses, []);
 });
+test('an API key beside the plan pays for work up to the monthly amount: first, or only when the plan has run out', async () => {
+  type Go = { r: RunOptions; end: (x?: Partial<RunResult>) => void; cost: number; stopped: boolean }; const seen: Go[] = []; let how: string | null = 'beside';
+  const x = setup(async () => {}, { maxAgents: 1 }), e = x.engine as any, d = e.d, wait = async (f: () => unknown) => { for (let i = 0; i < 300 && !f(); i++) await new Promise((r) => setTimeout(r, 20)); assert.ok(f(), JSON.stringify(seen.map((s) => [s.r.key, s.stopped]))); };
+  d.key = () => how; d.runner = ((r) => { const go: Go = { r, cost: 0, stopped: false, end: () => {} }; seen.push(go); r.onEvent({ kind: 'session', id: `s${seen.length}` }); r.onEvent({ kind: 'text', text: 'Hi' }); const done = new Promise<RunResult>((ok) => { go.end = (more = {}) => ok({ ok: !more.error, stopped: go.stopped, undelivered: [], used: { cost: go.cost, input: 1, cached: 0, output: 1 }, ...more }); }); return { push: () => false, stop: () => { go.stopped = true; go.end(); }, cost: async () => go.cost, done }; }) satisfies Runner;
+  const set = (credit: object) => x.engine.setSettings({ credit } as any), resets = Date.now() + 3_600_000, used = { error: "You've hit your session limit", limit: { resets } };
+  assert.throws(() => set({ use: 'first' }), /how much there is/); assert.throws(() => set({ use: 'first', month: 20, keep: 20 }), /Keep less/); assert.throws(() => set({ use: 'after', month: -1 }), /amount/); assert.throws(() => set({ day: 32 }), /day between/);
+  // First the key. At the amount without the reserve it stops, and the same conversation goes on with the plan.
+  set({ use: 'first', month: 100, keep: 20 }); const game = await x.engine.createGame('Credits'), a = x.add(game.id, 'Boat'); await wait(() => seen.length === 1); assert.deepEqual([seen[0].r.key, seen[0].r.budget], [true, 80]); assert.equal(x.engine.credit().left, 80);
+  seen[0].cost = 30; await e.meter(); assert.deepEqual([x.engine.credit().spent, x.engine.credit().left, seen[0].stopped], [30, 50, false], 'counted while it runs'); seen[0].cost = 81; await e.meter(); await wait(() => seen.length === 2); assert.deepEqual([seen[0].stopped, seen[1].r.key, seen[1].r.budget, seen[1].r.resume], [true, undefined, undefined, 's1']); assert.equal(x.engine.credit().spent, 81); assert.equal(x.engine.credit().left, 0);
+  assert.ok(x.db.all<{ text: string }>('SELECT text FROM events WHERE task_id=?', a).some((v) => v.text === 'Your API key reached the amount you set for this month, so it goes on with your Claude plan')); assert.deepEqual(x.engine.state(game.id).paused, []);
+  // The plan is used up too: it waits. More money, and it goes on with the key by itself.
+  seen[1].cost = 85; seen[1].end(used); await wait(() => /Waits/.test(x.engine.task(a).line)); assert.equal(x.engine.credit().spent, 81, 'what the plan paid is not counted'); assert.equal((x.engine.state(game.id).paused[0] as any).key, undefined); set({ use: 'after', month: 200 }); await wait(() => seen.length === 3); assert.deepEqual([seen[2].r.key, seen[2].r.budget], [true, 99]); assert.equal((x.engine.state(game.id).paused[0] as any).key, true);
+  // Anthropic says it is empty before the amount is reached: not tried again for a while.
+  seen[2].cost = 86; seen[2].end({ error: 'Credit balance is too low', limit: { resets: null } }); await wait(() => /Waits/.test(x.engine.task(a).line)); assert.equal(x.engine.credit().empty, true); assert.equal(x.engine.state(game.id).paused.length, 1); assert.equal(seen.length, 3);
+  // The plan is back: only the plan is used. Turned off in the middle of a run on the key: that stops.
+  x.engine.wake(true); assert.equal(x.engine.credit().empty, false); await wait(() => seen.length === 4); assert.equal(seen[3].r.key, undefined, 'after: not while the plan works'); seen[3].cost = 87; seen[3].end(used); await wait(() => seen.length === 5); assert.equal(seen[4].r.key, true);
+  set({ use: 'off' }); await wait(() => seen[4].stopped && /Waits/.test(x.engine.task(a).line)); assert.equal(seen.length, 5);
+  // Everything on the key: the amount pauses it until the next month, and "try now" for something else does not get around it.
+  e.rest.pauses = []; how = 'only'; const spent = x.engine.credit().spent; set({ month: Math.ceil(spent) + 10, keep: 0 }); await wait(() => seen.length === 6); assert.equal(seen[5].r.key, undefined, 'there is nothing beside it'); seen[5].cost = 200; await e.meter(); await wait(() => /Waits/.test(x.engine.task(a).line)); const [p] = x.engine.state(game.id).paused as any[]; assert.deepEqual([p.money, p.sure, p.until], [true, true, x.engine.credit().again]); x.engine.wake(true); assert.equal(seen.length, 6); assert.match(e.spent('claude'), /reached the amount you set/);
+  set({ month: 0 }); await wait(() => seen.length === 7); assert.equal(x.engine.credit().left, null, 'no limit'); how = 'beside'; assert.deepEqual(x.engine.state(game.id).paused, []); x.engine.stop(a); x.engine.shutdown();
+});
+test('the month of the API credits begins on the day the owner said, or on the last day of a shorter month', () => {
+  const at = (y: number, m: number, d: number, h = 0) => new Date(y, m - 1, d, h).getTime(), days = (now: number, day: number) => monthOf(now, day);
+  assert.deepEqual(days(at(2026, 12, 31, 9), 1), [at(2026, 12, 1), at(2027, 1, 1)]); assert.deepEqual(days(at(2027, 1, 3), 14), [at(2026, 12, 14), at(2027, 1, 14)]); assert.deepEqual(days(at(2027, 2, 28), 31), [at(2027, 2, 28), at(2027, 3, 31)]); assert.deepEqual(days(at(2027, 3, 30), 31), [at(2027, 2, 28), at(2027, 3, 31)]);
+});
 test('a part of the ChatGPT plan can be kept for pictures: agents stop before it, pictures go on', async () => {
   const x = setup(async () => {}), e = x.engine as any, d = e.d, reset = new Date(Date.now() + 3_600_000).toISOString(); let full = 65; d.plan = async (p: string) => [{ name: 'Current 5 hours', percent: p === 'codex' ? full : 99, resets: reset }]; d.standby = () => true; d.paint = async () => Buffer.from('picture'); d.draw = async () => Buffer.from('drawn');
   const game = await x.engine.createGame('Keep'), gpt = { provider: 'codex', model: '' }, paint = () => e.paint({ picture: 'A red car', use: 'free', from: [], transparent: false }), look = async (n: number) => { full = n; await e.weigh('codex'); };
@@ -432,7 +458,8 @@ test('the owner\'s Claude Code is noticed when installed, updated and signed in,
   answer = 200; assert.equal(await a.use(` ${key}\n`), ''); assert.deepEqual([a.info().mode, a.info().state, a.program().env.ANTHROPIC_API_KEY], ['key', 'in', key]); assert.ok(a.program().exe!.endsWith('claude.exe'), 'nothing has to be installed for a key');
   assert.ok(!JSON.stringify([a.info(), db.all('SELECT * FROM settings')]).includes('test_key'), 'the key is neither shown nor in the database');
   const b = make(); assert.equal((await b.check(), b.info().state), 'no-key'); answer = 0; await b.restore(key); assert.equal(b.info().state, 'in', 'being offline does not take the key away'); answer = 401; await b.refused(); assert.equal(b.info().state, 'bad-key');
-  await a.set('plan'); assert.notEqual(a.program().env.ANTHROPIC_API_KEY, key); assert.equal(a.info().hasKey, true); await a.forget(); assert.equal(a.info().hasKey, false); assert.equal(older('2.1.99', '2.1.314'), true); assert.equal(older('2.2.0', '2.1.314'), false);
+  await a.set('plan'); assert.notEqual(a.program().env.ANTHROPIC_API_KEY, key); assert.equal(a.info().hasKey, true); assert.equal(a.keyUse(), 'beside'); assert.equal(a.program(true).env.ANTHROPIC_API_KEY, key);
+  await a.forget(); assert.equal(a.keyUse(), null); assert.notEqual(a.program(true).env.ANTHROPIC_API_KEY, key); answer = 200; a.keepPlan(); assert.equal(await a.use(key), ''); assert.deepEqual([a.info().mode, a.keyUse()], ['plan', 'beside'], 'a key saved beside the plan does not replace it'); answer = 401; await a.refused(); assert.deepEqual([a.info().state, a.info().keyBad, a.keyUse()], ['in', true, null]); await a.forget(); assert.equal(a.info().hasKey, false); assert.equal(older('2.1.99', '2.1.314'), true); assert.equal(older('2.2.0', '2.1.314'), false);
 });
 
 test('a new game is saved where you choose, never over something else, and its description starts the orchestrator', async () => {

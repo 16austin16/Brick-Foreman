@@ -1,21 +1,23 @@
 import type { Db } from './db.ts';
 
 /** What a session has used in total so far, earlier runs included. Codex names no price. */
-export interface Total { cost: number | null; input: number; cached: number; output: number }
+export interface Total { cost: number | null; input: number; cached: number; output: number; /** Paid with the owner's API key. */ key?: true }
 export interface Used { who: 'orchestrator' | 'agent' | 'reviewer' | 'study'; name: string; provider: string; model: string; effort: string; session: string | null; ms: number; game: number | null; task: number | null }
 export interface UsageRow { name: string; model: string; provider: string; runs: number; cost: number; input: number; output: number; id: number | null }
 export interface Usage { total: { cost: number; input: number; output: number; runs: number; unpriced: number }; agents: UsageRow[]; games: UsageRow[]; tasks: UsageRow[] }
 /** How full the plan is. Percentages are for the whole account, not only this app. */
 export interface PlanLimit { name: string; percent: number; resets: string | null }
 
+/** What came on top of what is written down already. Lower than before: the count started again. */
+export const onTop = (now: number, before: number) => now >= before ? now - before : now;
 /** Writes down what one run added and returns its price. A resumed session reports everything since it began, so what is already written down comes off. */
 export function record(db: Db, u: Used, t: Total | undefined): number {
   if (!t || !(t.cost || t.output)) return 0;
   const was = u.session ? db.get<Total>('SELECT TOTAL(cost) cost, TOTAL(input) input, TOTAL(cached) cached, TOTAL(output) output FROM usage WHERE session=?', u.session)! : { cost: 0, input: 0, cached: 0, output: 0 };
-  const added = (k: keyof Total) => { const now = t[k] ?? 0, before = was[k] ?? 0; return now >= before ? now - before : now; }; // lower than before: the count started again
+  const added = (k: 'cost' | 'input' | 'cached' | 'output') => onTop(t[k] ?? 0, was[k] ?? 0);
   const cost = t.cost === null ? null : added('cost');
-  db.run('INSERT INTO usage(game_id, task_id, who, name, provider, model, effort, session, cost, input, cached, output, ms, created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-    u.game, u.task, u.who, u.name, u.provider, u.model, u.effort, u.session, cost, added('input'), added('cached'), added('output'), u.ms, Date.now());
+  db.run('INSERT INTO usage(game_id, task_id, who, name, provider, model, effort, session, cost, input, cached, output, ms, created, key) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+    u.game, u.task, u.who, u.name, u.provider, u.model, u.effort, u.session, cost, added('input'), added('cached'), added('output'), u.ms, Date.now(), t.key ? 1 : null);
   return cost ?? 0;
 }
 

@@ -11,7 +11,7 @@ import { cleanEnv } from './runner.ts';
 
 export type ClaudeMode = 'plan' | 'key';
 export type ClaudeState = 'checking' | 'in' | 'missing' | 'old' | 'out' | 'no-key' | 'bad-key' | 'getting' | 'not-got';
-export interface ClaudeInfo { state: ClaudeState; mode: ClaudeMode; version: string; payPerUse: boolean; hasKey: boolean; percent: number | null; error: string }
+export interface ClaudeInfo { state: ClaudeState; mode: ClaudeMode; version: string; payPerUse: boolean; hasKey: boolean; /** Anthropic does not accept the saved key. */ keyBad: boolean; percent: number | null; error: string }
 /** The oldest Claude Code this app was tried with. */
 export const MIN_VERSION = '2.1.314';
 export const older = (a: string, b: string) => { const [x, y] = [a, b].map((v) => v.split('.').map(Number)); for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] < y[i]; return false; };
@@ -38,9 +38,9 @@ export async function tryKey(key: string, ask: typeof fetch = fetch): Promise<'o
 
 export function claudeAccount(d: { db: Db; dataDir: string; changed: (s: ClaudeState) => void; find?: () => string | null; ask?: typeof fetch; /** For tests. */ packed?: () => string | null; needed?: () => Package | null }) {
   const find = d.find ?? findClaude, saved = d.db.get<{ value: string }>(`SELECT value FROM settings WHERE key='claude'`);
-  let mode: ClaudeMode = saved?.value === 'key' ? 'key' : 'plan', state: ClaudeState = 'checking', key = '', keyBad = false, version = '', payPerUse = false, last = '', round = 0, percent: number | null = null, error = '', getting = false;
+  let mode: ClaudeMode = saved?.value === 'key' ? 'key' : 'plan', state: ClaudeState = 'checking', key = '', keyBad = false, version = '', payPerUse = false, last = '', round = 0, beside = false, percent: number | null = null, error = '', getting = false;
   const versions = new Map<string, string>();
-  const info = (): ClaudeInfo => ({ state, mode, version, payPerUse: mode === 'key' || payPerUse, hasKey: !!key, percent, error });
+  const info = (): ClaudeInfo => ({ state, mode, version, payPerUse: mode === 'key' || payPerUse, hasKey: !!key, keyBad, percent, error });
   const tell = () => { const now = JSON.stringify(info()); if (now !== last) { last = now; d.changed(state); } };
   const ask = (exe: string, args: string[]) => new Promise<string>((ok) => {
     const script = /\.cmd$/i.test(exe); // only the stand-ins used by the tests
@@ -75,19 +75,24 @@ export function claudeAccount(d: { db: Db; dataDir: string; changed: (s: ClaudeS
   let looking = false; const watch = setInterval(() => { if (looking || mode !== 'plan' || !['missing', 'old', 'out'].includes(state)) return; looking = true; void check().finally(() => { looking = false; }); }, 4000); watch.unref();
   return {
     info, check, set, stop: () => clearInterval(watch),
-    /** What the agents run on. The key only ever goes to Claude Code itself. */
-    program: () => mode === 'key' ? { exe: program(), env: { ...cleanEnv(), ANTHROPIC_API_KEY: key } } : { exe: find(), env: cleanEnv() },
+    /** What the agents run on. The key only ever goes to Claude Code itself. `withKey`: this run is paid with the key although the others use the plan. */
+    program: (withKey = false) => mode === 'key' || withKey && key ? { exe: program() ?? (mode === 'key' ? null : find()), env: { ...cleanEnv(), ANTHROPIC_API_KEY: key } } : { exe: find(), env: cleanEnv() },
+    /** What the key can pay for: all of Claude, or runs beside the plan. */
+    keyUse: (): 'only' | 'beside' | null => mode === 'key' || payPerUse ? 'only' : key && !keyBad && state === 'in' ? 'beside' : null,
+    /** The next key that is saved does not replace the plan. */
+    keepPlan() { beside = true; },
     /** The key saved on this PC, handed over by the desktop app when it starts. */
-    async restore(k: string) { key = k; await check(); if (k && mode === 'key' && await tryKey(k, d.ask) === 'bad' && key === k) { keyBad = true; await check(); } },
+    async restore(k: string) { key = k; await check(); if (k && await tryKey(k, d.ask) === 'bad' && key === k) { keyBad = true; await check(); } },
     /** Checks a new key and starts using it. The desktop app keeps it only when this gives no error. */
     async use(k: string): Promise<string> {
+      const stays = beside && mode === 'plan'; beside = false;
       k = k.trim(); if (!/^sk-ant-[\w-]{10,300}$/.test(k)) return 'That is not a Claude API key. They start with sk-ant-.';
       const r = await tryKey(k, d.ask); if (r === 'bad') return 'Anthropic does not accept this key. Copy it again, or make a new one.'; if (r === 'unknown') return 'Could not reach Anthropic to check the key. Try again in a moment.';
-      key = k; keyBad = false; await set('key'); return '';
+      key = k; keyBad = false; if (stays) await check(); else await set('key'); return '';
     },
     async forget() { key = ''; keyBad = false; await set('plan'); },
-    /** An agent was refused: with a key, that means the key. */
-    async refused() { if (mode === 'key' && key && await tryKey(key, d.ask) === 'bad') keyBad = true; await check(); },
+    /** An agent was refused: that can mean the key. */
+    async refused() { if (key && await tryKey(key, d.ask) === 'bad') keyBad = true; await check(); },
     /** Opens the owner's Claude Code in a window of its own. Signing in is between them and it. */
     open() {
       const exe = find(); if (!exe) return; const cwd = join(d.dataDir, 'claude-code'); mkdirSync(cwd, { recursive: true });

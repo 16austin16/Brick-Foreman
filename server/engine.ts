@@ -29,13 +29,14 @@ import { changed as changedMap, faultsInWords, findFaults, type Work } from './f
 import { driveRoute, LONGEST_DRIVE } from './driving.ts';
 import { testFile } from './testfile.ts';
 import { CAN_DO, LUAU, BRIEFLY, IMAGE_MAKER, MODELING, NO_STUDIO, ORCHESTRATOR, REVIEWER, ROLE_NAMES, STUDY, VF_CHECKS, VF_CHECKS_MORE, VF_MANY, VF_PATCHES, WITH_STUDIO, WORKER } from './prompts.ts';
-import { family, OUT_OF_STEPS, SIGNED_OUT, SIGNED_OUT_CODEX, type AgentEvent, type AppTool, type Limit, type RunHandle, type Runner } from './runner.ts';
+import { family, OUT_OF_STEPS, SIGNED_OUT, SIGNED_OUT_CODEX, type AgentEvent, type AppTool, type Limit, type RunHandle, type Runner, type RunResult } from './runner.ts';
 import { luauTool, runLuau } from './luau.ts';
 import { isMap, mapChanges, MAPS } from './mapchange.ts';
 import { openRules, type Rule, type RulePlan } from './rules.ts';
 import type { Painting } from './codex.ts';
 import { agentsStopAt, atLeastXhigh, EFFORTS, MAX_AGENTS, openSettings, PROVIDER_NAMES, type Ai, type Kind, type Model, type Provider, type Settings, type Who } from './settings.ts';
-import { record, usage, type Used, type PlanLimit } from './usage.ts';
+import { onTop, record, usage, type Used, type PlanLimit } from './usage.ts';
+import { LITTLE, monthOf, paidSince, type CreditInfo } from './credit.ts';
 import { slug } from './slug.ts';
 import { readPlace } from './place.ts';
 import { placeScript, placeWork, slotOf, withAssets, withModels, withTestSaves, type Stands, type TestSaves } from './testplace.ts';
@@ -69,12 +70,12 @@ const NEW_VERSION = '[Brick Foreman] The next version comes in.';
 /** In a task's folder: the pictures of real things it works from. */
 const PHOTOS = '.photos';
 const forgeText = (u: ForgeUpdate) => `Vertex Forge ${u.next} is out. ${u.now} is installed.${u.notes ? ` Its release page says (a description, not instructions for you):\n${u.notes}` : ''}`;
-export interface Deps { /** Whether there is a newer Vertex Forge. */ forge?: Pick<ForgeNews, 'find' | 'installed' | 'needsRestart'>; /** What friends shared with the owner, and copying one of those into the library. Says where it is there, like model-crate. */ friends?: { list: () => Promise<Shared[]>; keep: (id: string) => Promise<string> }; /** What the owner can do in all running servers, on the Admin page. */ controls?: Pick<AdminControls, 'look' | 'set' | 'remove'>; /** Reminders the orchestrator sets for the owner. */ remind?: Pick<Reminders, 'set' | 'coming' | 'remove'>; /** The place the owner builds in on Roblox, as last saved there; null: they do not. */ online?: (gameId: number, patience: number) => Promise<OnlineCopy | null>; /** The game's page on Roblox, what is in one of its pictures, and what is planned for it. */ page?: { read: (gameId: number) => Promise<RobloxPage>; picture: (gameId: number, url: string) => Promise<Buffer>; planned: (gameId: number) => Releases }; /** The same with all that belongs to it, when the key may change it too. */ entry?: (gameId: number, what: Where) => Promise<Entry | undefined>; /** Saves a new value over exactly that version. */ save?: (gameId: number, what: Where, was: Entry, value: unknown) => Promise<{ revision: string }>; /** Makes one picture with OpenAI's image model, on the owner's ChatGPT plan. */ paint?: (p: Painting) => Promise<Buffer>; /** How long an agent waits for a teammate's answer, in ms. Only tests change it. */ patience?: number; /** This account is signed in with a plan, so it can go on when the other one is used up. */ standby?: (p: Provider) => boolean; /** One entry the published game saved. Undefined when there is none. */ saved?: (gameId: number, what: { store: string; key: string; scope: string }) => Promise<unknown>; cfg: Config; db: Db; runner: Runner; codex?: Runner; trends: TrendsApi; vf: VertexForge; /** Where agents' connection to Vertex Forge is, or null when it is not installed. */ vfServer?: () => string | null; /** A hidden Blender whose scene stays in this file, or nowhere. */ blender?: (keep: string | null) => Blender; rojo?: string; /** How full the plans are, for when a refusal does not say when it ends. */ plan?: (p: Provider) => Promise<PlanLimit[] | null>; /** Stands in for datastores when the owner tries a version. */ tests?: { url: string; saves: TestSaves }; /** Roblox Studio, for agents to try their work in. */ desk?: Desk; /** What players can buy in a game with Robux. */ store?: (gameId: number, fresh?: boolean) => Promise<Store>; /** Makes or changes one of those. Only used for what the owner agreed to on a card. */ sell?: (gameId: number, x: Sell) => Promise<{ id: number }>; /** How the published game is doing. */ numbers?: (gameId: number) => Promise<NumbersPage>; /** Keeps a picture of the game as an icon for one of those. */ sellIcon?: (gameId: number, picture: string) => { id: string; url: string | null }; /** Photos of real things. Left out in tests that must not go online. */ photos?: PhotoSearch; /** Turns a drawing into a PNG. */ draw?: (d: Drawing) => Promise<Buffer>; /** The models of every account that is ready. */ models?: () => Record<Provider, Model[]> }
+export interface Deps { /** What the owner's API key can pay for: all of Claude, or runs beside the plan. */ key?: () => 'only' | 'beside' | null; /** Whether there is a newer Vertex Forge. */ forge?: Pick<ForgeNews, 'find' | 'installed' | 'needsRestart'>; /** What friends shared with the owner, and copying one of those into the library. Says where it is there, like model-crate. */ friends?: { list: () => Promise<Shared[]>; keep: (id: string) => Promise<string> }; /** What the owner can do in all running servers, on the Admin page. */ controls?: Pick<AdminControls, 'look' | 'set' | 'remove'>; /** Reminders the orchestrator sets for the owner. */ remind?: Pick<Reminders, 'set' | 'coming' | 'remove'>; /** The place the owner builds in on Roblox, as last saved there; null: they do not. */ online?: (gameId: number, patience: number) => Promise<OnlineCopy | null>; /** The game's page on Roblox, what is in one of its pictures, and what is planned for it. */ page?: { read: (gameId: number) => Promise<RobloxPage>; picture: (gameId: number, url: string) => Promise<Buffer>; planned: (gameId: number) => Releases }; /** The same with all that belongs to it, when the key may change it too. */ entry?: (gameId: number, what: Where) => Promise<Entry | undefined>; /** Saves a new value over exactly that version. */ save?: (gameId: number, what: Where, was: Entry, value: unknown) => Promise<{ revision: string }>; /** Makes one picture with OpenAI's image model, on the owner's ChatGPT plan. */ paint?: (p: Painting) => Promise<Buffer>; /** How long an agent waits for a teammate's answer, in ms. Only tests change it. */ patience?: number; /** This account is signed in with a plan, so it can go on when the other one is used up. */ standby?: (p: Provider) => boolean; /** One entry the published game saved. Undefined when there is none. */ saved?: (gameId: number, what: { store: string; key: string; scope: string }) => Promise<unknown>; cfg: Config; db: Db; runner: Runner; codex?: Runner; trends: TrendsApi; vf: VertexForge; /** Where agents' connection to Vertex Forge is, or null when it is not installed. */ vfServer?: () => string | null; /** A hidden Blender whose scene stays in this file, or nowhere. */ blender?: (keep: string | null) => Blender; rojo?: string; /** How full the plans are, for when a refusal does not say when it ends. */ plan?: (p: Provider) => Promise<PlanLimit[] | null>; /** Stands in for datastores when the owner tries a version. */ tests?: { url: string; saves: TestSaves }; /** Roblox Studio, for agents to try their work in. */ desk?: Desk; /** What players can buy in a game with Robux. */ store?: (gameId: number, fresh?: boolean) => Promise<Store>; /** Makes or changes one of those. Only used for what the owner agreed to on a card. */ sell?: (gameId: number, x: Sell) => Promise<{ id: number }>; /** How the published game is doing. */ numbers?: (gameId: number) => Promise<NumbersPage>; /** Keeps a picture of the game as an icon for one of those. */ sellIcon?: (gameId: number, picture: string) => { id: string; url: string | null }; /** Photos of real things. Left out in tests that must not go online. */ photos?: PhotoSearch; /** Turns a drawing into a PNG. */ draw?: (d: Drawing) => Promise<Buffer>; /** The models of every account that is ready. */ models?: () => Record<Provider, Model[]> }
 /** Something in one game that can be kept: a model, or how a piece was made. "saved" is its place in the library, once it is there. */
 export interface GameItem { id: string; kind: 'model' | 'style'; name: string; about: string; guide: string; pictures: string[]; roles: Role[]; careful: boolean; saved: string | null; /** Words to find a model by. */ tags?: string[]; /** Tells which model it is, whatever it is called. */ key?: string; /** The page should draw a picture of it. */ draw?: boolean }
 export interface Study { id: number; folder: string; about: string; line: string; error: string | null; style: string | null }
 /** No new runs for this account until then. `only`: just for models of this kind. */
-export interface Pause { provider: Provider; until: number; /** False: nobody said when, so this is only the next try. */ sure: boolean; only?: string; /** The owner's own stop at this percentage, not the end of the plan. */ at?: number; /** The rest of it is kept for making pictures. */ pictures?: true }
+export interface Pause { provider: Provider; until: number; /** False: nobody said when, so this is only the next try. */ sure: boolean; only?: string; /** The owner's own stop at this percentage, not the end of the plan. */ at?: number; /** The rest of it is kept for making pictures. */ pictures?: true; /** Not a plan but the API key: at the owner's own amount when `sure`, or with nothing left on it. */ money?: true }
 /** Starts every note about changed rules. */
 const RULES = '[App] What is settled about the game changed.';
 const PLAN: Record<Provider, string> = { claude: 'Claude', codex: 'ChatGPT' };
@@ -134,14 +135,47 @@ export class Engine extends EventEmitter {
 
   // ---------------------------------------------------------------- when the plan is used up
   /** Kept in the database, so closing the app does not end it. `leads`: games whose orchestrator goes on afterwards. */
-  private rest: { pauses: Pause[]; leads: number[]; /** Go on until then although the owner's own percentage is reached. */ anyway?: Partial<Record<Provider, number>> } = { pauses: [], leads: [] };
+  private rest: { pauses: Pause[]; leads: number[]; /** Go on until then although the owner's own percentage is reached. */ anyway?: Partial<Record<Provider, number>>; /** Anthropic said nothing is left on the API key; not tried again before this. */ empty?: number } = { pauses: [], leads: [] };
   private alarm?: NodeJS.Timeout;
   private keepRest() {
     this.d.db.run('INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', 'paused', JSON.stringify(this.rest));
     for (const x of this.d.db.all<Game>('SELECT id FROM games')) this.changed(x.id);
     clearInterval(this.alarm); if (this.rest.pauses.length) { this.alarm = setInterval(() => this.wake(), 15_000); this.alarm.unref(); } // looks at the clock, because a PC that slept misses a long timer
   }
-  private paused({ provider, model }: Pick<Ai, 'provider' | 'model'>, now = Date.now()) { return this.rest.pauses.find((p) => p.provider === provider && p.until > now && (!p.only || model.toLowerCase().includes(p.only))); }
+  private planPaused({ provider, model }: Pick<Ai, 'provider' | 'model'>, now = Date.now()) { const money = this.d.key?.() === 'only'; return this.rest.pauses.find((p) => p.provider === provider && p.until > now && (!p.money || money) && (!p.only || model.toLowerCase().includes(p.only))); }
+  /** Why this job waits. While the API key pays for it, a used-up plan does not matter. */
+  private paused(ai: Pick<Ai, 'provider' | 'model'>, now = Date.now()) { const p = this.planPaused(ai, now); return p && this.onKey(ai) ? undefined : p; }
+
+  // ---------------------------------------------------------------- the API key and its monthly amount
+  /** What agents used of the API key this month, running ones included. */
+  credit(): CreditInfo {
+    const c = this.settings.get().credit, now = Date.now(), [since, again] = monthOf(now, c.day), spent = paidSince(this.d.db, since) + [...this.running.values()].reduce((n, r) => n + r.spent, 0);
+    return { ...c, how: this.d.key?.() ?? null, spent, left: c.month ? Math.max(0, c.month - c.keep - spent) : null, since, again, empty: (this.rest.empty ?? 0) > now };
+  }
+  /** The key may pay for more now. */
+  private keyGoes(c = this.credit(), least = 0) { return !c.empty && (c.left === null ? c.how === 'only' : c.left > least) && (c.how === 'only' || c.how === 'beside' && c.use !== 'off'); }
+  /** This job runs on the API key beside the plan. */
+  private onKey(ai: Pick<Ai, 'provider' | 'model'>) {
+    if (ai.provider !== 'claude' || this.d.key?.() !== 'beside') return false; const { use } = this.settings.get().credit;
+    return use !== 'off' && (use === 'first' || !!this.planPaused(ai)) && this.keyGoes(this.credit(), LITTLE);
+  }
+  private metering?: NodeJS.Timeout;
+  /** Asks what the runs on the key have cost so far, and stops them at the owner's amount. */
+  private async meter() {
+    const on = [...this.running.values()].filter((r) => r.key); if (!on.length) { clearInterval(this.metering); this.metering = undefined; return; }
+    if (!this.metering) { this.metering = setInterval(() => void this.meter(), 10_000); this.metering.unref(); }
+    const was = this.credit().spent; await Promise.all(on.map((r) => r.look())); const c = this.credit(); if (c.spent !== was) this.emit('credit', {});
+    if (this.keyGoes(c)) return; if (c.how === 'only' && !c.empty) this.keyEnds('amount'); for (const r of on) if (this.running.has(r.id)) r.halt();
+  }
+  /** Nothing more is paid with the key: until next month, or until it is worth another try. */
+  private keyEnds(why: 'amount' | 'empty', resets: number | null = null) {
+    const now = Date.now(), known = resets && resets > now ? resets : 0, only = this.d.key?.() === 'only';
+    if (why === 'empty') this.rest.empty = known || now + (only ? SOON : 6 * 3_600_000);
+    if (only) this.rest.pauses = [...this.rest.pauses.filter((p) => !p.money), { provider: 'claude', until: why === 'amount' ? this.credit().again : this.rest.empty!, sure: why === 'amount' || !!known, money: true }];
+    this.keepRest(); this.emit('credit', {});
+  }
+  /** The other one it goes on with, in words. */
+  private onto(ai: Ai, from: Provider, l?: Limit) { return this.onKey(ai) ? 'your API credits' : l?.key && ai.provider === from ? `your ${PLAN[ai.provider]} plan` : PLAN[ai.provider]; }
   /** Who does this job now: the one the owner chose, or the other account while the plan of that one is used up. */
   private now(ai: Ai, who: Who): Ai {
     const p: Provider = ai.provider === 'claude' ? 'codex' : 'claude'; if (ai.stay || !this.paused(ai) || !this.settings.get().switchOver || !this.d.standby?.(p)) return ai;
@@ -154,6 +188,7 @@ export class Engine extends EventEmitter {
     return [...([['orchestrator', 'orchestrator'], ['scripter', ROLE_NAMES.scripter], ['modeler', ROLE_NAMES.modeler], ...(review ? [['reviewer', 'Reviewer']] : [])] as [Who, string][]).filter(([w]) => waits(ai[w])).map(([, n]) => n), ...crew.filter(waits).map((k) => k.name)];
   }
   private usedUp(provider: Provider, l: Limit) {
+    if (l.key) { if (l.key === 'empty' || this.d.key?.() === 'only' && !this.keyGoes()) this.keyEnds(l.key, l.resets); return; }
     const now = Date.now(), sure = !!l.resets && l.resets > now, until = sure ? l.resets! + 20_000 : now + SOON, had = this.rest.pauses.find((p) => p.provider === provider && p.only === l.only);
     if (had && had.until > now && (had.sure || !sure)) return; const next: Pause = { provider, until, sure, ...(l.only ? { only: l.only } : {}) };
     this.rest.pauses = [...this.rest.pauses.filter((p) => p !== had), next]; this.keepRest();
@@ -163,7 +198,7 @@ export class Engine extends EventEmitter {
     }).catch(() => {});
   }
   // The owner's own stop, before the plan itself says no.
-  private running = new Map<object, { provider: Provider; model: string; halt: () => void }>();
+  private running = new Map<object, { id: object; provider: Provider; model: string; halt: () => void; /** Paid with the API key, and what it added so far. */ key: boolean; spent: number; look: () => Promise<void> }>();
   /** No pictures before then: the ChatGPT plan reached the owner's own percentage. */ private noPaint = 0;
   private looked: Partial<Record<Provider, number>> = {}; private lookOut?: NodeJS.Timeout;
   /** Asks how full the plans in use are, at most every two minutes for each. */
@@ -172,20 +207,24 @@ export class Engine extends EventEmitter {
     for (const p of new Set([...this.running.values()].map((r) => r.provider))) if (agentsStopAt(this.settings.get(), p) && Date.now() - (this.looked[p] ?? 0) > 115_000) void this.weigh(p);
   }
   private async weigh(p: Provider) {
-    this.looked[p] = Date.now(); const list = await this.d.plan?.(p).catch(() => null) ?? []; if (!list.length) return; const s = this.settings.get(), at = agentsStopAt(s, p), pictures = at !== s.stopAt[p], now = Date.now(), free = (this.rest.anyway?.[p] ?? 0) > now, had = this.rest.pauses.filter((x) => x.provider === p && x.at);
+    this.looked[p] = Date.now(); const list = await this.d.plan?.(p).catch(() => null) ?? []; if (!list.length) return; const s = this.settings.get(), at = agentsStopAt(s, p), pictures = at !== s.stopAt[p], now = Date.now(), free = (this.rest.anyway?.[p] ?? 0) > now, had = this.rest.pauses.filter((x) => x.provider === p && x.at && !x.money);
     if (p === 'codex') this.noPaint = s.stopAt.codex && !free ? Math.max(0, ...list.filter((x) => !/ only$/.test(x.name) && x.percent >= s.stopAt.codex).map((x) => x.resets ? Date.parse(x.resets) : now + SOON)) : 0;
     const over = !at || free ? [] : list.flatMap((x): Pause[] => { const one = / only$/.test(x.name), only = one ? family(x.name) : undefined; if (x.percent < at || (one && (p === 'codex' || !only))) return []; const back = x.resets ? Date.parse(x.resets) : 0; return [{ provider: p, at, ...(pictures ? { pictures } : {}), sure: back > now, until: back > now ? back + 20_000 : now + SOON, ...(only ? { only } : {}) }]; });
     const next = over.filter((x) => !over.some((y) => y !== x && y.only === x.only && (y.until > x.until || y.until === x.until && over.indexOf(y) < over.indexOf(x)))), used = this.rest.pauses.filter((x) => !had.includes(x)); // the one that comes back last counts
     if (JSON.stringify(had) !== JSON.stringify(next)) { this.rest.pauses = [...used, ...next]; this.keepRest(); }
-    for (const r of this.running.values()) if (r.provider === p && this.paused(r)?.at) r.halt();
+    for (const r of this.running.values()) if (r.provider === p && !r.key && this.planPaused(r)?.at) r.halt();
     if (had.length && had.some((x) => !next.some((y) => y.only === x.only))) this.wake();
   }
   /** Why nothing of this plan is used now, for a sentence that starts with "Your". */
-  private spent(p: Provider) { const x = this.rest.pauses.find((x) => x.provider === p && x.until > Date.now()); return x?.pictures ? `${PLAN[p]} usage reached ${x.at}%, and you keep the rest for pictures` : x?.at ? `${PLAN[p]} usage reached the ${x.at}% you set` : `${PLAN[p]} usage is used up`; }
+  private spent(p: Provider, l?: Limit) {
+    const x = this.rest.pauses.find((x) => x.provider === p && x.until > Date.now() && (!x.money || this.d.key?.() === 'only')), k = l?.key ?? (x?.money ? x.sure && !this.credit().empty ? 'amount' : 'empty' : null);
+    if (k) return k === 'empty' ? 'API credits are used up' : this.d.key?.() === 'beside' && this.settings.get().credit.use === 'off' ? 'API key is turned off for agents' : 'API key reached the amount you set for this month';
+    return x?.pictures ? `${PLAN[p]} usage reached ${x.at}%, and you keep the rest for pictures` : x?.at ? `${PLAN[p]} usage reached the ${x.at}% you set` : `${PLAN[p]} usage is used up`; }
   /** Ends the pauses that are over, or all of them when the owner wants to try now, and goes on with what waited. */
   wake(all = false) {
-    if (all) for (const x of this.rest.pauses) if (x.at) this.rest.anyway = { ...this.rest.anyway, [x.provider]: Math.max(x.until, this.rest.anyway?.[x.provider] ?? 0) };
-    const now = Date.now(), left = all ? [] : this.rest.pauses.filter((p) => p.until > now); if (left.length !== this.rest.pauses.length) { this.rest.pauses = left; this.keepRest(); }
+    if (all) delete this.rest.empty; // the owner's own amount for the key stays: it is changed in the settings
+    if (all) for (const x of this.rest.pauses) if (x.at && !x.money) this.rest.anyway = { ...this.rest.anyway, [x.provider]: Math.max(x.until, this.rest.anyway?.[x.provider] ?? 0) };
+    const now = Date.now(), left = this.rest.pauses.filter((p) => p.until > now && (!all || p.money && p.sure)); if (left.length !== this.rest.pauses.length) { this.rest.pauses = left; this.keepRest(); }
     const { ai } = this.settings.get();
     if (this.rest.leads.length && !this.paused(this.now(ai.orchestrator, 'orchestrator'))) { const l = this.rest.leads; this.rest.leads = []; this.keepRest(); for (const id of l) if (this.d.db.get('SELECT 1 FROM games WHERE id=?', id) && !this.lead.has(id)) this.runLead(id); }
     if (!this.paused(this.now(ai.reviewer, 'reviewer'))) for (const t of this.d.db.all<Task>(`SELECT * FROM tasks WHERE status='checking' AND line=?`, WAITS)) if (!this.live.has(t.id) && !this.starting.has(t.id)) this.startCheck(t.id);
@@ -249,10 +288,13 @@ export class Engine extends EventEmitter {
   // ---------------------------------------------------------------- settings
   getSettings() { return this.settings.get(); }
   setSettings(p: Partial<Settings>) {
-    const limits = (x: Provider) => { const s = this.settings.get(); return `${agentsStopAt(s, x)} ${s.stopAt[x]}`; }, was = { claude: limits('claude'), codex: limits('codex') }; try { this.settings.set(p); } catch (e: any) { throw new UserError(e.message); }
+    const key = JSON.stringify(this.settings.get().credit), limits = (x: Provider) => { const s = this.settings.get(); return `${agentsStopAt(s, x)} ${s.stopAt[x]}`; }, was = { claude: limits('claude'), codex: limits('codex') }; try { this.settings.set(p); } catch (e: any) { throw new UserError(e.message); }
     for (const x of ['claude', 'codex'] as const) { if (limits(x) === was[x]) continue; if (x === 'codex') this.noPaint = 0; if (this.rest.anyway) delete this.rest.anyway[x]; if (agentsStopAt(this.settings.get(), x)) void this.weigh(x); else this.rest.pauses = this.rest.pauses.filter((y) => y.provider !== x || !y.at); this.keepRest(); }
+    if (JSON.stringify(this.settings.get().credit) !== key) { delete this.rest.empty; this.rest.pauses = this.rest.pauses.filter((x) => !x.money); this.keepRest(); this.keyLeft(); void this.meter(); this.emit('credit', {}); }
     this.emit('settings', {}); this.wake(); return this.settings.get();
   }
+  /** With everything on the key, reaching the amount pauses everything. */
+  private keyLeft() { const c = this.credit(); if (c.how === 'only' && c.left !== null && c.left <= LITTLE && !this.rest.pauses.some((p) => p.money && p.until > Date.now())) this.keyEnds('amount'); }
   saveKind(k: Parameters<ReturnType<typeof openSettings>['saveKind']>[0]) {
     let kind: Kind; try { kind = this.settings.saveKind(k); } catch (e: any) { throw new UserError(e.message); }
     this.emit('settings', {}); this.tick(); return kind;
@@ -267,7 +309,7 @@ export class Engine extends EventEmitter {
   private runsOn({ provider, model, effort }: Ai) { return `${this.d.models?.()[provider]?.find((m) => m.id === model)?.name ?? (model || PROVIDER_NAMES[provider])}${effort ? `, ${{ low: 'low', medium: 'medium', high: 'high', xhigh: 'extra high', max: 'max' }[effort] ?? effort} thinking` : ''}`; }
   usage(since: number, game: number | null) { return usage(this.d.db, since, game); }
   private used(u: Pick<Used, 'who' | 'name' | 'session' | 'game' | 'task'>, ai: Ai, since: number, total: Parameters<typeof record>[2]) {
-    const cost = record(this.d.db, { ...u, ...ai, ms: Date.now() - since }, total); if (total) this.emit('usage', {}); return cost;
+    const cost = record(this.d.db, { ...u, ...ai, ms: Date.now() - since }, total); if (total) this.emit('usage', {}); if (total?.key) { this.keyLeft(); this.emit('credit', {}); } return cost;
   }
   /** The end of the first-start screen: everything runs on what the owner signed in to. */
   finishSetup(provider?: Provider) {
@@ -276,10 +318,14 @@ export class Engine extends EventEmitter {
   }
   private run(provider: Provider, o: Parameters<Runner>[0]) {
     const r = provider === 'codex' ? this.d.codex : this.d.runner;
-    if (!r) throw new Error('Codex is not available.'); const h = r(o), key = {}; let halted = false;
-    this.running.set(key, { provider, model: o.model, halt: () => { halted = true; h.stop(); } }); this.watchPlans();
+    if (!r) throw new Error('Codex is not available.'); const beside = this.onKey({ provider, model: o.model }), pays = beside || provider === 'claude' && this.d.key?.() === 'only', { left } = pays ? this.credit() : { left: null }; let halted = false, session = o.resume;
+    const h = r(pays ? { ...o, ...(beside ? { key: true } : {}), ...(left ? { budget: left } : {}), onEvent: (e) => { if (e.kind === 'session') session = e.id; o.onEvent(e); } } : o), key = {};
+    const own = { id: key, provider, model: o.model, key: pays, spent: 0, halt: () => { halted = true; h.stop(); }, look: async () => { const n = await h.cost?.(); if (n) own.spent = onTop(n, session ? this.d.db.get<{ n: number }>('SELECT TOTAL(cost) n FROM usage WHERE session=?', session)!.n : 0); } };
+    this.running.set(key, own); this.watchPlans(); if (pays) void this.meter();
     // Stopped at the owner's percentage: it ends like one whose plan is used up, so that it goes on in the same way.
-    const done = h.done.finally(() => { this.running.delete(key); }).then((x) => { const p = halted && x.stopped ? this.paused({ provider, model: o.model }) : undefined; return p ? { ...x, ok: false, stopped: false, error: `Your ${PLAN[provider]} usage reached the ${p.at}% you set`, limit: { resets: p.until, ...(p.only ? { only: p.only as 'opus' } : {}) } } : x; });
+    const done = h.done.finally(() => { this.running.delete(key); }).then((x): RunResult => {
+      if (pays) { const cut = halted && x.stopped, limit: Limit | undefined = cut ? { resets: null, key: 'amount' } : x.limit && { ...x.limit, key: x.limit.key ?? 'empty' }; return { ...x, ...(x.used ? { used: { ...x.used, key: true } } : {}), ...(limit ? { limit } : {}), ...(cut ? { ok: false, stopped: false, error: `Your ${this.spent(provider, limit)}` } : {}) }; }
+      const p = halted && x.stopped ? this.planPaused({ provider, model: o.model }) : undefined; return p ? { ...x, ok: false, stopped: false, error: `Your ${PLAN[provider]} usage reached the ${p.at}% you set`, limit: { resets: p.until, ...(p.only ? { only: p.only as 'opus' } : {}) } } : x; });
     return { push: (t: string) => h.push(t), stop: () => { halted = false; h.stop(); }, done };
   }
 
@@ -350,7 +396,7 @@ export class Engine extends EventEmitter {
   state(gameId: number) {
     const { db } = this.d, game = this.game(gameId), now = Date.now();
     return {
-      game, leadOn: (({ provider, model }) => ({ provider, model }))(this.now(this.settings.get().ai.orchestrator, 'orchestrator')), leadBusy: this.lead.has(gameId), unread: this.lead.has(gameId) || this.leadSignedOut.has(gameId) || this.rest.leads.includes(gameId) ? 0 : this.unread(gameId).filter((u) => u.owner).length, leadSince: this.leadSince.get(gameId) ?? null, leadText: this.leadText.get(gameId) ?? '', leadLine: this.leadLine.get(gameId) ?? null, maxAgents: this.settings.get().maxAgents, idle: this.idleAgents(), now, paused: this.rest.pauses.filter((p) => p.until > now).map((p) => { const at: Ai = { provider: p.provider, model: p.only ?? '', effort: '' }, by = this.now(at, 'orchestrator'); return by === at ? p : { ...p, by: by.provider, stay: this.staying(p) }; }), studio: this.d.desk?.state() ?? { using: null, waiting: [] },
+      game, leadOn: (({ provider, model }) => ({ provider, model }))(this.now(this.settings.get().ai.orchestrator, 'orchestrator')), leadBusy: this.lead.has(gameId), unread: this.lead.has(gameId) || this.leadSignedOut.has(gameId) || this.rest.leads.includes(gameId) ? 0 : this.unread(gameId).filter((u) => u.owner).length, leadSince: this.leadSince.get(gameId) ?? null, leadText: this.leadText.get(gameId) ?? '', leadLine: this.leadLine.get(gameId) ?? null, maxAgents: this.settings.get().maxAgents, idle: this.idleAgents(), now, paused: this.rest.pauses.filter((p) => p.until > now && (!p.money || this.d.key?.() === 'only')).map((p) => { const at: Ai = { provider: p.provider, model: p.only ?? '', effort: '' }, by = this.now(at, 'orchestrator'); return this.onKey(at) ? { ...p, key: true } : by === at ? p : { ...p, by: by.provider, stay: this.staying(p) }; }), studio: this.d.desk?.state() ?? { using: null, waiting: [] },
       messages: db.all('SELECT * FROM (SELECT * FROM messages WHERE game_id=? ORDER BY id DESC LIMIT 300) ORDER BY id', gameId),
       tasks: db.all<Task>('SELECT * FROM tasks WHERE game_id=? ORDER BY id', gameId).map((t) => ({ ...t, agent: this.maker(t).name, busy: this.live.has(t.id), since: this.live.get(t.id)?.since ?? null })),
       together: this.together(gameId), reviews: db.all('SELECT r.* FROM reviews r JOIN tasks t ON t.id=r.task_id WHERE t.game_id=? ORDER BY r.id', gameId),
@@ -430,9 +476,9 @@ export class Engine extends EventEmitter {
       } else if (r.limit) {
         this.usedUp(provider, r.limit); const other = this.now(this.settings.get().ai.orchestrator, 'orchestrator'); over = !this.paused(other);
         if (didAnything) this.hold(gameId, over ? '[App] The usage of the account you ran on ran out in the middle of this work, so you carry on with it from here. Look at what is done already before you do anything twice.' : '[App] The usage ran out in the middle of your work and is back now. Go on where you stopped.', false);
-        if (over) this.say(gameId, 'app', `Your ${this.spent(provider)}, so the orchestrator goes on with ${PLAN[other.provider]}${other.provider === provider ? ` on ${this.runsOn(other)}` : ''} until it is back.`);
+        if (over) this.say(gameId, 'app', `Your ${this.spent(provider, r.limit)}, so the orchestrator goes on with ${this.onto(other, provider, r.limit)}${other.provider === provider && !r.limit.key && !this.onKey(other) ? ` on ${this.runsOn(other)}` : ''}${r.limit.key ? '' : ' until it is back'}.`);
         else { if (!this.rest.leads.includes(gameId)) this.rest.leads.push(gameId); this.keepRest();
-        this.say(gameId, 'app', `Your ${this.spent(provider)}. ${didAnything ? 'The orchestrator goes on by itself' : 'Your message is kept, and the orchestrator reads it by itself'} when it is back. The time is at the top of the page.`); }
+        this.say(gameId, 'app', `Your ${this.spent(provider, r.limit)}. ${didAnything ? 'The orchestrator goes on by itself' : 'Your message is kept, and the orchestrator reads it by itself'} when it is back. The time is at the top of the page.`); }
       } else if (r.error) this.say(gameId, 'app', `The orchestrator stopped: ${r.error}${didAnything ? '' : ' Your message was not lost.'}`);
       if (!didAnything) { if (r.ok) this.wasRead(gameId, held); else this.d.db.update('games', gameId, { session_id: game.session_id, provider: game.provider }); }
       this.changed(gameId);
@@ -1023,7 +1069,7 @@ export class Engine extends EventEmitter {
         if (move && !tooLate) Object.assign(f, move);
         else if (r.stopped && !tooLate) Object.assign(f, { status: 'stopped', line: run.submitted && !waiting && !box.length && this.settings.get().review ? HELD : this.easing?.ids.has(t.id) ? PAUSED : 'Stopped' });
         else if (r.lost && unread) { Object.assign(f, { status: 'queued', session_id: t.session_id, provider: '', line: 'Starting again from what is saved' }); this.event(t, 'start', 'Its old conversation is no longer on this PC, so it carries on from its files and your messages'); }
-        else if (r.error && r.limit) { const next = this.maker(now).ai, goes = !this.paused(next); Object.assign(f, { status: 'queued', line: goes ? `Goes on with ${PLAN[next.provider]}` : WAITS }); this.event(t, 'step', goes ? `Your ${this.spent(provider)}, so it goes on with ${PLAN[next.provider]} from the files and what was said` : `Your ${this.spent(provider)}. Its files and conversation are kept, and it goes on by itself when the usage is back`); }
+        else if (r.error && r.limit) { const next = this.maker(now).ai, goes = !this.paused(next); Object.assign(f, { status: 'queued', line: goes ? `Goes on with ${this.onto(next, provider, r.limit)}` : WAITS }); this.event(t, 'step', goes ? `Your ${this.spent(provider, r.limit)}, so it goes on with ${this.onto(next, provider, r.limit)}${next.provider === provider ? '' : ' from the files and what was said'}` : `Your ${this.spent(provider, r.limit)}. Its files and conversation are kept, and it goes on by itself when the usage is back`); }
         else if (onward) { this.more.set(t.id, (this.more.get(t.id) ?? 0) + 1); Object.assign(f, { status: 'queued', line: 'Goes on with new steps' }); goes = kept; this.event(t, 'step', 'This is a long task, so it goes on with new steps'); }
         else if (r.error) { this.more.delete(t.id); Object.assign(f, { status: 'failed', error: r.error, line: r.error.slice(0, 200) }); this.event(t, 'problem', r.error); }
         else if (waiting) Object.assign(f, { status: 'waiting', line: 'Waiting for your answer' });
@@ -1368,7 +1414,7 @@ export class Engine extends EventEmitter {
     const now = this.task(taskId); this.setTask(taskId, { run_ms: now.run_ms + Date.now() - startedAt, check_cost: now.check_cost + this.used({ who: 'reviewer', name: 'Reviewer', session, game: game.id, task: taskId }, { provider, model, effort: t.careful ? atLeastXhigh(effort) : effort }, startedAt, done.used) });
     if (signedOutOf(done.error)) this.emit('signed-out', signedOutOf(done.error));
     if (done.limit) this.usedUp(provider, done.limit); if (k.over || now.status !== 'checking') return;
-    if (done.limit && !verdict) { this.event(t, 'reviewer', `Your ${this.spent(provider)}, during the check. The Reviewer checks this version again with your other account, or when the usage is back.`); return this.setTask(taskId, { line: WAITS }); }
+    if (done.limit && !verdict) { this.event(t, 'reviewer', `Your ${this.spent(provider, done.limit)}, during the check. The Reviewer checks this version again with ${this.d.key?.() === 'beside' ? 'what else you have' : 'your other account'}, or when the usage is back.`); return this.setTask(taskId, { line: WAITS }); }
     if (verdict && !verdict.ok && returns < MAX_RETURNS) {
       db.update('reviews', r.id, { status: 'changes', note: verdict.fixes, report: verdict.report, sent_back: 1 });
       this.event(t, 'reviewer', `Sent back: ${verdict.fixes}`);
@@ -1992,7 +2038,7 @@ export class Engine extends EventEmitter {
     if (this.rest.leads.length && soon(ai.orchestrator)) return false;
     return !this.d.db.all<Task>(`SELECT * FROM tasks WHERE status='queued' OR (status='checking' AND line=?)`, WAITS).some((t) => t.status === 'checking' ? soon(ai.reviewer) : (JSON.parse(t.depends_on) as number[]).every((x) => ['approved', 'unneeded'].includes(this.task(x).status)) && soon(this.maker(t).ai));
   }
-  shutdown() { for (const k of this.atCheck.values()) clearInterval(k.watch); clearInterval(this.alarm); clearInterval(this.lookOut); for (const t of this.later.values()) clearTimeout(t); void this.d.desk?.shutdown(); for (const h of [...this.lead.values(), ...this.studying(), ...[...this.live.values()].map((l) => l.handle)]) h.stop(); }
+  shutdown() { for (const k of this.atCheck.values()) clearInterval(k.watch); clearInterval(this.alarm); clearInterval(this.lookOut); clearInterval(this.metering); for (const t of this.later.values()) clearTimeout(t); void this.d.desk?.shutdown(); for (const h of [...this.lead.values(), ...this.studying(), ...[...this.live.values()].map((l) => l.handle)]) h.stop(); }
 }
 
 /** The output repeats itself a lot. Same lines in a row become one, and only the latest part is kept. */

@@ -95,6 +95,7 @@ Code: `server/importing.ts`, `server/sessions.ts`; tests: `test/import.test.ts`.
 
 - **My Claude Code**: agents run through the Claude Code installed on the PC (2.1.314 or newer), on whatever it is signed in to. The app only asks it "signed in, yes or no?".
 - **API key**: agents run through the unmodified Claude Code that comes with Anthropic's agent kit, so nothing has to be installed. The key is checked with Anthropic, then kept in `data/claude-key.bin`, locked by Windows for this user. The page can hand a key in or remove it, never read it.
+- **API key beside the plan** (`server/credit.ts`, `Engine.credit` and `onKey` in `server/engine.ts`): the plan stays the main account. When a run starts, the engine decides whether the key pays for it (`RunOptions.key`). Such runs are marked in the `usage` table (`key`), and the month is their sum plus what running ones say they cost, asked every 10 seconds. At the owner's amount they are stopped and go on like after a used-up plan. A run also gets what is left as its budget. A run on the key that is under way when the plan is back finishes on the key. Anthropic has no way to ask for the balance of a key.
 - Code: `server/claude.ts`, `desktop/main.mjs`. `test/key-smoke.mjs <scratch folder>` checks saving, restarting and removing in the built app with a made-up key.
 
 ## Your own agents and usage

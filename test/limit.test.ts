@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { claudeRunner, OUT_OF_STEPS, singleModels, stepWarnings, USED_UP } from '../server/runner.ts';
+import { claudeRunner, EMPTY, OUT_OF_STEPS, singleModels, stepWarnings, USED_UP } from '../server/runner.ts';
 
 const root = mkdtempSync(join(tmpdir(), 'rgm-')); after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
 const run = async (lines: object[]) => {
@@ -21,6 +21,8 @@ test('a used-up plan is told apart from other errors, with the time it is back',
   assert.deepEqual([plain.ok, plain.limit], [false, { resets: 1_900_000_000_000 }]); assert.deepEqual([opus.ok, opus.limit], [false, { resets: 1_900_000_000_000, only: 'opus' }]); assert.deepEqual(text.limit, { resets: null });
   assert.deepEqual((await run([refused({ rateLimitType: undefined }), said('rate_limit'), end(true, "You've hit your Fable 5 limit")])).limit, { resets: 1_900_000_000_000, only: 'fable' });
   assert.deepEqual([busy.ok, busy.limit], [false, undefined], 'only busy for a moment'); assert.deepEqual([extra.ok, extra.limit], [true, undefined], 'extra usage let it go on');
+  const broke = await run([said('billing_error'), end(true, 'Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.')]); assert.deepEqual(broke.limit, { resets: null }); assert.ok(EMPTY.test('Credit balance too low'));
+  const capped = await run([said(), { ...end(true, ''), subtype: 'error_max_budget_usd', errors: ['Reached maximum budget ($1)'] }]); assert.deepEqual(capped.limit, { resets: null, key: 'amount' });
   for (const no of ['Reached the step limit for one run.', 'usage limit']) assert.ok(!USED_UP.test(no)); assert.ok(USED_UP.test("You've hit your usage limit. Upgrade to Pro or try again at 3:10 PM."));
 });
 test('an agent hears in time that its steps run out, once early and once right before the end', async () => {

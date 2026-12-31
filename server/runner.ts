@@ -12,6 +12,7 @@ export type AgentEvent =
   | { kind: 'read'; texts: string[] } // messages that arrived while it worked, and have now been handed over
   | { kind: 'tool'; name: string; input: any } | { kind: 'problem'; text: string } | { kind: 'image'; data: string; mime: string };
 export interface RunOptions {
+  /** Paid with the owner's API key although Claude runs on their plan. */ key?: boolean; /** Dollars this run may cost at most. */ budget?: number;
   cwd: string; prompt: string; resume?: string; system: string; model: string; maxTurns: number; files: string[]; /** Tokens: a conversation that gets longer than this goes on from a summary of its older part. Every step reads all of it again, so this is most of what a long task costs. */ window?: number;
   tools: AppTool[]; mcp?: Record<string, McpServerConfig>; gate: Gate; hidden?: string[]; effort?: string; onEvent: (e: AgentEvent) => void; /** Anything at all came from it, also what is no event, such as thinking. */ alive?: () => void;
   /** What to tell it when few steps are left, once in good time and once right before the end. Nothing is said when this gives nothing. */
@@ -19,12 +20,14 @@ export interface RunOptions {
 }
 export interface RunResult { ok: boolean; stopped: boolean; error?: string; /** The conversation to go on with is gone: Claude Code clears away old ones by itself. */ lost?: boolean; /** Of the whole session, earlier runs included. */ used?: Total; /** It ended because the plan's usage is used up. */ limit?: Limit; undelivered: string[] }
 /** When it is back, if they said so, and the one kind of model it is about. */
-export interface Limit { resets: number | null; only?: Family }
+export interface Limit { resets: number | null; only?: Family; /** It was the API key: at the owner's own amount, or with nothing left on it. */ key?: 'amount' | 'empty' }
 type Family = 'opus' | 'sonnet' | 'fable';
 export const family = (s: string) => /opus|sonnet|fable/i.exec(s)?.[0].toLowerCase() as Family | undefined;
 export const USED_UP = /(?:hit|reached) your [\w ,-]{0,40}limit|usage limit (?:has been )?(?:reached|exceeded)|out of (?:extra )?usage/i;
+/** Nothing is left on the API key. */
+export const EMPTY = /credit balance (?:is )?too low/i, OVER_BUDGET = 'Reached the amount set for the API key.';
 export const GONE = /no conversation found|no rollout found/i;
-export interface RunHandle { push(text: string): boolean; stop(): void; done: Promise<RunResult> }
+export interface RunHandle { /** What the whole session has cost so far, while it runs. Null: not known. */ cost?(): Promise<number | null>; push(text: string): boolean; stop(): void; done: Promise<RunResult> }
 export type Runner = (o: RunOptions) => RunHandle;
 
 export const OUT_OF_STEPS = 'Reached the step limit for one run.';
@@ -47,9 +50,9 @@ const totals = (cost: number, models: Record<string, { inputTokens: number; cach
 const user = (text: string): SDKUserMessage => ({ type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null });
 
 /** The Claude Code to run, and the environment it gets. Asked at every start, so a change of account counts from the next one. */
-export type ClaudeProgram = () => { exe: string | null; env: Record<string, string | undefined> };
+export type ClaudeProgram = (withKey?: boolean) => { exe: string | null; env: Record<string, string | undefined> };
 const compacting = <T extends { env?: Record<string, string | undefined> }>(s: T, window?: number): T => window ? { ...s, env: { ...s.env, CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(window) } } : s;
-const started = (p: ClaudeProgram) => { const { exe, env } = p(); if (!exe) throw new Error(SIGNED_OUT); return { pathToClaudeCodeExecutable: exe, env }; };
+const started = (p: ClaudeProgram, withKey?: boolean) => { const { exe, env } = p(withKey); if (!exe) throw new Error(SIGNED_OUT); return { pathToClaudeCodeExecutable: exe, env }; };
 
 /** The models this account can use, asked from Claude Code itself. Nothing is sent to a model. */
 export async function claudeModels(program: ClaudeProgram): Promise<Model[]> {
@@ -112,7 +115,7 @@ export const claudeRunner = (program: ClaudeProgram): Runner => (o) => {
       const q = asking = query({
         prompt: input(),
         options: {
-          cwd: o.cwd, resume: o.resume, systemPrompt: o.system, model: o.model, effort: (o.effort || undefined) as EffortLevel | undefined, maxTurns: o.maxTurns, abortController: abort, ...compacting(started(program), o.window),
+          cwd: o.cwd, resume: o.resume, systemPrompt: o.system, model: o.model, effort: (o.effort || undefined) as EffortLevel | undefined, maxTurns: o.maxTurns, abortController: abort, ...compacting(started(program, o.key), o.window), ...(o.budget ? { maxBudgetUsd: o.budget } : {}),
           settingSources: [], strictMcpConfig: true, mcpServersDelivery: 'argv', /* older versions of Claude Code know no other way */ tools: o.files, disallowedTools: o.hidden, includePartialMessages: true, permissionMode: 'default',
           mcpServers: { ...o.mcp, app },
           canUseTool: async () => ({ behavior: 'deny', message: 'Not available.' }), // the hook below decides; this only catches gaps
@@ -157,7 +160,7 @@ export const claudeRunner = (program: ClaudeProgram): Runner => (o) => {
           }
         } else if (m.type === 'result') {
           if (m.total_cost_usd) used = totals(m.total_cost_usd, m.modelUsage);
-          error = m.subtype !== 'success' ? (m.subtype === 'error_max_turns' ? OUT_OF_STEPS : m.errors?.join('\n') || m.subtype)
+          error = m.subtype !== 'success' ? (m.subtype === 'error_max_turns' ? OUT_OF_STEPS : m.subtype === 'error_max_budget_usd' ? OVER_BUDGET : m.errors?.join('\n') || m.subtype)
             : m.is_error ? m.result : limited && refused ? 'You have hit your limit.' : undefined;
           if (error || !queue.length) open = false;
           answers = new Set(); warn = stepWarnings(o.maxTurns, o.nearEnd); // the count starts again with the next message
@@ -165,14 +168,19 @@ export const claudeRunner = (program: ClaudeProgram): Runner => (o) => {
           wake();
         }
       }
-    } catch (e: any) { if (!stopped && error !== OUT_OF_STEPS) error = e?.message ?? String(e); } // Claude Code ends with an error of its own after that
+    } catch (e: any) { if (!stopped && error !== OUT_OF_STEPS && error !== OVER_BUDGET) error = e?.message ?? String(e); } // Claude Code ends with an error of its own after that
     if (error && /authenticat|not logged in|\/login|OAuth|invalid (x-)?api.key/i.test(error)) error = SIGNED_OUT;
     open = false; wake();
-    return { ok: !error && !stopped, stopped, error: stopped ? undefined : error, lost: !!o.resume && !stopped && GONE.test(error ?? ''), used, limit: error && !stopped && (refused || USED_UP.test(error)) ? { ...refused ?? { resets: null }, ...only(/your ([\w .-]*)limit/i.exec(error)?.[1] ?? '') } : undefined, undelivered: queue.splice(0) };
+    return { ok: !error && !stopped, stopped, error: stopped ? undefined : error, lost: !!o.resume && !stopped && GONE.test(error ?? ''), used, limit: error === OVER_BUDGET ? { resets: null, key: 'amount' } : error && !stopped && (refused || USED_UP.test(error) || EMPTY.test(error)) ? { ...refused ?? { resets: null }, ...only(/your ([\w .-]*)limit/i.exec(error)?.[1] ?? '') } : undefined, undelivered: queue.splice(0) };
   })();
 
   return {
     push: (t) => { if (!open) return false; queue.push(t); return true; },
+    async cost() {
+      if (!asking || !open) return null; let late: NodeJS.Timeout | undefined;
+      try { return await Promise.race([asking.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }).then((u) => u.session.total_cost_usd), new Promise<null>((ok) => { late = setTimeout(() => ok(null), 8000); })]); }
+      catch { return null; } finally { clearTimeout(late); }
+    },
     stop: () => {
       if (stopped) return; stopped = true; open = false;
       const end = () => { abort.abort(); wake(); }; if (!asking) return end();

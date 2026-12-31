@@ -1,6 +1,7 @@
 import type { Config } from './config.ts';
 import type { Db, Role } from './db.ts';
 import { slug } from './slug.ts';
+import { cleanCredit, NO_CREDIT, type Credit } from './credit.ts';
 
 export type Provider = 'claude' | 'codex';
 /** The program 3D models are made in. */
@@ -11,7 +12,7 @@ export type Who = 'orchestrator' | 'scripter' | 'modeler' | 'reviewer';
 export interface Ai { provider: Provider; model: string; effort: string; /** Waits until its own plan is back instead of going on with the other account. */ stay?: boolean }
 /** A kind of agent the owner (or the orchestrator for them) added: a Scripter or Modeler with its own speciality and model. */
 export interface Kind extends Ai { id: string; name: string; role: Role; about: string; /** How many of them may work at the same time. */ count: number }
-export interface Settings { maxAgents: number; /** Studio windows agents may have open at the same time; 0: as many as fit in this PC's memory. */ maxStudios: number; /** Approved models go into the owner's connected place without a click, which uploads them to their Roblox account. Off until the owner turns it on. */ addModels: boolean; /** From this percentage of a plan on, nothing of it is used any more until it resets; 0: use all of it. */ stopAt: Record<Provider, number>; /** So many percent of the ChatGPT plan are only for making pictures: agents stop that much earlier. 0: none. */ paintKeep: number; crew: Kind[]; ai: Record<Who, Ai>; review: boolean; /** Agents may try their work in Roblox Studio. */ studio: boolean; /** Agents may use free models and sounds from the Creator Store. */ store: boolean; /** Agents that write code keep their summaries short. */ brief: boolean; /** When the plan of one account is used up, the other one goes on until it is back. */ switchOver: boolean; /** Agents may make pictures with OpenAI's image model, on the ChatGPT plan. */ paint: boolean; modeling: Modeling; /** Where the owner said a program is. */ folders: Partial<Record<Modeling, string>>; setupDone: boolean; /** The tour of the pages was finished or skipped. It opens by itself until then. */ tourSeen: boolean }
+export interface Settings { /** The API key beside the plan, and its monthly amount. */ credit: Credit; maxAgents: number; /** Studio windows agents may have open at the same time; 0: as many as fit in this PC's memory. */ maxStudios: number; /** Approved models go into the owner's connected place without a click, which uploads them to their Roblox account. Off until the owner turns it on. */ addModels: boolean; /** From this percentage of a plan on, nothing of it is used any more until it resets; 0: use all of it. */ stopAt: Record<Provider, number>; /** So many percent of the ChatGPT plan are only for making pictures: agents stop that much earlier. 0: none. */ paintKeep: number; crew: Kind[]; ai: Record<Who, Ai>; review: boolean; /** Agents may try their work in Roblox Studio. */ studio: boolean; /** Agents may use free models and sounds from the Creator Store. */ store: boolean; /** Agents that write code keep their summaries short. */ brief: boolean; /** When the plan of one account is used up, the other one goes on until it is back. */ switchOver: boolean; /** Agents may make pictures with OpenAI's image model, on the ChatGPT plan. */ paint: boolean; modeling: Modeling; /** Where the owner said a program is. */ folders: Partial<Record<Modeling, string>>; setupDone: boolean; /** The tour of the pages was finished or skipped. It opens by itself until then. */ tourSeen: boolean }
 export interface Model { id: string; name: string; about: string; efforts: string[] }
 export const MAX_AGENTS = 20, MAX_KINDS = 20;
 export const PROVIDER_NAMES: Record<Provider, string> = { claude: 'Claude Code', codex: 'Codex' };
@@ -50,11 +51,11 @@ export function openSettings(db: Db, cfg: Config) {
     if (a.effort === undefined && w === 'modeler' && a.provider === 'claude' && a.model === 'sonnet') continue;
     ai[w] = { provider: a.provider, model: a.provider === 'claude' ? OLD_NAMES[a.model] ?? a.model : a.model, effort: a.effort ?? '', ...(a.stay ? { stay: true } : {}) };
   }
-  let now: Settings = { maxAgents: saved.maxAgents ?? cfg.maxAgents, maxStudios: saved.maxStudios ?? 0, addModels: saved.addModels === true, stopAt: { claude: saved.stopAt?.claude ?? 0, codex: saved.stopAt?.codex ?? 0 }, paintKeep: saved.paintKeep ?? 0, crew: saved.crew ?? [], ai, review: saved.review ?? cfg.review, studio: saved.studio ?? true, store: saved.store ?? false, brief: saved.brief ?? true, switchOver: saved.switchOver ?? true, paint: saved.paint ?? true, modeling: saved.modeling === 'blender' ? 'blender' : 'vertex-forge', folders: saved.folders ?? {}, setupDone: saved.setupDone ?? false, tourSeen: saved.tourSeen === true };
+  let now: Settings = { credit: { ...NO_CREDIT, ...saved.credit }, maxAgents: saved.maxAgents ?? cfg.maxAgents, maxStudios: saved.maxStudios ?? 0, addModels: saved.addModels === true, stopAt: { claude: saved.stopAt?.claude ?? 0, codex: saved.stopAt?.codex ?? 0 }, paintKeep: saved.paintKeep ?? 0, crew: saved.crew ?? [], ai, review: saved.review ?? cfg.review, studio: saved.studio ?? true, store: saved.store ?? false, brief: saved.brief ?? true, switchOver: saved.switchOver ?? true, paint: saved.paint ?? true, modeling: saved.modeling === 'blender' ? 'blender' : 'vertex-forge', folders: saved.folders ?? {}, setupDone: saved.setupDone ?? false, tourSeen: saved.tourSeen === true };
   return {
     get: () => now, first,
     set(p: Partial<Settings>) {
-      const next = { ...now, ...p, ai: { ...now.ai, ...p.ai }, stopAt: { ...now.stopAt, ...p.stopAt } };
+      const next = { ...now, ...p, ai: { ...now.ai, ...p.ai }, stopAt: { ...now.stopAt, ...p.stopAt }, credit: cleanCredit({ ...now.credit, ...p.credit }) };
       if (!Number.isInteger(next.maxAgents) || next.maxAgents < 1 || next.maxAgents > MAX_AGENTS) throw new Error(`Choose between 1 and ${MAX_AGENTS} agents`);
       if (!Number.isInteger(next.maxStudios) || next.maxStudios < 0 || next.maxStudios > MAX_AGENTS) throw new Error(`Choose between 1 and ${MAX_AGENTS} Studio windows`);
       const stopAt = { claude: next.stopAt.claude, codex: next.stopAt.codex }; if (Object.values(stopAt).some((n) => !Number.isInteger(n) || n < 0 || n > 99)) throw new Error('Choose a percentage between 1 and 99');
@@ -63,7 +64,7 @@ export function openSettings(db: Db, cfg: Config) {
       const clean = {} as Settings['ai'];
       for (const w of WHO) clean[w] = cleanAi(next.ai[w]);
       if (next.crew.length > MAX_KINDS) throw new Error(`There can be up to ${MAX_KINDS} kinds of agent. Remove one first.`);
-      now = { maxAgents: next.maxAgents, maxStudios: next.maxStudios, addModels: !!next.addModels, stopAt, paintKeep: next.paintKeep, crew: next.crew.map(cleanKind), review: !!next.review, studio: !!next.studio, store: !!next.store, brief: !!next.brief, switchOver: !!next.switchOver, paint: !!next.paint, modeling: next.modeling, folders: next.folders, setupDone: !!next.setupDone, tourSeen: !!next.tourSeen, ai: clean };
+      now = { credit: next.credit, maxAgents: next.maxAgents, maxStudios: next.maxStudios, addModels: !!next.addModels, stopAt, paintKeep: next.paintKeep, crew: next.crew.map(cleanKind), review: !!next.review, studio: !!next.studio, store: !!next.store, brief: !!next.brief, switchOver: !!next.switchOver, paint: !!next.paint, modeling: next.modeling, folders: next.folders, setupDone: !!next.setupDone, tourSeen: !!next.tourSeen, ai: clean };
       db.run(`INSERT INTO settings(key, value) VALUES('app', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, JSON.stringify(now));
       return now;
     },

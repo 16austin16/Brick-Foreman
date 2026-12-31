@@ -7,7 +7,7 @@ export type { SellRow } from '../../server/engine.ts';
 export type { Trends, TrendGame, Chart, History } from '../../server/trends.ts';
 export type LiveTask = Task & { /** What the one doing it is called. */ agent: string; busy: boolean; since: number | null };
 export interface Message { id: number; role: 'user' | 'assistant' | 'app'; text: string; /** JSON list of the names of pasted pictures. */ pictures: string; /** 1: made for the game's Roblox page. */ page: number | null; created: number }
-export interface State { game: Game; /** What runs the orchestrator now, also while the other account stands in. */ leadOn: { provider: Provider; model: string }; leadBusy: boolean; /** Messages of the owner the orchestrator did not get to read, while it is not working. */ unread: number; leadSince: number | null; leadText: string; /** What the orchestrator does right now, when it uses a tool. */ leadLine: { text: string; since: number } | null; maxAgents: number; idle: { key: string; name: string; about: string; runsOn: string }[]; now: number; /** Accounts whose usage is used up. */ paused: { provider: 'claude' | 'codex'; until: number; sure: boolean; only?: string; /** The owner's own percentage. */ at?: number; /** The rest is kept for pictures. */ pictures?: true; /** The other account does the work until then. */ /** Agents set to wait for it. */ stay?: string[]; by?: 'claude' | 'codex' }[]; studio: DeskState; messages: Message[]; tasks: LiveTask[]; reviews: Review[]; /** Versions that wait for the owner and changed the same files as another one that waits. */ together: { review: number; title: string; files: string[] }[]; questions: Question[]; decisions: { id: number; text: string }[]; /** The last clean-up of those, while it can be put back. */ cleaned: { id: number; at: number; changes: number } | null }
+export interface State { game: Game; /** What runs the orchestrator now, also while the other account stands in. */ leadOn: { provider: Provider; model: string }; leadBusy: boolean; /** Messages of the owner the orchestrator did not get to read, while it is not working. */ unread: number; leadSince: number | null; leadText: string; /** What the orchestrator does right now, when it uses a tool. */ leadLine: { text: string; since: number } | null; maxAgents: number; idle: { key: string; name: string; about: string; runsOn: string }[]; now: number; /** Accounts whose usage is used up. */ paused: { /** The API key does the work meanwhile. */ key?: true; /** It is about the API key itself, not a plan. */ money?: true; provider: 'claude' | 'codex'; until: number; sure: boolean; only?: string; /** The owner's own percentage. */ at?: number; /** The rest is kept for pictures. */ pictures?: true; /** The other account does the work until then. */ /** Agents set to wait for it. */ stay?: string[]; by?: 'claude' | 'codex' }[]; studio: DeskState; messages: Message[]; tasks: LiveTask[]; reviews: Review[]; /** Versions that wait for the owner and changed the same files as another one that waits. */ together: { review: number; title: string; files: string[] }[]; questions: Question[]; decisions: { id: number; text: string }[]; /** The last clean-up of those, while it can be put back. */ cleaned: { id: number; at: number; changes: number } | null }
 import type { Provider } from '../../server/settings.ts';
 export type { Reminder } from '../../server/reminders.ts';
 export type { RulePlan } from '../../server/rules.ts';
@@ -51,12 +51,13 @@ export type { GameItem } from '../../server/engine.ts';
 export type { Style } from '../../server/styles.ts';
 export type { PlanLimit, Usage, UsageRow } from '../../server/usage.ts';
 export type { Part, TokenRow, TokenUse } from '../../server/tokens.ts';
+export type { CreditInfo, KeyUse } from '../../server/credit.ts';
 export type { Study } from '../../server/engine.ts';
 export type { ClaudeInfo } from '../../server/claude.ts';
 export interface Account { state: 'checking' | 'in' | 'out' | 'signing-in' | 'unfinished' | 'missing' | 'installing'; percent: number | null; error: string }
 
 /** What the server tells the page about. */
-const KINDS = ['auth', 'roblox', 'settings', 'usage', 'tokens', 'library', 'import', 'shares', 'studio', 'programs', 'poweroff', 'updating', 'backups', 'admin', 'change', 'event', 'delta', 'reminders'] as const;
+const KINDS = ['auth', 'roblox', 'settings', 'usage', 'credit', 'tokens', 'library', 'import', 'shares', 'studio', 'programs', 'poweroff', 'updating', 'backups', 'admin', 'change', 'event', 'delta', 'reminders'] as const;
 type Listener = (kind: typeof KINDS[number] | 'open' | 'lost', v: any) => void;
 const listeners = new Set<Listener>();
 let source: EventSource | null = null;

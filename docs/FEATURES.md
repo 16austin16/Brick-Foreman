@@ -18,7 +18,7 @@ New here? Start with the [tutorial](TUTORIAL.md).
 - **Agents talk to each other** while they work, also a Claude agent with a GPT one, when their pieces have to fit together. You can read along.
 - **Two agents, one file:** when both changed the same file, the app joins their work after you approve one, and the Reviewer checks that both still work together. Lines that both only added are both kept. If they changed the same lines, the agent sorts it out first. Models, maps and test saves are never mixed.
 - **Limits you set:** how many agents work and how many Studio windows are open at the same time. The app can also shut down your PC when all agents are done.
-- **Usage:** what each agent and game used of your plan, and where the tokens go: thinking, writing, new material and long chats, with what stands out. With both a Claude and a ChatGPT plan signed in, the other one takes over when one is used up, and hands back when it returns. You can also let agents stop at a percentage you set, to keep some for yourself.
+- **Usage:** what each agent and game used of your plan, and where the tokens go: thinking, writing, new material and long chats, with what stands out. With both a Claude and a ChatGPT plan signed in, the other one takes over when one is used up, and hands back when it returns. You can also let agents stop at a percentage you set, to keep some for yourself. With an API key beside your plan, agents can use the monthly API credits of Claude Max or Ultra, first or only when the plan has run out, up to an amount you set.
 
 ## Looking at the work
 
