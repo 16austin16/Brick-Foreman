@@ -6,11 +6,11 @@ import { pathToFileURL } from 'node:url';
 /** The few direct calls the app itself makes to Vertex Forge: giving each Modeler its own tab, and putting it away. */
 export function vertexForge(port: number, /** Where its MCP server is, or null when it is not installed. */ server: () => string | null = () => null) {
   const CLOSED = 'Vertex Forge is not open. Start it, then press Resume.';
-  const rpc = async (method: string, params: object = {}, instance_id?: string) => {
+  const rpc = async (method: string, params: object = {}, instance_id?: string, patience = 60_000) => {
     let res: Response;
     try {
       res = await fetch(`http://127.0.0.1:${port}/rpc`, {
-        method: 'POST', signal: AbortSignal.timeout(60_000), body: JSON.stringify({ method, params, instance_id }),
+        method: 'POST', signal: AbortSignal.timeout(patience), body: JSON.stringify({ method, params, instance_id }),
         headers: { 'Content-Type': 'application/json', 'X-VF-Token': readFileSync(join(homedir(), '.vertex-forge', `bridge-${port}.token`), 'utf8').trim() },
       });
     } catch { throw new Error(CLOSED); }
@@ -21,6 +21,12 @@ export function vertexForge(port: number, /** Where its MCP server is, or null w
   /** After a restart Vertex Forge opens the tab again, says what is in it, and wants the call once more. */
   const run = async (id: string, command: string, params: object) => {
     try { return await rpc('run', { command, params }, id); } catch (e: any) { if (!/was not carried out/.test(e.message) || /an empty scene/.test(e.message)) throw e; return rpc('run', { command, params }, id); }
+  };
+  /** A batch that takes long goes on by itself, and everything else in that tab waits for it. It is stopped after the step it is at; what it did so far stays. */
+  const stopBatch = async (id: string) => {
+    let said = ''; try { await rpc('run', { command: 'batch', params: { job: '-' } }, id); } catch (e: any) { said = e.message; } // the refusal names those it knows
+    if (/an empty scene/.test(said)) throw new Error(said);
+    const last = /There are: ([\w, ]+)/.exec(said)?.[1].split(', ').at(-1); if (last) await rpc('run', { command: 'batch', params: { job: last, cancel: true } }, id, 110_000).catch(() => {});
   };
   /** Not running: it is started without a window, by its own starter. Versions before 0.9.0-beta.8 have none and must be open. */
   const ready = async () => {
@@ -42,7 +48,7 @@ export function vertexForge(port: number, /** Where its MCP server is, or null w
     },
     /** Saved first, because closing a tab with unsaved changes would stop to ask the user. */
     closeTab: async (id: string, saveTo: string) => {
-      let lost = false; try { await run(id, 'save_project', { path: saveTo }); } catch (e: any) { if (!/an empty scene/.test(e.message)) throw e; lost = true; } // never an empty scene over what was kept before
+      let lost = false; try { await stopBatch(id); await run(id, 'save_project', { path: saveTo }); } catch (e: any) { if (!/an empty scene/.test(e.message)) throw e; lost = true; } // never an empty scene over what was kept before
       await rpc('instance_close', { instance_id: id });
       if (lost) throw new Error('Vertex Forge was restarted and had not saved this tab. What the app kept before stays.');
     },

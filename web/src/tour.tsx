@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import { Rich } from './rich.tsx';
 
 /** page: the screen that opens for this step. at: what gets a ring around it, a page's own entry otherwise. */
@@ -8,7 +8,7 @@ export const STEPS: Step[] = [
   { at: 'game', title: 'Your games', text: 'Everything here belongs to a game. You choose which one you work on at the top left.\n\n- **New game** starts from your idea, or from a game you already have.\n- A game you import is backed up first.' },
   { page: 'chat', title: 'Orchestrator', text: 'This is who you talk to. It plans the game with you and hands the work to the agents.\n\n- Say what you want in your own words. You can paste pictures too.\n- When it needs a decision, it asks. Click an answer or write your own.\n- On the right you see what is in progress and what is settled about the game.' },
   { page: 'agents', title: 'Agents', text: 'See who is working on what.\n\n- Click an agent to see each step, write to it, or stop it.\n- Agents test in Studio windows of their own, which open and close by themselves.\n- Closing the app stops the agents. You can resume them the next time.' },
-  { page: 'review', title: 'Review', text: 'Finished work waits here. Nothing goes into your game before you approve it.\n\n- Turn models around, read how to check a change, or try it in Studio first.\n- Then approve it, request a change, or deny it.\n- Changed your mind later? Open it again to undo it.' },
+  { page: 'review', title: 'Review', text: 'Finished work waits here. Nothing goes into your game before you approve it.\n\n- Turn models around, read how to check a change, or try it in Studio first.\n- Then approve it, request a change, or deny it. The next version shows what you asked for.\n- Changed your mind later? Open it again to undo it.' },
   { at: 'studio', title: 'Play your game', text: 'At the bottom left, **Open game in Studio** opens your game with what you have approved. Then press **Play** in Studio.\n\n- **Play as** starts you with a test save, such as a new player.\n- Turn on **Syncing** in **Settings**, **Roblox Studio**, and approved work goes into your open place by itself.' },
   { page: 'admin', title: 'Admin', text: 'For a game that people already play. Ask the orchestrator to set these up for you.\n\n- **Controls** are buttons that reach your running servers, such as a message to all players. Only you can press them.\n- **Feedback** shows what players wrote to you, and you can answer.\n- **Notes** is the list from your game\'s own admin menu.' },
   { page: 'roblox', title: 'Roblox page', text: 'Everything for putting your game on Roblox. Agents never publish, only you do.\n\n- Write the title and description, and ask the orchestrator for an icon and pictures.\n- Add a Roblox API key once. After that, one button publishes the game.\n- Restart the servers, or plan an update for later.' },
@@ -24,10 +24,26 @@ export const stepOf = (page: string) => STEPS.findIndex((s) => s.page === page);
 
 /** The card in the corner. It is not a modal one: the page behind can be used and looked at. */
 export function Tour({ step, go, end }: { step: number; go: (step: number) => void; end: (finished: boolean) => void }) {
+  const box = useRef<HTMLElement>(null), ring = useRef<HTMLDivElement>(null), was = box.current?.getBoundingClientRect(); // where it is before this change is drawn
+  const middle = !(STEPS[step].at ?? STEPS[step].page); // the welcome and the end belong to no page
+  // The card stands beside what it is about, and the frame lies around that. In a narrow window the card stays at the bottom.
+  const place = () => {
+    const card = box.current, frame = ring.current, on = document.querySelector('.ringed'), wide = innerWidth > 760; if (!card || !frame) return;
+    const hidden = !frame.classList.contains('on'); frame.classList.toggle('on', !!on);
+    if (on) { const r = on.getBoundingClientRect(); if (hidden) frame.style.transition = 'opacity .3s'; Object.assign(frame.style, { left: `${r.left - 4}px`, top: `${r.top - 4}px`, width: `${r.width + 8}px`, height: `${r.height + 8}px` }); if (hidden) { frame.getBoundingClientRect(); frame.style.transition = ''; }
+      if (wide) { const h = card.offsetHeight, y = r.top + r.height / 2, top = Math.max(12, Math.min(y - 44, innerHeight - h - 12)); Object.assign(card.style, { left: `${r.right + 20}px`, top: `${top}px` }); card.style.setProperty('--point', `${Math.max(16, Math.min(y - top, h - 16))}px`); return; } }
+    card.style.left = card.style.top = '';
+  };
+  useLayoutEffect(() => {
+    document.querySelector('.ringed')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); place(); const card = box.current!, now = card.getBoundingClientRect();
+    if (was && !matchMedia('(prefers-reduced-motion:reduce)').matches) card.animate([{ transform: `translate(${was.left - now.left}px,${was.top - now.top}px) scale(${was.width / now.width})`, transformOrigin: '0 0' }, { transform: 'none', transformOrigin: '0 0' }], { duration: 550, easing: 'cubic-bezier(.3,.9,.3,1)' });
+    const watch = new ResizeObserver(place), on = document.querySelector('.ringed'); watch.observe(card); if (on) watch.observe(on);
+    addEventListener('resize', place); addEventListener('scroll', place, true); return () => { watch.disconnect(); removeEventListener('resize', place); removeEventListener('scroll', place, true); };
+  }, [step]);
   const s = STEPS[step], next = useRef<HTMLButtonElement>(null), last = step === STEPS.length - 1; useEffect(() => { next.current?.focus({ preventScroll: true }); }, []);
-  return <section className="tour" role="dialog" aria-label="Tour" onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); end(false); } }}>
+  return <><div className={`tour-dim${middle ? ' on' : ''}`} /><div ref={ring} className="tour-ring" /><section ref={box} className={`tour${middle ? ' first' : ''}`} role="dialog" aria-label="Tour" onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); end(false); } }}>
     <div className="tour-text" aria-live="polite" key={step} tabIndex={-1}>{step > 0 && !last && <p className="muted small">{step} of {STEPS.length - 2}</p>}<h2>{s.title}</h2>
       <Rich text={s.text} />{step > 0 && !last && <p className="muted small">{s.note ?? 'You are looking at an example game.'}</p>}</div>
     <div className="tour-row">{!last && <button className="quiet" onClick={() => end(false)}>Skip tour</button>}<span />{step > 0 && <button onClick={() => go(step - 1)}>Back</button>}<button ref={next} className="primary" onClick={() => last ? end(true) : go(step + 1)}>{last ? 'Start building' : step ? 'Next' : 'Show me around'}</button></div>
-  </section>;
+  </section></>;
 }

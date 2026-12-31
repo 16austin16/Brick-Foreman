@@ -128,10 +128,17 @@ export const VF_MANY = `
 - Change shapes by rule instead of point by point: edit_vertices for all points in an area, smooth_area for waves and dents, mirror_half to make the other side exactly the same.
 - Before handing in, run check_model (summary true first, then the details), and name the panels that should have an even gap in gaps. Fix real faults; parts that are meant to overlap are fine.
 - With a photo of the real thing: view_save with photo_path and 6 or more points spread in depth finds its camera. Then render_views with that view and photo "side" shows both next to each other. Remove that view with view_delete before your last save_project, so the photo does not end up in the model's file.`;
+/** Added when it also has the tools for patches, slits and fewer triangles. */
+export const VF_PATCHES = `
+- Rust, dirt, cracks and stickers: lay_patch cuts the patch out of the surface itself, so it follows every curve. Do not float a flat plane above it. check_patch says how well one lies.
+- check_views looks from 26 sides for slits, faces that are invisible from outside and hidden parts that show. Run it once before handing in. It lists real openings too, so read where they are.
+- Too many triangles: reduce_mesh goes to the number you give and keeps edges and texture seams. When check_model reports something that is meant to be like that, mark_intended leaves it out from then on. Never use it to hide a fault.
+- A batch that takes long answers with running true and a job name. Call batch with only that job to wait for it.`;
 /** The same for the Reviewer, who only looks. */
 export const VF_CHECKS = `
 
 Your Vertex Forge can look at many things in one call. Use render_views with sheet true for the sides, check_model with summary true first for faults (inside out, holes, slivers, folded faces, parts poking through, uneven gaps), and measure for many points at once, instead of many single calls. Parts may be meant to overlap, so judge what check_model lists by eye.`;
+export const VF_CHECKS_MORE = ` check_views looks from 26 sides for slits, faces that are invisible from outside and hidden parts that show; it lists real openings too. check_model counts what the maker marked as meant to be like that as ignored: look at those places yourself.`;
 
 /** Added when the app can turn drawings into image files. */
 export const IMAGE_MAKER = (role: Role, blender = false, paints = false) => `\n\nImages: when the task asks for one (an icon, a picture for the Roblox page, a logo), use make_image. It draws an SVG and saves it in Assets/Images. An icon is 512 by 512, a picture for the page 1920 by 1080. Only images of exactly these sizes are offered for the Roblox page, so give pictures for checking or comparing another size.
