@@ -7,7 +7,7 @@ import { slug } from './slug.ts';
 import { addPictures, picturesIn, setCover } from './styles.ts';
 
 /** A finished 3D model kept for any game. Plain files, like styles. */
-export interface SavedModel { id: string; name: string; about: string; how: string; /** Words to find it by. */ tags?: string[]; /** What the model is called in a game: ReplicatedStorage.Models.<file>. */ file: string; pictures: string[]; key: string; game: string; created: number; /** The picture chosen as the thumbnail. */ cover?: string; /** Who made it, when it came from somebody else. */ by?: string; /** Which shared thing it is a copy of. */ share?: string; /** Which editable files were saved with it: vforge, blend. */ editable: string[] }
+export interface SavedModel { id: string; name: string; about: string; how: string; /** Words to find it by. */ tags?: string[]; /** What the model is called in a game: ReplicatedStorage.Models.<file>. */ file: string; pictures: string[]; key: string; game: string; created: number; /** The picture chosen as the thumbnail. */ cover?: string; /** The picture the app drew of the 3D model itself. It goes first unless another one was chosen. */ drawn?: string; /** Who made it, when it came from somebody else. */ by?: string; /** Which shared thing it is a copy of. */ share?: string; /** Which editable files were saved with it: vforge, blend. */ editable: string[] }
 /** A model in a game's folder: Assets/Models/<name>/<name>.glb, with its textures and its Vertex Forge or Blender file beside it. */
 export interface GameModel { name: string; path: string; key: string }
 
@@ -48,15 +48,18 @@ export function modelsBefore(db: Db, game: { id: number; path: string }): { keys
 export function openModels(root: string) {
   const all = join(root, 'models'); mkdirSync(all, { recursive: true });
   const dir = (id: string) => { if (!/^[a-z0-9-]+$/.test(id) || !existsSync(join(all, id, 'model.json'))) throw new Error('There is no such model'); return join(all, id); };
-  const get = (id: string): SavedModel => { const d = dir(id), m = JSON.parse(readFileSync(join(d, 'model.json'), 'utf8')); return { ...m, id, pictures: picturesIn(d, m.cover), editable: SOURCES.filter((type) => existsSync(join(d, `source.${type}`))) }; };
+  const get = (id: string): SavedModel => { const d = dir(id), m = JSON.parse(readFileSync(join(d, 'model.json'), 'utf8')); return { ...m, id, pictures: picturesIn(d, m.cover, m.drawn), editable: SOURCES.filter((type) => existsSync(join(d, `source.${type}`))) }; };
   const write = (d: string, m: Omit<SavedModel, 'id' | 'pictures' | 'editable'>) => writeFileSync(join(d, 'model.json'), JSON.stringify(m, null, 2));
   const named = (name: unknown) => { const n = String(name ?? '').trim().slice(0, 80); if (!slug(n)) throw new Error('Give the model a name'); return n; };
   const glb = (id: string) => join(dir(id), 'files', `${get(id).file}.glb`);
   return {
     get, dir, glb, source: (id: string) => { const type = get(id).editable[0]; if (!type) throw new Error('This model was saved without its editable file'); return join(dir(id), `source.${type}`); }, picture: (id: string, name: string) => join(dir(id), 'pictures', name), cover: (id: string, picture: string) => setCover(dir(id), 'model.json', picture),
     list: () => readdirSync(all).filter((id) => existsSync(join(all, id, 'model.json'))).map(get).sort((a, b) => b.created - a.created),
-    /** Gives a saved model without pictures its first one. */
-    addPicture(id: string, path: string) { addPictures(dir(id), [path]); },
+    /** Gives a saved model the picture drawn of it. A copy from before this was written down may have the same one already. */
+    keepDrawn(id: string, path: string) {
+      const d = dir(id), at = join(d, 'model.json'), b = readFileSync(path), has = () => picturesIn(d).find((p) => readFileSync(join(d, 'pictures', p)).equals(b)); if (!has()) addPictures(d, [path], 9);
+      const drawn = has(); if (drawn) writeFileSync(at, JSON.stringify({ ...JSON.parse(readFileSync(at, 'utf8')), drawn }, null, 2));
+    },
     /** Copies a model out of a game, so it stays the way it is now whatever happens there. */
     save(m: GameModel, i: { name: string; about: string; how: string; tags?: string[]; game: string }, pictures: string[]): SavedModel {
       const name = named(i.name), base = slug(name); let id = base; for (let n = 2; existsSync(join(all, id)); n++) id = `${base}-${n}`;

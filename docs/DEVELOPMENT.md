@@ -103,7 +103,7 @@ Code: `server/importing.ts`, `server/sessions.ts`; tests: `test/import.test.ts`.
 
 ## Library models
 
-`library/models/<id>` holds each saved model: the .glb, its [Vertex Forge](https://github.com/16austin16/Vertex-Forge) or Blender file if there is one, pictures, a description and tags to search by. Modelers give the tags when they hand in a new model (`model_tags` in the database holds them per game). "Add to <game>" copies it into the game as one commit. The orchestrator knows the saved models and can suggest one with a button. Code: `server/models.ts`.
+`library/models/<id>` holds each saved model: the .glb, its [Vertex Forge](https://github.com/16austin16/Vertex-Forge) or Blender file if there is one, pictures, a description and tags to search by. Modelers give the tags when they hand in a new model (`model_tags` in the database holds them per game). "Add to <game>" copies it into the game as one commit. The orchestrator knows the saved models, looks through what friends shared with `look_in_library`, and can suggest one with a button. The picture drawn of the model itself is `drawn` in `model.json` and goes first, unless the owner chose another one (`cover`). Code: `server/models.ts`.
 
 ## Roblox page
 

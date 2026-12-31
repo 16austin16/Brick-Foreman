@@ -34,7 +34,7 @@ New here? Start with the [tutorial](TUTORIAL.md).
 
 - **Library:** keep models, and ways of making things, to use in any game. Tick several to save, add, share or remove them together.
 - **Public library:** look through what others shared and save it to your own library, no account needed. Sign in with GitHub or Discord to share something yourself. An admin looks at it first.
-- **Share with a friend:** type their GitHub or Discord username, and they find it under **Shared with me**. Nobody else sees it.
+- **Share with a friend:** type their GitHub or Discord username, and they find it under **Shared with me**. Nobody else sees it. Their orchestrator can find it there too and offer to add it to their game.
 
 ## Your game on Roblox
 

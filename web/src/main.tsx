@@ -697,7 +697,7 @@ function UsagePage({ games, accounts }: { games: Game[]; accounts: Accounts }) {
 }
 
 // ------------------------------------------------------------------ library
-type LibItem = GameItem & { glb?: string; /** Who made it, when it came from somebody else. */ by?: string };
+type LibItem = GameItem & { glb?: string; /** Its first picture shows just the 3D model. */ still?: boolean; /** Who made it, when it came from somebody else. */ by?: string; /** The owner picked its thumbnail. */ chosen?: boolean };
 const cover = (item: string, picture: string) => api('/library/cover', { item, picture: decodeURIComponent(picture.split('/').pop()!) });
 type Lib = { styles: Style[]; models: SavedModel[]; studies: Study[] };
 const LIBS = [['game', 'This game'], ['saved', 'Saved'], ['friends', 'Shared with me'], ['public', 'Public']] as const;
@@ -717,15 +717,15 @@ function Fold({ id, title, count, show, picks, list = [], children }: { picks?: 
   const key = `fold-${id}`, [shut, setShut] = useState(() => localStorage.getItem(key) === '1'), open = show || !shut;
   return <section className="fold"><div className="fold-head"><h2><button aria-expanded={open} disabled={show} onClick={() => { localStorage.setItem(key, shut ? '0' : '1'); setShut(!shut); }}><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>{title}{count !== undefined && <span className="muted">{count}</span>}</button></h2>{open && picks && <TickAll picks={picks} list={list} of={title} />}</div>{open && children}</section>;
 }
-/** A model that came without a picture: the app draws one as soon as its card is on screen. */
+/** A model nobody drew yet: the app makes a picture of it as soon as its card is on screen. Until then it shows another one, if there is any. */
 function Drawn({ x }: { x: LibItem }) {
-  const box = useRef<HTMLDivElement>(null), near = useRef(false), [src, setSrc] = useState(''), [no, setNo] = useState(false), { key, glb } = x;
+  const box = useRef<HTMLDivElement & HTMLImageElement>(null), near = useRef(false), [src, setSrc] = useState(''), [no, setNo] = useState(false), { key, glb } = x;
   useEffect(() => {
     if (!key || !glb) return; let on = true;
     const o = new IntersectionObserver(([e]) => { near.current = e.isIntersecting; if (near.current) import('./picture.ts').then((m) => m.pictureOf(key, glb, () => on && near.current)).then((p) => { if (on && p) { setSrc(p); o.disconnect(); } }).catch(() => { if (on) { setNo(true); o.disconnect(); } }); }, { rootMargin: '300px' });
     o.observe(box.current!); return () => { on = false; o.disconnect(); };
   }, [key, glb]);
-  return src ? <img src={src} alt="" /> : <div className="noshot" ref={box}>{!key || !glb ? 'No picture yet' : no ? 'No picture could be made' : 'Making a picture…'}</div>;
+  return src ? <img src={src} alt="" /> : x.pictures[0] ? <img src={x.pictures[0]} alt="" loading="lazy" ref={box} /> : <div className="noshot" ref={box}>{!key || !glb ? 'No picture yet' : no ? 'No picture could be made' : 'Making a picture…'}</div>;
 }
 type Search = { find: string; /** Shown when nothing matches. */ none: ReactNode; picks: Picks };
 const asPick = ({ id, name }: { id: string; name: string }): Pick => ({ id, name });
@@ -733,13 +733,13 @@ function Grid({ items, base, empty, act, find, none, picks }: Search & { items: 
   const hit = items.filter((x) => fits(find, x.name, x.about, x.by, ...(x.tags ?? [])));
   if (!items.length) return none ? <>{none}</> : <div className="empty">{empty}</div>;
   return <>{([['model', 'Models'], ['style', 'Design choices']] as const).map(([kind, title]) => { const l = hit.filter((x) => x.kind === kind); return l.length > 0 && <Fold key={kind} id={`${base}-${kind}`} title={title} count={l.length} show={!!find.trim()} picks={picks} list={l.map(asPick)}><div className="cards">{l.map((x) => <div key={x.id} className={`card ${picks.now.on.has(x.id) ? 'on' : ''}`}><Tick picks={picks} p={asPick(x)} /><a href={`#library/${base}/${encodeURIComponent(x.id)}`}>
-      {x.pictures[0] ? <img src={x.pictures[0]} alt="" loading="lazy" /> : kind === 'model' ? <Drawn x={x} /> : <div className="excerpt" aria-hidden="true">{plain(x.guide.replace(/^#+ .*$/gm, '')).trim().slice(0, 260)}</div>}
+      {x.pictures[0] && !(x.draw && !x.chosen) ? <img src={x.pictures[0]} alt="" loading="lazy" /> : kind === 'model' ? <Drawn x={x} /> : <div className="excerpt" aria-hidden="true">{plain(x.guide.replace(/^#+ .*$/gm, '')).trim().slice(0, 260)}</div>}
       <div className="card-body"><h3>{x.name}</h3>{x.about && <p className="line">{plain(x.about)}</p>}</div></a>{act && <div className="card-act">{act(x)}</div>}</div>)}</div></Fold>; })}
     {!hit.length && none}</>;
 }
 /** One thing, opened from its card. */
 function LibraryItem({ x, base, children, how, choose }: { x: LibItem; base: string; children: ReactNode; how: string; /** Makes a picture the thumbnail. */ choose?: (picture: string) => Promise<unknown> }) {
-  const a = useAct(), [big, setBig] = useState(0), pic = x.pictures[big] ?? x.pictures[0], [threeD, set3d] = useState(!!x.glb && x.pictures.length < 2);
+  const a = useAct(), [big, setBig] = useState(0), pic = x.pictures[big] ?? x.pictures[0], [look, set3d] = useState<boolean | null>(null), threeD = look ?? (!!x.glb && (x.pictures.length < 2 || !!x.still || (!!x.draw && !x.chosen))); // a picture of the 3D model says less than the model
   return <article className="lib-item"><Back to={`library/${base}`} name={LIBS.find(([k]) => k === base)![1]} />
     <header><div><p className="status">{x.kind === 'model' ? '3D model' : 'Design choice'}</p><h1>{x.name}</h1></div>{children}</header>
     <div className={pic || x.glb ? 'lib-main' : ''}>{(pic || x.glb) && <div className="lib-look"><div className="lib-big">{x.glb && threeD ? <Suspense fallback={<p className="viewer-msg">Loading…</p>}><Viewer url={x.glb} /></Suspense> : <a href={pic} target="_blank" rel="noreferrer"><img src={pic} alt={`${x.name}, picture ${big + 1}`} /></a>}</div>
@@ -753,8 +753,9 @@ function LibraryItem({ x, base, children, how, choose }: { x: LibItem; base: str
 function GameLibrary({ s, open, find, none, picks }: Search & { s: State; open: string | null }) {
   const id = s.game.id, lib = useLoad<GameItem[]>(() => api(`/games/${id}/library`), id), a = useAct(), stamp = `${s.tasks.filter((t) => t.status === 'approved').length}/${s.decisions.map((d) => d.id)}`;
   useEffect(() => { lib.reload(); }, [stamp]); useStream((k) => { if (k === 'library' || k === 'open') lib.reload(); });
+  useEffect(() => { if (lib.data?.find((i) => i.id === open)?.draw) lib.reload(); }, [open]); // its card may have drawn it a moment ago
   if (lib.error) return <p className="error">{lib.error}</p>; if (!lib.data) return null;
-  const items: LibItem[] = lib.data.map((x) => x.kind === 'model' ? { ...x, glb: `/games/${id}/models/${encodeURIComponent(x.id.slice(6))}.glb` } : x), x = items.find((i) => i.id === open), ticked = items.filter((i) => picks.now.on.has(i.id));
+  const items: LibItem[] = lib.data.map((x) => x.kind === 'model' ? { ...x, glb: `/games/${id}/models/${encodeURIComponent(x.id.slice(6))}.glb`, still: x.pictures[0]?.startsWith('/shots/model-') } : x), x = items.find((i) => i.id === open), ticked = items.filter((i) => picks.now.on.has(i.id));
   const keep = (i: LibItem, main = false) => i.saved ? <a href={`#library/saved/${i.saved}`}>Saved</a> : <button className={main ? 'primary' : ''} aria-label={`Save ${i.name}`} disabled={a.busy} onClick={() => a.act(async () => { await api(`/games/${id}/library/save`, { item: i.id }); await lib.reload(); })}>Save{main && ' for any game'}</button>;
   if (open && !x) return <div className="empty"><p>This is no longer in the game.</p><Back to="library/game" name="This game" /></div>;
   if (x) return <LibraryItem key={x.id} x={x} base="game" how="How it was made"><div className="stack-end">{keep(x, true)}{a.note}</div></LibraryItem>;
@@ -764,7 +765,7 @@ function GameLibrary({ s, open, find, none, picks }: Search & { s: State; open: 
 function SavedLibrary({ s, open, find, none, picks, online }: Search & { s: State | null; open: string | null; online: boolean }) {
   const lib = useLoad<Lib>(() => api('/styles'), 'styles'), [adding, setAdding] = useState<'' | 'learn' | 'write'>(''); useStream((k) => { if (k === 'library' || k === 'open') lib.reload(); });
   if (lib.error) return <p className="error">{lib.error}</p>; if (!lib.data) return null; const { models, styles, studies } = lib.data;
-  const items: LibItem[] = [...models.map((m): LibItem => ({ id: `model-${m.id}`, kind: 'model', name: m.name, about: m.about, guide: m.how, pictures: m.pictures.map((p) => `/models/${m.id}/${p}`), roles: [], careful: false, saved: null, tags: m.tags, key: m.key, glb: `/models/${m.id}.glb` })),
+  const items: LibItem[] = [...models.map((m): LibItem => ({ id: `model-${m.id}`, kind: 'model', name: m.name, about: m.about, guide: m.how, pictures: m.pictures.map((p) => `/models/${m.id}/${p}`), roles: [], careful: false, saved: null, tags: m.tags, key: m.key, glb: `/models/${m.id}.glb`, draw: !m.drawn && !(m.share && m.pictures.length), chosen: !!m.cover, still: !!m.drawn && m.pictures[0] === m.drawn })),
     ...styles.map((x): LibItem => ({ id: `style-${x.id}`, kind: 'style', name: x.name, about: x.about, guide: x.guide, pictures: x.pictures.map((p) => `/styles/${x.id}/${p}`), roles: x.roles, careful: x.careful, saved: null, by: x.by }))];
   const ticked = items.filter((x) => picks.now.on.has(x.id));
   const show = (id?: string) => { setAdding(''); goTo(id ? `library/saved/style-${id}` : 'library/saved'); };
@@ -787,7 +788,7 @@ function SavedItem({ x, m, st, s, reload }: { reload: () => Promise<void>; x: Li
     addEventListener('pointerdown', off); addEventListener('keydown', key); return () => { removeEventListener('pointerdown', off); removeEventListener('keydown', key); };
   }, [mode]);
   // Whoever sees it on the public page needs a picture too, so it is there before it can be shared.
-  const bare = !!m && !x.pictures.length, [none, setNone] = useState(false); useEffect(() => { if (bare) import('./picture.ts').then((p) => p.pictureOf(x.key!, x.glb!, () => true)).then(reload).catch(() => {}).finally(() => setNone(true)); }, [bare]);
+  const bare = !!m && !!x.draw, [none, setNone] = useState(false); useEffect(() => { if (bare) import('./picture.ts').then((p) => p.pictureOf(x.key!, x.glb!, () => true)).then(reload).catch(() => {}).finally(() => setNone(true)); }, [bare]);
   if (mode === 'edit' && st) return <StyleForm s={st} done={() => setMode('')} />;
   if (mode === 'edit') return <form className="new-game wide" onSubmit={(e) => { e.preventDefault(); a.act(async () => { await api('/models', { id: m!.id, ...v, tags: v.tags.split(',') }); setMode(''); }); }}><h1>Edit model</h1>
     <div className="field"><label htmlFor="mn">Name</label><input id="mn" value={v.name} maxLength={80} onChange={(e) => setV({ ...v, name: e.target.value })} /></div><div className="field"><label htmlFor="ma">Description</label><textarea id="ma" rows={6} maxLength={2000} value={v.about} onChange={(e) => setV({ ...v, about: e.target.value })} /></div><div className="field"><label htmlFor="mt">Tags</label><input id="mt" value={v.tags} maxLength={400} placeholder="car, sedan, red, vehicle" onChange={(e) => setV({ ...v, tags: e.target.value })} /><p className="muted small">Words to find it by, with commas between them. Up to 12.</p></div><div className="field"><label htmlFor="mh">How it is made</label><textarea id="mh" rows={14} maxLength={20000} value={v.how} onChange={(e) => setV({ ...v, how: e.target.value })} /></div>
@@ -840,7 +841,7 @@ function ShareMany({ items, picks, close }: { items: LibItem[]; picks: Picks; cl
   if (!signedIn) return <><p>Sign in with GitHub or Discord first, so people can see who made it.</p><div className="row"><a className="btn primary" href="#settings/accounts">Open Settings</a><button onClick={close}>Cancel</button></div></>;
   const there = able.filter((x) => mine.some((m) => !m.direct && of(m) === x.id && (m.status === 'pending' || m.status === 'approved'))), all = able.filter((x) => !there.includes(x));
   const send = (list: LibItem[], person?: Person) => { close(); picks.run({ label: 'Share', of: list.map(asPick), doing: person ? `Sending to ${person.name}:` : 'Sending', done: (n) => person ? `${person.name} has ${n} more now.` : `Shared ${n}. An admin looks at ${n > 1 ? 'them' : 'it'} next.`, each: async (item) => {
-    const x = list.find((i) => i.id === item)!; if (x.glb && x.key && !x.pictures.length) await import('./picture.ts').then((m) => m.pictureOf(x.key!, x.glb!, () => true)).catch(() => {}); // whoever sees it needs a picture too
+    const x = list.find((i) => i.id === item)!; if (x.glb && x.key && x.draw) await import('./picture.ts').then((m) => m.pictureOf(x.key!, x.glb!, () => true)).catch(() => {}); // whoever sees it needs a picture too
     await api('/shares', { item, wait: true, ...(person && { person: { id: person.id, name: person.name } }) }); } }); };
   return <><div className="row"><h2>Share {items.length}</h2><div className="seg" role="group" aria-label="Share with"><button aria-pressed={to === 'all'} onClick={() => setTo('all')}>Everyone</button><button aria-pressed={to === 'friend'} onClick={() => setTo('friend')}>A friend</button></div></div>
     <p>{to === 'all' ? 'An admin looks at each one first. What is approved, everyone can see with your name, and use and change.' : 'Only they can see them, with your name, and they may use and change them. Nobody checks them first.'} Only share what you made yourself or are allowed to give away. Each goes with the thumbnail it has now.</p>

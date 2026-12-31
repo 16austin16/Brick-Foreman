@@ -9,16 +9,16 @@ export type StyleInput = Partial<Pick<Style, 'name' | 'about' | 'roles' | 'caref
 const PIC = /\.(png|jpe?g)$/i;
 export const MAX_GUIDE = 20_000;
 
-/** The pictures of something in the library. The one its owner chose as the thumbnail comes first, everywhere. */
-export const picturesIn = (d: string, cover?: string) => existsSync(join(d, 'pictures')) ? readdirSync(join(d, 'pictures')).filter((f) => PIC.test(f)).sort((a, b) => Number(b === cover) - Number(a === cover) || (a < b ? -1 : 1)) : [];
+/** The pictures of something in the library. The one its owner chose as the thumbnail comes first, everywhere, and then the one drawn of a 3D model. */
+export const picturesIn = (d: string, cover?: string, drawn?: string) => existsSync(join(d, 'pictures')) ? readdirSync(join(d, 'pictures')).filter((f) => PIC.test(f)).sort((a, b) => Number(b === cover) - Number(a === cover) || Number(b === drawn) - Number(a === drawn) || (a < b ? -1 : 1)) : [];
 /** Writes that choice into the item's own file. */
 export function setCover(d: string, file: string, picture: string) {
   if (!picturesIn(d).includes(picture)) throw new Error('That picture is no longer there'); const at = join(d, file); writeFileSync(at, JSON.stringify({ ...JSON.parse(readFileSync(at, 'utf8')), cover: picture }, null, 2));
 }
 /** Copies pictures into a library folder, up to eight in all, so the originals can move or change. */
-export function addPictures(d: string, from: string[]) {
+export function addPictures(d: string, from: string[], most = 8) {
   mkdirSync(join(d, 'pictures'), { recursive: true });
-  for (const p of from.filter((p) => PIC.test(p) && statSync(p, { throwIfNoEntry: false })?.isFile() && statSync(p).size < 6e6).slice(0, 8 - picturesIn(d).length))
+  for (const p of from.filter((p) => PIC.test(p) && statSync(p, { throwIfNoEntry: false })?.isFile() && statSync(p).size < 6e6).slice(0, Math.max(0, most - picturesIn(d).length)))
     copyFileSync(p, join(d, 'pictures', `${String(picturesIn(d).length + 1).padStart(2, '0')}-${Math.random().toString(36).slice(2, 6)}${extname(p).toLowerCase()}`));
 }
 

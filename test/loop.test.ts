@@ -24,7 +24,7 @@ const cleanup: (() => void)[] = [];
 after(() => cleanup.reverse().forEach((f) => f()));
 type Script = (o: RunOptions, use: (tool: string, args: any) => Promise<string>, stopped: Promise<void>) => Promise<unknown>;
 
-function setup(script: Script, o: { maxAgents?: number; vf?: any; review?: boolean; draw?: any; blender?: any; gone?: Set<string>; lead?: Runner } = {}) {
+function setup(script: Script, o: { friends?: any; maxAgents?: number; vf?: any; review?: boolean; draw?: any; blender?: any; gone?: Set<string>; lead?: Runner } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'rgm-'));
   const cfg = loadConfig({ dataDir: join(root, 'data'), libraryDir: join(root, 'library'), gamesDir: join(root, 'games'), maxAgents: o.maxAgents ?? 2, review: o.review ?? false });
   const db = openDb(join(cfg.dataDir, 't.db')); const runs: RunOptions[] = [];
@@ -39,7 +39,7 @@ function setup(script: Script, o: { maxAgents?: number; vf?: any; review?: boole
     return { push: () => false, stop, done };
   };
   const vf = o.vf ?? { openTab: async () => { throw new Error('Vertex Forge is not open'); } };
-  const engine = new Engine({ cfg, db, runner, trends: {} as any, vf, blender: o.blender, draw: o.draw, models: () => ({ claude: CLAUDE_MODELS, codex: [] }) });
+  const engine = new Engine({ friends: o.friends, cfg, db, runner, trends: {} as any, vf, blender: o.blender, draw: o.draw, models: () => ({ claude: CLAUDE_MODELS, codex: [] }) });
   cleanup.push(() => { db.close(); rmSync(root, { recursive: true, force: true, maxRetries: 5 }); });
   const add = (gid: number, title: string, deps: number[] = [], role = 'scripter') => { const id = db.run('INSERT INTO tasks(game_id,title,role,brief,depends_on,created,updated) VALUES(?,?,?,?,?,1,1)', gid, title, role, title, JSON.stringify(deps)); engine.tick(); return id; };
   const until = async (id: number, status: string) => { for (let i = 0; i < 600; i++) { const s = engine.state(engine.task(id).game_id).tasks.find((t) => t.id === id)!; if (s.status === status && !s.busy) return; await new Promise((r) => setTimeout(r, 20)); } assert.fail(`task ${id} is ${engine.task(id).status}, expected ${status}: ${engine.task(id).error}`); };
@@ -88,7 +88,22 @@ test('a model without a picture keeps the one the page draws, also where it is s
   const lamp = async () => (await x.engine.gameLibrary(game.id)).find((i) => i.id === 'model-Lamp')!, { key, pictures } = await lamp(); assert.deepEqual(pictures, []); await x.engine.keep(game.id, 'model-Lamp');
   assert.throws(() => x.engine.keepDrawn(key!, Buffer.from('<html></html>')), /not a JPG/); const jpg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(200)]);
   assert.equal(x.engine.keepDrawn(key!, jpg), `/shots/model-${key}.jpg`); x.engine.keepDrawn(key!, jpg); assert.equal(x.engine.models.list()[0].pictures.length, 1, 'the saved copy gets it once');
-  assert.equal((await lamp()).pictures.length, 1); writeFileSync(at, `${GLB}    `); assert.deepEqual((await lamp()).pictures, [], 'a changed model needs a new one');
+  assert.equal((await lamp()).pictures.length, 1); writeFileSync(at, `${GLB}    `); assert.deepEqual((await lamp()).pictures, [], 'a changed model needs a new one'); assert.equal((await lamp()).draw, true);
+});
+
+test('a model shows itself on its card, before the pictures of its task, unless its owner chose another one', async () => {
+  const x = setup(async (o, use) => { write(o, 'Assets/Models/Brake/Brake.glb', GLB); await use('submit_for_review', { summary: 'A brake.', how_to_check: 'Look', method: 'Round' }); }), game = await x.engine.createGame('Brakes', undefined, 'Hi'), a = x.add(game.id, 'Brake'), shots = join(x.cfg.dataDir, 'shots'); await x.until(a, 'review');
+  mkdirSync(shots, { recursive: true }); x.db.run(`UPDATE tasks SET role='modeler' WHERE id=?`, a); for (let i = 1; i <= 8; i++) { writeFileSync(join(shots, `s${i}.png`), `png${i}`); x.db.run(`INSERT INTO events(game_id, task_id, kind, text, image, created) VALUES(?,?,'image','',?,1)`, game.id, a, `s${i}.png`); } await x.engine.decide(x.pending(a).id, 'approve', '');
+  const it = async () => (await x.engine.gameLibrary(game.id))[0], first = await it(), drawn = `/shots/model-${first.key}.jpg`, many = first.pictures.length; assert.ok(many > 1); assert.equal(first.draw, true);
+  // Saved before it was drawn, so it only has the pictures of the task. Then the page draws it.
+  await x.engine.keep(game.id, first.id); const saved = () => x.engine.models.get('brake'); assert.deepEqual([saved().drawn, saved().pictures.length], [undefined, many]); x.engine.keepDrawn(first.key!, Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(200)]));
+  const now = await it(); assert.deepEqual([now.pictures[0], now.pictures.length, now.draw], [drawn, many + 1, false]); assert.deepEqual([saved().pictures[0], saved().pictures.length], [saved().drawn, many + 1], 'also with eight others'); assert.equal(x.engine.models.change('brake', { name: 'Brake' }).pictures[0], saved().drawn, 'also after an edit');
+  // Its owner's choice stays, on both pages.
+  const other = saved().pictures[2]; x.engine.models.cover('brake', other); assert.equal(saved().pictures[0], other); assert.equal((await it()).pictures[0], `/models/brake/${other}`); assert.equal((await it()).draw, false);
+  // Saved after it was drawn: right from the start. One from before this was written down is recognised, not added again.
+  x.engine.models.remove('brake'); await x.engine.keep(game.id, first.id); assert.equal(saved().pictures[0], saved().drawn); const at = join(x.cfg.libraryDir, 'models', 'brake', 'model.json'), { drawn: had, ...old } = JSON.parse(readFileSync(at, 'utf8')); writeFileSync(at, JSON.stringify(old)); const n = saved().pictures.length; x.engine.oldDrawn(); assert.deepEqual([saved().drawn, saved().pictures.length], [had, n]);
+  // What somebody else shared keeps the thumbnail they gave it.
+  const theirs = x.engine.models.add({ name: 'Theirs', about: '', how: '', file: 'T', by: 'Eve', share: 's' }, { glb: join(game.path, 'Assets/Models/Brake/Brake.glb'), textures: [], sources: [], pictures: [join(shots, 's1.png')] }); x.engine.oldDrawn(); assert.deepEqual([x.engine.models.get(theirs.id).drawn, x.engine.models.get(theirs.id).pictures.length], [undefined, 1]);
 });
 
 test('approved work can be undone and put back, unless later work changed the same lines', async () => {
@@ -477,6 +492,22 @@ test('what is in a game can be kept in the library and used in another game', as
   await ask(); x.engine.answer((x.engine.state(three.id).questions[0] as any).id, 'No'); assert.equal(existsSync(join(three.path, 'Assets/Models/Red Car')), false); await ask(); x.engine.answer((x.engine.state(three.id).questions[1] as any).id, 'Add it');
   for (let i = 0; i < 300 && !x.runs.some((r) => /in the game now, as ReplicatedStorage\.Models\.Red Car/.test(r.prompt)); i++) await new Promise((r) => setTimeout(r, 20)); assert.ok(existsSync(join(three.path, 'Assets/Models/Red Car/Red Car.glb'))); assert.ok(x.runs.some((r) => /in the game now, as/.test(r.prompt)));
   assert.equal(x.engine.models.change('car', { name: 'Race Car', about: 'Fast' }).name, 'Race Car'); assert.throws(() => x.engine.models.get('../styles'), /no such model/); x.engine.models.remove('car'); assert.equal(x.engine.models.list().length, 0); assert.ok(readdirSync(join(x.cfg.libraryDir, 'removed')).some((f) => f.startsWith('model-car')));
+});
+
+test('the orchestrator finds what friends shared with the owner and offers it, and the owner decides', async () => {
+  let there: any[] = [], n = 0; const id = 'a'.repeat(24), style = 'b'.repeat(24), box: any = {}, friends = { list: async () => there, keep: async (which: string) => {
+    if (which === style) { const s = box.x.engine.styles.save(null, { name: 'Neon', about: '', guide: 'Bright', by: 'Eve (GitHub)', share: which }); return `style-${s.id}`; }
+    n++; const m = box.x.engine.models.add({ name: 'Bus', about: '', how: '', file: 'Bus', by: 'Eve (GitHub)', share: which }, { glb: box.glb, textures: [], sources: [], pictures: [] }); there = there.map((x) => x.id === which ? { ...x, saved: `model-${m.id}` } : x); return `model-${m.id}`; } };
+  const x = box.x = setup(async () => {}, { friends }), game = await x.engine.createGame('Pals', undefined, 'Hi'), lead = x.runs.at(-1)!, use = (name: string, a: object) => Promise.resolve().then(() => lead.tools.find((t) => t.name === name)!.run(a)) as Promise<string>; box.glb = join(x.cfg.dataDir, 'bus.glb'); writeFileSync(box.glb, GLB);
+  assert.match(lead.system, /Shared with me/); assert.match(await use('look_in_library', { where: 'friends', find: '' }), /Nobody has shared/); assert.match(await use('look_in_library', { where: 'saved', find: '' }), /Nothing is saved/);
+  there = [{ id, kind: 'model', name: 'Bus', about: 'A long\nred bus', tags: ['vehicle'], by: 'Eve', saved: null }, { id: style, kind: 'style', name: 'Neon', about: 'Bright signs', by: 'Eve', saved: null }];
+  const all = await use('look_in_library', { where: 'friends', find: '' }); assert.match(all, new RegExp(`shared/${id}: Bus\\. By Eve\\. A long red bus \\[vehicle\\]`)); assert.match(all, /Neon\. By Eve\. A design choice/); assert.match(await use('look_in_library', { where: 'friends', find: 'VEHICLE red' }), /Bus/); assert.match(await use('look_in_library', { where: 'friends', find: 'boat' }), /Nothing there matches/);
+  const last = () => (x.engine.state(game.id).questions as any[]).at(-1), heard = async (what: RegExp) => { for (let i = 0; i < 300 && !x.runs.some((r) => what.test(r.prompt)); i++) await new Promise((r) => setTimeout(r, 20)); assert.ok(x.runs.some((r) => what.test(r.prompt)), String(what)); };
+  await use('use_saved_model', { id: `shared/${id}`, reason: 'For the road.' }); assert.match(last().question, /Add "Bus" from Eve to this game\? For the road/); x.engine.answer(last().id, 'No'); assert.equal(n, 0, 'nothing is fetched before a yes');
+  await use('use_saved_model', { id: `shared/${id}`, reason: 'For the road.' }); x.engine.answer(last().id, 'Add it'); await heard(/in the library now, and in the game as ReplicatedStorage\.Models\.Bus/); assert.ok(existsSync(join(game.path, 'Assets/Models/Bus/Bus.glb'))); await clean(game.path);
+  assert.match(await use('look_in_library', { where: 'friends', find: 'bus' }), /In the library already, as bus/); await assert.rejects(use('use_saved_model', { id: `shared/${id}`, reason: 'Again.' }), /already has a model called Bus/); assert.equal(n, 1);
+  await use('use_saved_model', { id: `shared/${style}`, reason: 'For the signs.' }); assert.match(last().question, /Save the design choice "Neon" from Eve/); x.engine.answer(last().id, 'Save it'); await heard(/as the saved style neon/);
+  await assert.rejects(use('use_saved_model', { id: `shared/${'c'.repeat(24)}`, reason: 'x' }), /not shared with the owner any more/);
 });
 
 test('what the orchestrator did not read survives Stop, an error, closing the app and removing the game, and is told once', async () => {
