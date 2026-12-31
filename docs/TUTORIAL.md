@@ -1,0 +1,142 @@
+# Tutorial: make your first game
+
+You will make a small food truck game, from the first message to playing it in Studio. The pictures show a sample game, so yours will look a little different.
+
+1. [Set up the app](#1-set-up-the-app)
+2. [Let agents use Studio](#2-let-agents-use-studio)
+3. [Start a game](#3-start-a-game)
+4. [Talk to the orchestrator](#4-talk-to-the-orchestrator)
+5. [Watch the agents](#5-watch-the-agents)
+6. [Review the work](#6-review-the-work)
+7. [Play your game](#7-play-your-game)
+8. [Put it on Roblox](#8-put-it-on-roblox)
+
+## 1. Set up the app
+
+Install [Roblox Studio](https://create.roblox.com) and [Git](https://git-scm.com/download/win), then Brick Foreman from the [Releases page](https://github.com/16austin16/Brick-Foreman/releases).
+
+The first time, choose what your agents run on. You can add the other one later in **Settings**, **Accounts**.
+
+![The first screen, with a choice between Claude and Codex](images/welcome.webp)
+
+- **Claude** uses the Claude Code on your PC and your plan, or an API key that costs money for each use.
+- **Codex** uses your ChatGPT plan.
+
+Then open **Settings**, **3D modeling**, pick **Vertex Forge** or **Blender**, and press **Download** if it is not on your PC yet. Skip this if you do not need 3D models.
+
+## 2. Let agents use Studio
+
+Agents play the game to test their work. Studio only allows that when you turn it on once:
+
+1. Open Roblox Studio and any place in it.
+2. Open **Assistant**, then **...**, then **Manage MCP Servers**.
+3. Turn on **Enable Studio as MCP server**.
+
+This also lets other AI programs on your PC use Studio.
+
+Next, in Brick Foreman, open **Settings**, **Roblox Studio** and turn on **Syncing**. From then on, work you approve goes into your open place by itself. Restart Studio if it was open, and allow what it asks for the Brick Foreman plugin.
+
+## 3. Start a game
+
+Click **New game** at the top left. Give it a name and say what players do.
+
+![The New game screen, filled in for a food truck game](images/new-game.webp)
+
+A few sentences are enough. Say what players **do**, how it should **feel**, and name a game it is a bit like. Then click **Create and start planning**.
+
+Do you already have a game? Choose **Import a game** instead. Its folder is backed up first.
+
+## 4. Talk to the orchestrator
+
+The orchestrator is the one you talk to. It plans, asks you things, and hands work to the agents.
+
+![The chat, with a question from the orchestrator and three answers to choose from](images/chat.webp)
+
+- **Answer its questions** by clicking a card, or type your own answer.
+- **Paste pictures** to show what you mean.
+- On the right you see what is **in progress**, and what is **settled about the game**. Click the X next to something that no longer counts.
+
+Good first messages:
+
+> Start with one truck, three foods and customers who walk up and order. No shop yet.
+
+> The colors are too dark. Make everything brighter and more cartoony.
+
+> What should we build next?
+
+**Tip:** start small. One thing you can play beats ten half-finished ones.
+
+## 5. Watch the agents
+
+Open **Agents** to see who works on what. Click a card to see every step.
+
+![The Agents page, with two agents at work and the steps of one of them](images/agents.webp)
+
+You can write to an agent while it works, or stop it. Studio windows may open and close by themselves while agents test. They stay behind your other windows.
+
+Closing the app stops the agents. You can resume them the next time.
+
+## 6. Review the work
+
+Finished pieces land in **Review**. Nothing goes into your game before you approve it.
+
+Turn models around with the mouse. The gray figure shows how big a player is.
+
+![A food truck model in Review](images/review-model.webp)
+
+For code, read **How to check it** and click **Try this version in Studio** to play it first. The **Code** tab shows what changed, if you want to look.
+
+![The changed lines of a script in Review](images/review-code.webp)
+
+Then choose:
+
+- **Approve** puts it into your game.
+- **Request change** sends it back. Write what should be different, like "The awning should be red and white". You can paste a picture too.
+- **Deny** throws this version away.
+
+Changed your mind later? Open the approved piece in Review and click **Undo this…**.
+
+## 7. Play your game
+
+Click **Open game in Studio** at the bottom left, then press **Play** in Studio.
+
+If the **Brick Foreman** panel in Studio says that models or map changes are ready, click the button there to put them in, and save your place with **Ctrl+S**.
+
+Does your game save things, like money? Use **Play as** below the button to start as a new player or as one with a full save. If there are none yet, ask the orchestrator to make some.
+
+Tell the orchestrator what you noticed while playing. That is how the game gets better: play, say what is wrong, review, play again.
+
+## 8. Put it on Roblox
+
+Open **Roblox page**. Write a title and a description, and ask the orchestrator for an icon and pictures. They show up under **Made for this page**.
+
+![The Roblox page screen, with an icon, a description and pictures](images/roblox-page.webp)
+
+1. Under **Roblox API key**, open **How to make one** and follow the steps. The key lets the app publish for you, without your password.
+2. Choose who owns the game: you or a group.
+3. Save your place in Studio, so your newest models are in it.
+4. Click **Put it on Roblox**.
+
+New games normally start private. You choose who can play in Roblox's Creator Hub.
+
+## Save on usage
+
+Agents use up your Claude or ChatGPT plan. In **Settings**, **Agents** you choose how many work at the same time, and which model each one uses.
+
+![The settings for agents: how many work at once, and the model of each](images/settings.webp)
+
+- **Fewer agents at once** use your plan more slowly.
+- **Stronger models** do better work but use more. Strong ones pay off most for 3D models.
+- You can let agents **stop at a percentage** of your plan, so some is left for you.
+
+## When something goes wrong
+
+| What you see | What to do |
+|---|---|
+| An agent stopped or failed | Open it in **Agents** and resume it. Its work is still there. |
+| Agents wait for Studio | Not enough memory or windows are free. They go on by themselves. |
+| Agents cannot get into Studio | Check **Enable Studio as MCP server** ([step 2](#2-let-agents-use-studio)). |
+| Paused: your plan is used up | It goes on by itself when your plan is back. You can still review. |
+| You approved something that broke the game | Open it in **Review** and click **Undo this…**. |
+
+Still stuck? [Tell us on the Issues page](https://github.com/16austin16/Brick-Foreman/issues/new/choose). More to discover: [all features](FEATURES.md).
