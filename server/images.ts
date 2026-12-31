@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { extname, join } from 'node:path';
 
 /** A drawing for the desktop app to turn into a PNG. The svg says picture:0, picture:1 where the pictures go. */
-export interface Drawing { svg: string; width: number; height: number; pictures: { data: string; mime: string; cut: boolean }[] }
+export interface Drawing { svg: string; width: number; height: number; pictures: { data: string; mime: string; cut: boolean }[]; /** A JPG, for photos: as a PNG they get very big. */ jpg?: boolean }
 export const IMAGES = 'Assets/Images';
 const MIME: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg' };
 
@@ -31,6 +31,13 @@ export function drawing(svg: string, width: number, height: number, look: (n: nu
     return `${head}${q}picture:${seen.get(to)}${q}`;
   });
   return { svg, width, height, pictures };
+}
+const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+/** Several photos as one picture, each with its number on it: agents look at the whole search at once, and it counts as one picture in their chat. */
+export function overview(photos: { label: string; data: Buffer; type: 'png' | 'jpg' }[]): Drawing {
+  const W = 380, H = 285, cols = Math.min(4, photos.length), width = cols * W, height = Math.ceil(photos.length / cols) * H;
+  const one = (p: { label: string }, i: number) => { const x = i % cols * W, y = Math.floor(i / cols) * H, w = p.label.length * 13 + 16; return `<image href="picture:${i}" x="${x + 3}" y="${y + 3}" width="${W - 6}" height="${H - 6}"/><rect x="${x + 3}" y="${y + 3}" width="${w}" height="30" fill="#000"/><text x="${x + 11}" y="${y + 25}" font-family="Consolas, monospace" font-size="22" font-weight="bold" fill="#fff">${esc(p.label)}</text>`; };
+  return { svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}"><rect width="${width}" height="${height}" fill="#2a2d31"/>${photos.map(one).join('')}</svg>`, width, height, jpg: true, pictures: photos.map((p) => ({ data: p.data.toString('base64'), mime: p.type === 'png' ? 'image/png' : 'image/jpeg', cut: false })) };
 }
 /** The same picture no wider than this. When that does not work out, it stays as it is. */
 export async function smaller(p: { data: string; mime: string }, draw: (d: Drawing) => Promise<Buffer>, width: number): Promise<{ data: string; mime: string }> {

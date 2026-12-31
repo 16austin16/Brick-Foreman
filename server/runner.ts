@@ -1,3 +1,4 @@
+import { shorterAnswer } from './shorter.ts';
 import { createSdkMcpServer, query, tool, type EffortLevel, type McpServerConfig, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import type { ZodRawShape } from 'zod';
 import type { Content } from './filetools.ts';
@@ -15,6 +16,7 @@ export interface RunOptions {
   /** Paid with the owner's API key although Claude runs on their plan. */ key?: boolean; /** Dollars this run may cost at most. */ budget?: number;
   cwd: string; prompt: string; resume?: string; system: string; model: string; maxTurns: number; files: string[]; /** Tokens: a conversation that gets longer than this goes on from a summary of its older part. Every step reads all of it again, so this is most of what a long task costs. */ window?: number;
   tools: AppTool[]; mcp?: Record<string, McpServerConfig>; gate: Gate; hidden?: string[]; effort?: string; onEvent: (e: AgentEvent) => void; /** Anything at all came from it, also what is no event, such as thinking. */ alive?: () => void;
+  /** What it has to know word for word when the older part of its conversation became a summary. */ afterSummary?: () => string;
   /** What to tell it when few steps are left, once in good time and once right before the end. Nothing is said when this gives nothing. */
   nearEnd?: (left: number, last: boolean) => string;
 }
@@ -127,7 +129,11 @@ export const claudeRunner = (program: ClaudeProgram): Runner => (o) => {
                 ? { hookEventName: 'PreToolUse', permissionDecision: 'allow', ...(v.input ? { updatedInput: v.input } : {}) }
                 : { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: v.reason } };
             }] }],
-            PostToolUse: [{ hooks: [async () => { const text = tell(); return text ? { hookSpecificOutput: { hookEventName: 'PostToolUse' as const, additionalContext: text } } : {}; }] }],
+            PostToolUse: [{ hooks: [async (h) => {
+              const text = tell(), less = h.hook_event_name === 'PostToolUse' && /^mcp__(?!app__)/.test(h.tool_name) ? shorterAnswer(h.tool_response) : undefined;
+              return text || less ? { hookSpecificOutput: { hookEventName: 'PostToolUse' as const, ...(text ? { additionalContext: text } : {}), ...(less ? { updatedToolOutput: less } : {}) } } : {};
+            }] }],
+            ...(o.afterSummary ? { SessionStart: [{ hooks: [async (h) => { const text = h.hook_event_name === 'SessionStart' && h.source === 'compact' ? o.afterSummary!() : ''; return text ? { hookSpecificOutput: { hookEventName: 'SessionStart' as const, additionalContext: text } } : {}; }] }] } : {}),
             PostToolUseFailure: [{ hooks: [async () => { const text = tell(); return text ? { hookSpecificOutput: { hookEventName: 'PostToolUseFailure' as const, additionalContext: text } } : {}; }] }],
           },
         },

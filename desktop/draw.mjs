@@ -1,4 +1,4 @@
-// Turns a drawing (SVG) into a PNG, in a hidden window that can run no scripts and reach nothing: no files, no internet.
+// Turns a drawing (SVG) into a PNG, or a JPG when it is made of photos, in a hidden window that can run no scripts and reach nothing: no files, no internet.
 import { BrowserWindow, nativeImage, session } from 'electron';
 
 /** Takes away the plain or softly shaded background around whatever is in the middle, starting from the edges. */
@@ -15,7 +15,7 @@ function cut(buffer) {
 let line = Promise.resolve();
 /** svg has picture:0, picture:1 where the pictures go. One drawing at a time. */
 export const draw = (job) => { const next = line.then(() => one(job)); line = next.catch(() => {}); return next; };
-async function one({ svg, width, height, pictures }) {
+async function one({ svg, width, height, pictures, jpg }) {
   const data = pictures.map((p) => p.cut ? `data:image/png;base64,${cut(Buffer.from(p.data, 'base64')).toString('base64')}` : `data:${p.mime};base64,${p.data}`);
   const page = `<!DOCTYPE html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:"><style>html,body{margin:0;background:transparent;overflow:hidden}svg{display:block;width:${width}px;height:${height}px}</style>${svg.replace(/picture:(\d+)/g, (_, i) => data[i] ?? '')}`;
   const own = session.fromPartition('drawing'), at = 'https://drawing.invalid/'; if (!own.protocol.isProtocolHandled('https')) own.protocol.handle('https', (r) => r.url === at ? new Response(current, { headers: { 'Content-Type': 'text/html; charset=utf-8' } }) : new Response('', { status: 403 }));
@@ -27,7 +27,7 @@ async function one({ svg, width, height, pictures }) {
     return await Promise.race([late, (async () => {
       await win.loadURL(at); d.attach('1.3'); await d.sendCommand('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
       await d.sendCommand('Emulation.setDefaultBackgroundColorOverride', { color: { r: 0, g: 0, b: 0, a: 0 } });
-      return (await d.sendCommand('Page.captureScreenshot', { format: 'png', clip: { x: 0, y: 0, width, height, scale: 1 } })).data;
+      return (await d.sendCommand('Page.captureScreenshot', { ...(jpg ? { format: 'jpeg', quality: 82 } : { format: 'png' }), clip: { x: 0, y: 0, width, height, scale: 1 } })).data;
     })()]);
   } finally { win.destroy(); current = ''; }
 }

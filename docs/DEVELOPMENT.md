@@ -98,6 +98,12 @@ Code: `server/importing.ts`, `server/sessions.ts`; tests: `test/import.test.ts`.
 - **API key beside the plan** (`server/credit.ts`, `Engine.credit` and `onKey` in `server/engine.ts`): the plan stays the main account. When a run starts, the engine decides whether the key pays for it (`RunOptions.key`). Such runs are marked in the `usage` table (`key`), and the month is their sum plus what running ones say they cost, asked every 10 seconds. At the owner's amount they are stopped and go on like after a used-up plan. A run also gets what is left as its budget. A run on the key that is under way when the plan is back finishes on the key. Anthropic has no way to ask for the balance of a key.
 - Code: `server/claude.ts`, `desktop/main.mjs`. `test/key-smoke.mjs <scratch folder>` checks saving, restarting and removing in the built app with a made-up key.
 
+## Fewer tokens
+
+- Chats go on from a summary at a length that depends on who it is: `LONG`, `LONG_MODEL` and `LONG_LEAD` in `server/engine.ts`. Claude Code does it at about 90% of that number. The orchestrator then gets its last messages with the owner word for word (`afterSummary`).
+- `server/shorter.ts` shortens what Vertex Forge answers, in a hook after each tool call. If a new kind of answer is long and repeats itself, that is the place. Anything it leaves out has to be named in the prompts.
+- `overview` in `server/images.ts` puts the photos of a search into one picture.
+
 ## Your own agents and usage
 
 - **Settings > Your own agents**: any number of kinds (up to 20), such as a car modeler on Opus at extra high and a prop modeler on Haiku. Each has a name, a purpose, a model, a thinking time and how many of it may work at once. The orchestrator picks the one that fits and can add them (`save_agent`) when asked. "Agents at the same time" only limits how many work at once.

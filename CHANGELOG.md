@@ -8,6 +8,12 @@
 - The Usage page and the usage ring show what is left of your API credits this month. The app counts what its agents used, because Anthropic does not tell apps the balance of a key.
 - If Claude only runs on an API key, you can set an amount each month there too. Agents then wait at it until the next month.
 
+**Uses fewer tokens**
+- The orchestrator sees the photos of a search in one overview picture. Many single pictures filled its chat, and then the whole chat was read again at full price.
+- The orchestrator goes on from a summary at about 300,000 tokens instead of close to a million. It still gets your last messages word for word, and what is settled about the game is kept in full.
+- Modelers keep more of their work in mind before their chat is summarized, so they forget less and read less twice.
+- Answers of Vertex Forge reach agents without empty layout and repeated names, which is about a quarter less text.
+
 ## 0.1.0 beta 8, 31 December 2026
 
 **New**
