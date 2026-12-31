@@ -52,5 +52,5 @@ test('a tab that Vertex Forge opened again after a restart is used on, and an em
   say = 'an empty scene: nothing of it had been saved'; await assert.rejects(x.vf.closeTab('t', 'a'), /had not saved this tab/); assert.deepEqual(seen.splice(0), ['save_project', 'instance_close']);
 });
 test('agents cannot open or hide its window', () => {
-  assert.ok(hiddenVfTools(join(root, 'none.mjs')).includes('mcp__vertex-forge__app_window')); assert.equal(makeGate(root, { write: true, vfTab: 't' })('mcp__vertex-forge__app_window', { show: true }).allow, false);
+  assert.ok(hiddenVfTools(join(root, 'none.mjs')).includes('mcp__vertex-forge__app_window')); assert.equal(makeGate(root, { write: true, vfTab: 't' })('mcp__vertex-forge__app_window', { show: true }).allow, false); assert.equal(makeGate(root, { write: true, vfTab: 't' })('mcp__vertex-forge__app_update', { open: true }).allow, false);
 });

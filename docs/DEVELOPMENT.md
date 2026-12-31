@@ -154,6 +154,10 @@ Settings > Roblox Studio > Turn on adds a small plugin (`BrickForeman.lua`) to S
 - Up to six shapes and pictures are uploaded at the same time (`AT_ONCE` in `server/studio-plugin.luau`). Roblox has a limit per minute it does not name; when it answers that, all of them wait and try again. The numbers of everything uploaded are kept in `data/uploads-<owner>.json`, because plugin settings of local plugins get lost.
 - The plugin reads from `localhost:4879` with a key of its own. Code: `server/studio.ts`, `server/studio-plugin.luau`; `test/studio.test.ts` runs the real plugin in a stand-in Studio.
 
+## New versions of Vertex Forge
+
+`server/forgenews.ts` looks every hour. It asks Vertex Forge itself (`app_update` over its bridge), reads the file Vertex Forge leaves in `~/.vertex-forge` when it is closed, and looks at the GitHub releases twice a day when neither has looked lately. Vertex Forge up to 0.9.0-beta.8 does not know `app_update`, so for those only GitHub counts. Each version is told once (`forge-told` in the settings), to the orchestrator of the game whose modeling task changed last. A version the owner skipped in Vertex Forge is not told, and neither is anything when they turned off its automatic checks. Agents cannot call `app_update`; only the orchestrator's `vertex_forge_update` opens the update window, and nothing here installs anything.
+
 ## Backups
 
 `server/backup.ts`. The chosen folder is in `data/backup.json`, not in the database, so bringing back an old database does not change it. A backup is a folder `Brick Foreman <date> <time>` with `backup.json` (what is in it; `done` is only set at the very end), `app/data`, `app/library`, `app/unfinished` and `games/<id>-<name>`. A file with the same size and the very same time as in the backup before becomes a hard link to it. Drives without hard links get whole copies.

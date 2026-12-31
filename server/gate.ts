@@ -45,7 +45,7 @@ const namesFile = (v: unknown): boolean => !!v && typeof v === 'object' && Objec
 
 /** Vertex Forge tools agents never get to see. The gate refuses them anyway; hiding them saves usage and wasted tries. */
 export function hiddenVfTools(mcpServer: string, allowed = VF_TOOLS): string[] {
-  return [...vfNames(mcpServer), /* none: then only the fixed ones are hidden */ ...VF_TOOLS, 'execute_js', 'run_command', 'list_commands', 'screenshot', 'instance_create', 'instance_list', 'instance_close', 'instance_show', 'app_window']
+  return [...vfNames(mcpServer), /* none: then only the fixed ones are hidden */ ...VF_TOOLS, 'execute_js', 'run_command', 'list_commands', 'screenshot', 'instance_create', 'instance_list', 'instance_close', 'instance_show', 'app_window', 'app_update']
     .filter((n, i, all) => !allowed.has(n) && all.indexOf(n) === i).map((n) => `mcp__vertex-forge__${n}`);
 }
 

@@ -52,6 +52,10 @@ New here? Start with the [tutorial](TUTORIAL.md).
 - API keys are locked by Windows for your user, and the app's pages cannot read them. Claude Code keeps its own sign-in.
 - Games, chats and your library stay on this PC. What agents need goes to the AI you chose. When the orchestrator looks up photos, its search words go to Wikimedia Commons and Openverse. The public library and the player counts for the trend graphs come from [this project's sharing service](../share/README.md), which also sees the search words you type there. Apart from that, only things you share or publish go anywhere else.
 
+## New versions of Vertex Forge
+
+When a newer Vertex Forge is out, the orchestrator recommends it once, with what is new for your modelers. You decide, and you press the button in Vertex Forge.
+
 ## Backups
 
 **Settings**, **Backups** turns on a daily backup. The app suggests a folder on the drive with the most room that is not the one with your games, or you choose one. A backup has your chats, tasks, settings, library, pictures, what agents are in the middle of, and the whole folder of every game. API keys and sign-ins are not in it, so on a new PC you enter those again.

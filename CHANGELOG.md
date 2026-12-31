@@ -3,6 +3,7 @@
 ## Next version
 
 **New**
+- When a newer Vertex Forge is out, the orchestrator tells you once: what is new in it for your modelers, and whether now is a good time. If you say yes, it opens Vertex Forge's update window, where you press the button. It does not open it while a modeler is working, because updating restarts Vertex Forge.
 - Daily backups, under **Settings**, **Backups**. Choose a folder, best on another drive, and the app copies your chats, tasks, library, pictures, unfinished work and the folders of your games there once a day. The first backup can take a while; after that only what changed is copied. **Bring back** puts everything, or one game, back as it was. What you had until then is kept in a backup of its own first. It is off until you turn it on.
 
 **Better**

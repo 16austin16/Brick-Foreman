@@ -882,6 +882,14 @@ test('the orchestrator sets, lists and removes reminders of its own game, and th
   await assert.rejects(tool(0, 'set_reminder', { text: 'x' }), /either/); await assert.rejects(tool(0, 'set_reminder', { text: 'x', at: '2020-01-01 10:00' }), /time has already passed\. It is/); await assert.rejects(tool(1, 'remove_reminder', { id: 1 }), /no reminder 1/); assert.equal(await tool(0, 'remove_reminder', { id: 1 }), 'Removed: Ship it');
   assert.deepEqual(x.engine.state(id).leadOn, { provider: x.engine.settings.get().ai.orchestrator.provider, model: x.engine.settings.get().ai.orchestrator.model });
 });
+test('the orchestrator hears of a new Vertex Forge, and opens its update only when nobody models', async () => {
+  const x = setup(async () => {}); let opened = 0, next: any = null; (x.engine as any).d.forge = { find: async () => next, open: async () => { opened++; }, installed: () => '0.9.0-beta.8', needsRestart: () => true }; const { id } = await x.engine.createGame('Shapes'), u = { now: '0.9.0-beta.8', next: '0.9.0-beta.9', notes: 'Faster booleans' }; x.engine.settings.set({ modeling: 'vertex-forge' });
+  assert.equal(x.engine.forgeUpdate(u), false); assert.equal(x.runs.length, 0); // no game has models yet
+  const task = x.db.run(`INSERT INTO tasks(game_id, role, title, brief, status, created, updated) VALUES(?, 'modeler', 'Barrel', 'b', 'working', 1, 1)`, id); (x.engine as any).tabs.set('t1', task); assert.equal(x.engine.forgeUpdate(u), true);
+  assert.match(x.runs[0].prompt, /Vertex Forge 0\.9\.0-beta\.9 is out\. 0\.9\.0-beta\.8 is installed.*\nFaster booleans\n\nRecommend it.*1 modeling task is in Vertex Forge now/s);
+  const tool = async (a: any = {}) => String(await x.runs[0].tools.find((t) => t.name === 'vertex_forge_update')!.run({ open: false, ...a })); assert.match(await tool(), /beta\.8 is installed, and no newer one.*still uses the old ones/); next = u; assert.match(await tool(), /is out/);
+  await assert.rejects(tool({ open: true }), /task \d+ \(Barrel\).*pause them or to wait/); assert.equal(opened, 0); (x.engine as any).tabs.clear(); assert.match(await tool({ open: true }), /press the update button/); assert.equal(opened, 1);
+});
 test('the orchestrator designs controls for the Admin page of its own game, and cannot use them', async () => {
   const x = setup(async () => {}); let sent = 0; (x.engine as any).d.controls = adminControls({ db: x.db, folder: (id) => x.engine.game(id).path, publish: async () => { sent++; }, player: async () => null, changed: () => {} }); const { id } = await x.engine.createGame('Live'), other = await x.engine.createGame('Other'); x.engine.chat(id, 'hi'); x.engine.chat(other.id, 'hi');
   const tool = async (i: number, n: string, a: any = {}) => String(await x.runs[i].tools.find((t) => t.name === n)!.run(a));

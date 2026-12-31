@@ -46,6 +46,8 @@ export function vertexForge(port: number, /** Where its MCP server is, or null w
       await rpc('instance_close', { instance_id: id });
       if (lost) throw new Error('Vertex Forge was restarted and had not saved this tab. What the app kept before stays.');
     },
+    /** Whether a newer one is out, or with open its update window. Never starts it, and never installs anything. */
+    update: (params: object): Promise<unknown> => rpc('app_update', params),
     importModel: (id: string, path: string) => run(id, 'import', { path }),
     openProject: (id: string, path: string) => run(id, 'open_project', { path }),
   };
