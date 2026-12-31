@@ -182,7 +182,7 @@ const routes: [string, RegExp, Handler][] = [
     const s = wrap(() => engine.styles.save(b.id ?? null, { name: b.name, about: b.about, guide: b.guide, roles: b.roles, careful: b.careful }, b.pictures)); send('library', {}); return s;
   }],
   ['POST', /^\/api\/styles\/remove$/, async (q) => { const b = await body(q); wrap(() => engine.styles.remove(text(b.id))); send('library', {}); return {}; }],
-  ['POST', /^\/api\/styles\/study$/, async (q) => { const b = await body(q); return engine.study(text(b.folder), String(b.about ?? '')); }],
+  ['POST', /^\/api\/styles\/study$/, async (q) => { const b = await body(q); return engine.study(typeof b.game === 'number' ? { game: b.game } : text(b.folder), String(b.about ?? '')); }],
   ['POST', /^\/api\/styles\/study\/(\d+)\/end$/, async (q, _r, id) => { await body(q); engine.endStudy(id); return {}; }],
   ['POST', /^\/api\/reviews\/(\d+)\/style$/, async (q, _r, id) => { await body(q); return wrap(() => engine.styleFromReview(id)); }],
   ['GET', /^\/api\/studio$/, () => ({ ...studioSync.state(), ...ahead.state() })],

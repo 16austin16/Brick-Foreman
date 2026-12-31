@@ -1778,9 +1778,9 @@ export class Engine extends EventEmitter {
     for (const m of this.models.list()) if (m.key === key && !m.pictures.length) this.models.addPicture(m.id, to);
     return `/shots/${basename(to)}`;
   }
-  /** Everything in a game worth keeping: its models, how each approved piece was made, and what was settled about it. */
+  /** The models of a game, with what is known about each. How other approved work was made stays with its task: it becomes a design choice only when the owner says so. */
   async gameLibrary(gameId: number): Promise<GameItem[]> {
-    const game = this.game(gameId), { db } = this.d, saved = this.models.list(), styles = this.styles.list(), items: GameItem[] = [], shown = (files: string[]) => files.map((f) => `/shots/${f.split(/[\\/]/).pop()}`);
+    const game = this.game(gameId), { db } = this.d, saved = this.models.list(), items: GameItem[] = [], shown = (files: string[]) => files.map((f) => `/shots/${f.split(/[\\/]/).pop()}`);
     const done = db.all<Review>(`SELECT r.* FROM reviews r JOIN tasks t ON t.id=r.task_id WHERE t.game_id=? AND r.status='approved' ORDER BY r.id DESC`, gameId);
     for (const r of done) if (!this.touched.has(r.id)) this.touched.set(r.id, (await g.changes(game.path, r.base, r.sha).catch(() => [])).filter((f) => f.status !== 'D').map((f) => f.path));
     for (const m of gameModels(game.path)) {
@@ -1788,20 +1788,13 @@ export class Engine extends EventEmitter {
       const pictures = made?.shots.length ? shown(made.shots) : same?.pictures.length ? same.pictures.map((p) => `/models/${same.id}/${p}`) : existsSync(this.drawn(m.key)) ? shown([this.drawn(m.key)]) : [];
       items.push({ id: `model-${m.name}`, kind: 'model', name: made?.t.title ?? same?.name ?? m.name, about: r?.summary ?? same?.about ?? '', guide: r?.method ?? same?.how ?? '', pictures, roles: ['modeler'], careful: false, saved: same ? `model-${same.id}` : null, key: m.key, tags: [this.tagsOf(gameId, m.name), same?.tags ?? []].find((l) => l.length) ?? [] });
     }
-    const kept = (from: string) => { const s = styles.find((x) => x.from === from); return s ? `style-${s.id}` : null; };
-    for (const r of done) { const { t, guide, shots } = this.recipe(r); items.push({ id: `made-${r.id}`, kind: 'style', name: t.title, about: r.summary, guide, pictures: shown(shots), roles: [t.role], careful: !!t.careful, saved: kept(`review:${r.id}`) }); }
-    const rules = this.rules.list(gameId);
-    if (rules.length) items.push({ id: 'rules', kind: 'style', name: `What was settled for ${game.name}`, about: `The ${rules.length === 1 ? 'decision' : `${rules.length} decisions`} made about this game.`, guide: rules.map((x) => `- ${x.text}`).join('\n'), pictures: [], roles: ['modeler', 'scripter'], careful: false, saved: kept(this.rules.stamp(gameId)) });
     return items;
   }
   /** Keeps one of those in the library and says where it is there. */
   async keep(gameId: number, id: string): Promise<string> {
     const game = this.game(gameId), item = (await this.gameLibrary(gameId)).find((x) => x.id === id); if (!item) throw new UserError('That is no longer in the game');
     if (item.saved) return item.saved;
-    if (id.startsWith('made-')) return `style-${this.styleFromReview(Number(id.slice(5))).id}`;
-    let to: string;
-    if (item.kind === 'model') to = `model-${this.models.save(gameModels(game.path).find((m) => `model-${m.name}` === id)!, { name: item.name, about: item.about, how: item.guide, tags: item.tags, game: game.name }, item.pictures.map((p) => join(this.d.cfg.dataDir, 'shots', p.split('/').pop()!))).id}`;
-    else { const s: Style = this.styles.save(null, { name: item.name, about: item.about, guide: item.guide, roles: item.roles, from: this.rules.stamp(gameId) }); to = `style-${s.id}`; }
+    const to = `model-${this.models.save(gameModels(game.path).find((m) => `model-${m.name}` === id)!, { name: item.name, about: item.about, how: item.guide, tags: item.tags, game: game.name }, item.pictures.map((p) => join(this.d.cfg.dataDir, 'shots', p.split('/').pop()!))).id}`;
     this.emit('library', {}); return to;
   }
   /** Puts a copy of a saved model into a game. The owner chose it, so it needs no review. */
@@ -1824,24 +1817,27 @@ export class Engine extends EventEmitter {
     return { added, failed };
   }
   listStudies(): Study[] { return [...this.studies.values()].map(({ handle: _, ...s }) => s); }
-  /** A read-only agent works out how something in an existing project is made and saves it as a style. */
-  study(folder: string, about: string) {
-    folder = folder.trim(); about = about.trim();
+  /** A read-only agent works out how something in an existing project, or in one of the games here, is made and saves it as a style. */
+  study(from: string | { game: number }, about: string) {
+    const game = typeof from === 'string' ? null : this.game(from.game), folder = game ? game.path : (from as string).trim(); about = about.trim();
     if (!about) throw new UserError('Say what to learn, like "how the cars are made"');
-    if (!isAbsolute(folder) || !statSync(folder, { throwIfNoEntry: false })?.isDirectory()) throw new UserError('Choose the folder of the project to learn from');
+    if (!isAbsolute(folder) || !statSync(folder, { throwIfNoEntry: false })?.isDirectory()) throw new UserError(game ? `The folder of ${game.name} is not there: ${folder}` : 'Choose the folder of the project to learn from');
     if (dirname(folder) === folder || !relative(folder, homedir()).startsWith('..') && !isAbsolute(relative(folder, homedir()))) throw new UserError('Choose the project\'s own folder, not a whole drive or your user folder');
     // Claude Code keeps what the owner told it about a project here; that is where most of the "why" is.
     const notes = join(homedir(), '.claude', 'projects', folder.replace(/[^a-zA-Z0-9]/g, '-'), 'memory'), read = existsSync(notes) ? [notes] : [];
+    // Of a game here the app knows more than its files say: how each piece was made, what the owner wanted changed, and pictures.
+    const made = game ? this.d.db.all<Review>(`SELECT r.* FROM reviews r JOIN tasks t ON t.id=r.task_id WHERE t.game_id=? AND r.status='approved' ORDER BY r.id DESC`, game.id).map((r) => ({ id: r.id, ...this.recipe(r) })) : [], shots = made.flatMap((m) => m.shots), rules = game ? this.rules.list(game.id) : [];
     const { provider, model, effort } = this.now(this.settings.get().ai.orchestrator, 'orchestrator'), id = Date.now(); let session: string | null = null;
     if (this.paused({ provider, model })) throw new UserError(`Your ${this.spent(provider)}. Try this again when it is back.`);
     const s: Study & { handle?: RunHandle } = { id, folder, about, line: 'Starting', error: null, style: null };
     this.studies.set(id, s); const show = (line: string) => { s.line = line; this.emit('library', {}); };
     s.handle = this.run(provider, {
-      cwd: folder, system: STUDY, model, effort, maxTurns: 80, files: ['Read', 'Glob', 'Grep'], gate: makeGate(folder, { write: false, read }),
-      prompt: `Study this project: ${folder}${read.length ? `\nThe owner's saved Claude Code notes about it: ${notes}` : ''}\n\nWhat to learn: ${about}`,
-      tools: [{ name: 'save_style', description: 'Save the finished style guide.', schema: { name: z.string().max(80).describe('Short, like "Low-poly cars"'), about: z.string().max(300).describe('One sentence: what it covers and when to use it'), guide: z.string(), for: z.array(z.enum(['modeler', 'scripter'])).min(1), careful: z.boolean().describe('true if these are complicated enough that agents should think much longer'), pictures: z.array(z.string()).max(8).default([]).describe('Paths of .png or .jpg files') },
+      cwd: folder, system: STUDY, model, effort, maxTurns: 80, files: ['Read', 'Glob', 'Grep'], gate: makeGate(folder, { write: false, read: [...read, ...shots] }),
+      prompt: `Study this project: ${game ? `${game.name}, in ` : ''}${folder}${rules.length ? `\n\nWhat the owner settled about it:\n${rules.map((x) => `- ${x.text}`).join('\n')}\n` : ''}${made.length ? `\nWork the owner approved in it, newest first. Read with how_it_was_made what belongs to the subject; its pictures are not in the project folder:\n${made.map((m) => `- ${m.id}: ${m.t.title} (${m.t.role}${m.shots.length ? `, ${m.shots.length === 1 ? "1 picture" : `${m.shots.length} pictures`}` : ''})`).join('\n')}\n` : ''}${read.length ? `\nThe owner's saved Claude Code notes about it: ${notes}` : ''}\n\nWhat to learn: ${about}`,
+      tools: [...(made.length ? [{ name: 'how_it_was_made', description: "How approved work in this game was made: its maker's notes, what the owner wanted changed, and where its pictures are. Open those with Read.", schema: { id: z.number().int().describe('The number in the list') },
+        run: ({ id }: any) => { const m = made.find((x) => x.id === id); if (!m) throw new Error(`There is no approved work ${id}`); return `${m.t.title}\n\n${m.guide}${m.shots.length ? `\n\nPictures:\n${m.shots.map((p) => `- ${p}`).join('\n')}` : ''}`; } } satisfies AppTool] : []), { name: 'save_style', description: 'Save the finished style guide.', schema: { name: z.string().max(80).describe('Short, like "Low-poly cars"'), about: z.string().max(300).describe('One sentence: what it covers and when to use it'), guide: z.string(), for: z.array(z.enum(['modeler', 'scripter'])).min(1), careful: z.boolean().describe('true if these are complicated enough that agents should think much longer'), pictures: z.array(z.string()).max(8).default([]).describe('Paths of .png or .jpg files') },
         run: (a) => {
-          const pics = (a.pictures as string[]).map((p) => inside(folder, p)).filter((p): p is string => !!p);
+          const pics = (a.pictures as string[]).map((p) => shots.find((x) => resolve(x) === resolve(folder, p)) ?? inside(folder, p)).filter((p): p is string => !!p);
           s.style = this.styles.save(s.style, { name: a.name, about: a.about, guide: a.guide, roles: a.for, careful: a.careful }, pics).id; this.emit('library', {}); return 'Saved.';
         } }],
       onEvent: (e) => { if (e.kind === 'session') session = e.id; if (e.kind === 'tool') show(describe(e.name, e.input ?? {}, folder)); },

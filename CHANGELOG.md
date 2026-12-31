@@ -7,6 +7,8 @@
 - The Studio panel shows the file name of each map change, such as 01-CityHill, next to what it does.
 - New page: Notes. It shows the notes you write in your own game's admin menu. You can add notes from the app, tick them off, and send the ones you choose to the orchestrator.
 - Scripts you change in Studio can come back into the app. It shows what you changed, and puts it together with what agents changed in the same file. Restart Studio once to get the new panel.
+- The library's This game page shows only models. It no longer lists every approved piece as a design choice; you save those yourself, in Review.
+- Learn from a project can now also learn from a game you have in Brick Foreman. It reads how approved work was made too, not only the files.
 - Clearer wording in the app, the installer and the uninstaller, which now says that your games stay.
 - Fixed: work could stay with the Reviewer or an agent forever when your ChatGPT usage reached the limit you set just as it started.
 - A check by the Reviewer that is silent for 10 minutes starts again once by itself, and none takes longer than 45 minutes. The orchestrator can also restart one when you ask.

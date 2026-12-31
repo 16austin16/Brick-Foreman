@@ -39,7 +39,5 @@ export function openRules(db: Db) {
       for (const c of db.all<{ changes: string }>('SELECT changes FROM rule_changes WHERE game_id=? AND created>=? AND undone=0 ORDER BY id', game, since)) for (const x of JSON.parse(c.changes) as Done) for (const r of x.old) if (!now.has(r.text)) out.add(r.text);
       return [...out];
     },
-    /** Changes whenever the list does, for the copy kept in the library. */
-    stamp: (game: number) => { const n = db.get<{ n: number }>('SELECT COUNT(*)+COALESCE(SUM(undone),0) n FROM rule_changes WHERE game_id=?', game)!.n; return `rules:${game}:${db.get<{ id: number }>('SELECT MAX(id) id FROM decisions WHERE game_id=?', game)!.id}${n ? `:${n}` : ''}`; },
   };
 }
