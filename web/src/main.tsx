@@ -1,9 +1,9 @@
-import { tableAt, type Table } from './table.ts';
 import type { Difference } from '../../server/savedata.ts';
 import { Fragment, lazy, StrictMode, Suspense, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Icon, useBar } from './bars.tsx';
 import { useAct } from './act.tsx';
+import { copyText, Rich } from './rich.tsx';
 import { BackupBar, BackupsSection } from './backups.tsx';
 import { PickBar, Tick, TickAll, usePicks, type Pick, type Picks } from './pick.tsx';
 import { api, deskOf, type PowerOff, type Release, type Releases, type Updating, type Reminder, sendPicture, num, ROLE, span, STATUS, statusOf, useLoad, useStream, type AgentEvent, type Account, type ClaudeInfo, type ShareInfo, type Game, type Kind, type LiveTask, type Model, type Modeling, type ProgramInfo, type Tool, type Provider, type Settings, type Study, type Style, type SavedModel, type Look, type Progress, type SessionInfo, type Parcel, type Sending, type Shared, type Shares, type PublicPage, type Person, type GameItem, type RobloxPage, type Art, type Owners, type Who, type Ai, type Question, type Review, type ReviewFile, type State, type TrendGame, type Trends, type PlanLimit, type Usage, type UsageRow, type Store, type ForSale, type History, type RulePlan, type SellRow } from './api.ts';
@@ -29,34 +29,6 @@ const goLater = () => { const from = location.hash; return (hash: string) => { i
 const enterSends = (send: () => void) => (e: KeyboardEvent) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } };
 
 interface SavedRows { rows: Difference[]; more: number }
-/** Works without the clipboard permission, which this app gives to nobody. */
-function copyText(text: string) { const t = document.createElement('textarea'), was = document.activeElement as HTMLElement | null; t.value = text; t.className = 'sr'; t.style.whiteSpace = 'pre'; (was?.closest('dialog') ?? document.body).append(t); t.select(); const ok = document.execCommand('copy'); t.remove(); was?.focus(); if (!ok) throw new Error('Could not copy. Select the text and press Ctrl+C.'); }
-/** Something an agent quotes, often to be pasted elsewhere, so it can be copied without the formatting marks. */
-function Quote({ text }: { text: string }) {
-  const [done, setDone] = useState(''); useEffect(() => { if (!done) return; const t = setTimeout(() => setDone(''), 2000); return () => clearTimeout(t); }, [done]);
-  const copy = () => { try { copyText(text.replace(/\*\*([^*]+)\*\*/g, '$1').replace(/`([^`]+)`/g, '$1').trim()); setDone('Copied'); } catch (e: any) { setDone(e.message); } };
-  return <div className="quote"><blockquote><Rich text={text} /></blockquote><button onClick={copy}><span role="status">{done || 'Copy'}</span></button></div>;
-}
-/** The little formatting agents use in chat: bold, code, simple lists, tables and quotes. */
-function Rich({ text }: { text: string }) {
-  const inline = (s: string) => s.split(/(\*\*[^*]+\*\*|`[^`]+`)/).map((x, i) => x.startsWith('**') && x.length > 4 ? <strong key={i}>{x.slice(2, -2)}</strong> : x.startsWith('`') && x.length > 2 ? <code key={i}>{x.slice(1, -1)}</code> : x);
-  return <>{text.trim().replace(/^(#+ .*)\n(?!\n)/gm, '$1\n\n').replace(/^(?!>)(.+)\n(?=>)/gm, '$1\n\n').replace(/^(>.*)\n(?!>|\n)/gm, '$1\n\n').split(/\n{2,}/).map((p, i) => {
-    const lines = p.split('\n');
-    if (lines.every((l) => l.startsWith('>'))) return <Quote key={i} text={lines.map((l) => l.replace(/^>[ \t]?/, '')).join('\n')} />;
-    if (/^#+\s/.test(p)) return <h4 key={i}>{inline(p.replace(/^#+\s/, ''))}</h4>;
-    // A list often follows its heading without an empty line. Indented lines belong to the point above them.
-    const parts: { kind: 'p' | 'ul' | 'ol' | 'table'; first: number; lines: string[]; table?: Table }[] = [];
-    for (let n = 0; n < lines.length; n++) {
-      const l = lines[n], t = tableAt(lines, n); if (t) { parts.push({ kind: 'table', first: 1, lines: [], table: t.table }); n += t.lines - 1; continue; }
-      const m = l.match(/^\s*(?:[-*]|(\d+)[.)])\s+(.*)$/), kind = !m ? 'p' : m[1] ? 'ol' : 'ul', last = parts.at(-1);
-      if (!m && last && (last.kind === 'ul' || last.kind === 'ol') && /^\s+\S/.test(l)) last.lines[last.lines.length - 1] += ` ${l.trim()}`; else if (last?.kind === kind) last.lines.push(m ? m[2] : l); else parts.push({ kind, first: Number(m?.[1] ?? 1), lines: [m ? m[2] : l] });
-    }
-    return <Fragment key={i}>{parts.map((x, k) => { const items = () => x.lines.map((l, j) => <li key={j}>{inline(l)}</li>);
-      if (x.table) { const { head, rows, right } = x.table; return <div key={k} className="said-table" role="group" aria-label="Table" tabIndex={0}><table><thead><tr>{head.map((c, j) => <th key={j} scope="col" className={right[j] ? 'n' : ''}>{inline(c)}</th>)}</tr></thead><tbody>{rows.map((r, j) => <tr key={j}>{r.map((c, m) => <td key={m} className={right[m] ? 'n' : ''}>{inline(c)}</td>)}</tr>)}</tbody></table></div>; }
-      return x.kind === 'ul' ? <ul key={k}>{items()}</ul> : x.kind === 'ol' ? <ol key={k} start={x.first}>{items()}</ol> : <p key={k}>{x.lines.map((l, j) => <span key={j}>{j > 0 && <br />}{inline(l.replace(/^#+\s/, ''))}</span>)}</p>; })}</Fragment>;
-  })}</>;
-}
-
 function App() {
   const [route, setRoute] = useState(readHash), [gameId, setGameId] = useState<number | null>(() => Number(localStorage.getItem('game')) || null);
   const [creating, setCreating] = useState(false), [leaving, setLeaving] = useState(false), [online, setOnline] = useState(false), [lost, setLost] = useState(false), [draft, setDraft] = useState(''), [pics, setPics] = useState<Record<number, string[]>>({});
