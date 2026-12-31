@@ -25,7 +25,7 @@ export interface RobloxPage {
   key: RobloxKey; busy: string; problem: string;
   /** The group a new game goes to, or null for the owner's own account. */
   group: Group | null;
-  animations: Motion[]; sounds: MadeSound[];
+  animations: Motion[]; sounds: MadeSound[]; /** Approved videos for the game's page. The owner uploads them. */ trailers: { name: string; video: string; picture: string; seconds: number; at: number }[];
   /** Page changes that did not reach Roblox yet. */ unsent: boolean; /** false: Roblox did not say what is on the page now, so nothing here may replace it. */ known: boolean;
 }
 /** An approved animation. changed: Roblox still has the version before. */
@@ -47,7 +47,7 @@ export interface Sell { kind: 'pass' | 'product'; item?: number; name?: string; 
 /** needs: what is missing before Roblox gives any numbers. */
 export type NumbersPage = { needs: 'link' | 'key' | 'permission'; numbers: null } | { needs: null; numbers: Numbers };
 interface Saved { universe?: number; place?: number; /** Made by this app, so there was nothing of the owner's to replace. */ made?: boolean; group?: Group; title?: string; about?: string; icon?: string; images?: string[]; /** The icon that went to Roblox last, and which one Roblox showed before it. */ sent?: { icon: string; at: number; was: string }; pushed?: { at: number; version: number } }
-interface Deps { /** The place in the game's folder was never saved by the owner. */ untouched?: (g: Game) => boolean; db: Db; dataDir: string; build: (game: number) => Promise<string>; changed: () => void; ask?: typeof fetch; wait?: number; /** The game's own animations, which the owner puts on Roblox. */ animations?: Sending<Motion>; /** The same for sounds made from code. */ sounds?: Sending<MadeSound> }
+interface Deps { /** The place in the game's folder was never saved by the owner. */ untouched?: (g: Game) => boolean; db: Db; dataDir: string; build: (game: number) => Promise<string>; changed: () => void; ask?: typeof fetch; wait?: number; /** The game's own animations, which the owner puts on Roblox. */ animations?: Sending<Motion>; /** The same for sounds made from code. */ sounds?: Sending<MadeSound>; trailers?: (game: number) => RobloxPage['trailers'] }
 
 const API = 'https://apis.roblox.com', EMPTY_PLACE = 95206881; // Roblox's own Baseplate, which a new game starts from
 // Only permissions that Roblox's key form offers ("catalog" scopes in its docs). Its direct list of groups to publish for needs one that the form does not have.
@@ -55,7 +55,7 @@ const DATA = 'universe-datastores.objects', entryAt = (universe: number, store: 
 const NEEDS: [scope: string, what: string][] = [['universe:write', 'make a new game'], ['universe-places:write', 'upload the game'], ['universe.place:write', 'change the title and description'], ['asset:read', 'see the images'], ['asset:write', 'change the icon and images'], ['group:read', 'see which groups you can publish to']];
 
 /** The place for Studio lies next to the game's files. It has everything the owner built and added there. */
-export function roblox({ db, dataDir, build, changed, animations: motions, sounds: noises, untouched = () => false, ask = fetch, wait = 1000 }: Deps) {
+export function roblox({ db, dataDir, build, changed, animations: motions, sounds: noises, trailers, untouched = () => false, ask = fetch, wait = 1000 }: Deps) {
   let key = '', keyInfo: RobloxKey = { state: 'none', name: '', missing: [] }, owner = '', known: Promise<Owners> | null = null, scopes: { name: string; operations?: string[]; groupIds?: unknown[] }[] = [];
   const busy = new Map<number, string>(), problem = new Map<number, string>(), cache = new Map<string, { at: number; value: Promise<any> }>();
   const game = (id: number) => { const g = db.get<Game>('SELECT * FROM games WHERE id=?', id); if (!g) throw new Error('No such game'); return g; };
@@ -224,7 +224,7 @@ export function roblox({ db, dataDir, build, changed, animations: motions, sound
     async page(id: number): Promise<RobloxPage> {
       const g = game(id), s = saved(g), from = studioPlace(g), mine = (x: string): Art => ({ id: x, url: x.startsWith('file:') ? `/art/${id}/${x.slice(5)}` : null });
       const off = away(id), out: RobloxPage = { linked: s.universe ? { universe: s.universe, place: s.place! } : null, title: s.title ?? g.name, about: s.about ?? '', icon: s.icon ? mine(s.icon).url : null, iconWait: false, images: (s.images ?? []).map(mine), made: madeHere(g).map(({ file, ...x }) => x.page && off.has(mark(file)) ? { ...x, page: false, away: true } : x), info: null, visibility: null,
-        place: { from: from ? 'studio' : 'files', saved: from ? statSync(from).mtimeMs : null, models: gameModels(g.path).length }, pushed: s.pushed ?? null, online: onlinePlace(g) && { possible: !g.imported || !!from, saved: null, may: mayFetch() }, key: keyInfo, busy: busy.get(id) ?? '', problem: problem.get(id) ?? '', group: s.group ?? null, animations: motions ? await motions.list(id).catch(() => []) : [], sounds: noises ? await noises.list(id).catch(() => []) : [], unsent: !!s.universe && (s.title !== undefined || !!s.icon || !!s.images), known: !s.universe };
+        place: { from: from ? 'studio' : 'files', saved: from ? statSync(from).mtimeMs : null, models: gameModels(g.path).length }, pushed: s.pushed ?? null, online: onlinePlace(g) && { possible: !g.imported || !!from, saved: null, may: mayFetch() }, key: keyInfo, busy: busy.get(id) ?? '', problem: problem.get(id) ?? '', group: s.group ?? null, animations: motions ? await motions.list(id).catch(() => []) : [], sounds: noises ? await noises.list(id).catch(() => []) : [], trailers: trailers?.(id) ?? [], unsent: !!s.universe && (s.title !== undefined || !!s.icon || !!s.images), known: !s.universe };
       if (!s.universe) return out;
       const u = s.universe, [info, icon, shown, own, order, last] = await Promise.all([look(`https://games.roblox.com/v1/games?universeIds=${u}`).then((r) => r.data?.[0]?.id === 0 ? null : r.data?.[0], () => null), look(iconUrl(u), s.sent ? 10_000 : undefined).then((r) => r.data?.[0], () => null),
         look(`https://thumbnails.roblox.com/v1/games/multiget/thumbnails?universeIds=${u}&countPerUniverse=10&defaults=false&size=768x432&format=Png&isCircular=false`).then((r) => r.data?.[0]?.thumbnails ?? [], () => []), key ? universeOf(u) : null, key ? previews(s.place!).catch(() => null) : null, key && out.online ? lastSave(id).catch(() => null) : null]);

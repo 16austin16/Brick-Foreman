@@ -26,15 +26,16 @@ const play = (s: Step, left: number): [string, object] => s.walk || s.walk_to ? 
   : ['execute_luau', { datamodel_type: s.side ?? 'Client', code: s.run, timeout: MAX_SECONDS }];
 const CAMERA = (from: number[], at: number[]) => `local c = workspace.CurrentCamera c.CameraType = Enum.CameraType.Scriptable c.CFrame = CFrame.lookAt(Vector3.new(${from.map(Number).join(', ')}), Vector3.new(${at.map(Number).join(', ')})) return "ok"`;
 
-export interface Recorded { /** Name in the folder given. */ file: string; seconds: number; stills: (Content & { type: 'image' })[]; /** Steps that went wrong or came too late. */ notes: string[] }
+export interface Recorded { /** Name in the folder given. */ file: string; seconds: number; stills: (Content & { type: 'image' })[]; /** Steps that went wrong or came too late. */ notes: string[]; /** Seconds before the camera began to move, when it is moved. */ lead: number }
 /** Records while the steps are played, and moves the video into a folder of ours. */
-export async function record(use: Use, steps: Step[], to: { dir: string; name: string }, view?: { from: number[]; at: number[] }): Promise<Recorded> {
+export async function record(use: Use, steps: Step[], to: { dir: string; name: string }, view?: { from: number[]; at: number[] }, film?: { start: string; go: string; end: string }): Promise<Recorded> {
   checkSteps(steps); const stills: Recorded['stills'] = [], notes: string[] = [], client = (code: string) => use('execute_luau', { datamodel_type: 'Client', code, timeout: 10 }, 20_000);
   const still = async () => { if (stills.length >= 5) return; const im = (await use('screen_capture', { capture_id: `video_${Date.now()}`, datamodel_type: 'Client' }, 15_000).catch(() => [])).find((x) => x.type === 'image'); if (im?.type === 'image') stills.push(im); };
   if (view) await client(CAMERA(view.from, view.at));
-  let said = '', seconds = 0;
+  if (film) { const ready = text(await client(film.start)); if (!/\bok\b/.test(ready)) throw new Error(ready.slice(0, 300) || 'The camera could not be set up.'); }
+  let said = '', seconds = 0, lead = 0;
   try {
-    await use('video_capture', { datamodel_type: 'Client', is_start: true }, 20_000); const t0 = Date.now(), left = () => MAX_SECONDS * 1000 - (Date.now() - t0);
+    await use('video_capture', { datamodel_type: 'Client', is_start: true }, 20_000); const t0 = Date.now(); if (film) { await client(film.go).catch(() => { notes.push('The camera did not start to move.'); }); lead = (Date.now() - t0) / 1000; } const left = () => MAX_SECONDS * 1000 - (Date.now() - t0);
     try {
       for (const [i, s] of steps.entries()) {
         if (left() < 500) { notes.push(`The video was full before step ${i + 1}, so it ends there.`); break; }
@@ -44,11 +45,11 @@ export async function record(use: Use, steps: Step[], to: { dir: string; name: s
         await still();
       }
     } finally { seconds = Math.round((Date.now() - t0) / 100) / 10; said = text(await use('video_capture', { datamodel_type: 'Client', is_start: false }, 60_000)); }
-  } finally { if (view) await client('workspace.CurrentCamera.CameraType = Enum.CameraType.Custom return "ok"').catch(() => {}); }
+  } finally { if (view || film) await client(film?.end ?? 'workspace.CurrentCamera.CameraType = Enum.CameraType.Custom return "ok"').catch(() => {}); }
   let video = ''; try { const r = JSON.parse(said.slice(said.indexOf('{'), said.lastIndexOf('}') + 1)); video = r.artifacts?.video ?? ''; } catch { /* said below */ }
   // Only a file that Studio itself just recorded is moved.
   const from = resolve(video || '.'); if (!video || !from.toLowerCase().startsWith(kept().toLowerCase() + sep) || !/\.mp4$/i.test(from) || !existsSync(from)) throw new Error(`Studio did not hand over a video: ${said.slice(0, 200) || 'no answer'}`);
   try { if (statSync(from).size > MAX_BYTES) throw new Error('The video got too large. Make it shorter.'); mkdirSync(to.dir, { recursive: true }); copyFileSync(from, join(to.dir, to.name)); }
   finally { if (/^[0-9a-f-]{36}$/i.test(basename(dirname(from)))) rmSync(dirname(from), { recursive: true, force: true }); }
-  return { file: to.name, seconds, stills, notes };
+  return { file: to.name, seconds, stills, notes, lead };
 }

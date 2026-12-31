@@ -2,7 +2,7 @@
 import type { Content } from './filetools.ts';
 
 /** One spot, pictured without and with the work. Names of files in the shots folder. */
-export interface Pair { name: string; side: 'Edit' | 'Client'; from?: number[]; at?: number[]; before?: string; after?: string; /** When the version in the after picture was opened. */ opened?: number; /** A single picture, without a before. */ shot?: string; taken?: number; /** The video that picture is a still from, and how long it is. */ video?: string; seconds?: number; /** The device it shows, when it is not a computer. */ on?: string }
+export interface Pair { name: string; side: 'Edit' | 'Client'; from?: number[]; at?: number[]; before?: string; after?: string; /** When the version in the after picture was opened. */ opened?: number; /** A single picture, without a before. */ shot?: string; taken?: number; /** The video that picture is a still from, and how long it is. */ video?: string; seconds?: number; /** That video is a finished trailer, with sound. */ trailer?: boolean; /** The device it shows, when it is not a computer. */ on?: string }
 type Use = (name: string, args: object, ms?: number) => Promise<Content[]>;
 const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const text = (c: Content[]) => c.map((x) => x.type === 'text' ? x.text : '').join('\n');

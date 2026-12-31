@@ -10,7 +10,7 @@ import { loadConfig } from '../server/config.ts';
 import { openDb } from '../server/db.ts';
 import { openSettings } from '../server/settings.ts';
 
-const FILE = /\.(webp|glb|wav)(\?url)?$/, used: string[] = []; // the bundler turns these into addresses
+const FILE = /\.(webp|glb|wav|mp4)(\?url)?$/, used: string[] = []; // the bundler turns these into addresses
 registerHooks({ load: (url, ctx, next) => FILE.test(url) ? (used.push(fileURLToPath(url.replace(/\?.*$/, ''))), { format: 'module', source: `export default ${JSON.stringify(url)}`, shortCircuit: true }) : next(url, ctx) });
 const main = readFileSync(new URL('../web/src/main.tsx', import.meta.url), 'utf8'), tour = readFileSync(new URL('../web/src/tour.tsx', import.meta.url), 'utf8');
 
@@ -28,7 +28,7 @@ test('the example answers what the pages ask, refuses every change, and only pas
   for (const p of ['/usage?since=1&game=', '/styles', '/reminders', '/game-icons', '/tasks/7/events', '/trends', '/trends/history?ids=1&hours=24&step=1']) assert.ok(await api(p), p); assert.deepEqual(asked, []);
   assert.deepEqual((await api('/studio')).connected, [], 'the owner\'s own games stay out of it'); await api('/settings'); assert.deepEqual(asked.splice(0), ['GET /api/studio', 'GET /api/settings']);
   for (const [p, b] of [[`/games/${ID}/chat`, { text: 'x' }], ['/reviews/2/decide', { action: 'approve' }], ['/settings', { maxAgents: 9 }], ['/games', {}], ['/shares', {}]] as const) await assert.rejects(api(p, b), /only an example/); await assert.rejects(api('/games/2'), /does not show/); assert.deepEqual(asked, []);
-  assert.match(x.file(`/api/reviews/2/blob?path=${encodeURIComponent('Assets/Models/Food Truck.glb')}`)!, /truck\.glb/); assert.match(x.file('/shots/taco.webp')!, /taco/); for (const l of [await x.answer('/reviews/4/sounds') as any[], ((await x.answer(`/games/${(await x.answer('/games') as any[])[0].id}/roblox`)) as any).sounds]) { assert.ok(l.length); for (const s of l) for (const t of s.takes ?? [s]) assert.match(x.file(`/sounds/${t.key}.wav`)!, /\.wav/); } assert.equal(x.file('/api/models/other.glb'), undefined);
+  assert.match(x.file(`/api/reviews/2/blob?path=${encodeURIComponent('Assets/Models/Food Truck.glb')}`)!, /truck\.glb/); assert.match(x.file('/shots/taco.webp')!, /taco/); for (const l of [await x.answer('/reviews/4/sounds') as any[], ((await x.answer(`/games/${(await x.answer('/games') as any[])[0].id}/roblox`)) as any).sounds]) { assert.ok(l.length); for (const s of l) for (const t of s.takes ?? [s]) assert.match(x.file(`/sounds/${t.key}.wav`)!, /\.wav/); } for (const t of ((await x.answer(`/games/${(await x.answer('/games') as any[])[0].id}/roblox`)) as any).trailers) { assert.match(x.file(`/shots/${t.video}`)!, /\.mp4/); assert.ok(x.file(`/shots/${t.picture}`)); } assert.equal(x.file('/api/models/other.glb'), undefined);
 });
 test('it opens until it was finished or skipped, also for somebody who had the app before', () => {
   const root = mkdtempSync(join(tmpdir(), 'bf-tour-')), db = openDb(join(root, 'm.db')); after(() => { db.close(); rmSync(root, { recursive: true, force: true, maxRetries: 5 }); });

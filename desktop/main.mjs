@@ -5,6 +5,7 @@ import { randomBytes } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { draw } from './draw.mjs';
+import { trailer } from './trailer.mjs';
 import { data, HOME, installed, NAME, ROOT } from './home.mjs';
 import { rightClick, WORDS } from './menu.mjs';
 import { linkKind } from './links.mjs';
@@ -48,6 +49,7 @@ function startServer() {
       if (m.note) { if (process.env.GAME_MAKER_NOTED) writeFileSync(process.env.GAME_MAKER_NOTED, JSON.stringify(m.note)); /* for tests */ else { const w = BrowserWindow.getAllWindows()[0], n = new Notification({ title: String(m.note.title), body: String(m.note.body) }); n.on('click', () => { if (!w || w.isDestroyed()) return; if (w.isMinimized()) w.restore(); w.show(); w.focus(); }); n.show(); if (w && !w.isDestroyed() && !w.isFocused()) w.flashFrame(true); } }
       if (typeof m.show === 'string') shell.showItemInFolder(m.show);
       if (typeof m.browse === 'string' && /^(https:\/\/|http:\/\/(127\.0\.0\.1|localhost):)/.test(m.browse)) { if (process.env.GAME_MAKER_BROWSED) writeFileSync(process.env.GAME_MAKER_BROWSED, m.browse); /* for tests */ else shell.openExternal(m.browse); }
+      if (m.trailer) trailer(m.job).then((made) => ({ made }), (e) => ({ error: e.message })).then((r) => { if (server.connected) server.send({ joined: m.trailer, ...r }); });
       if (m.draw) draw(m.job).then((data) => ({ data }), (e) => ({ error: e.message })).then((r) => { if (server.connected) server.send({ drawn: m.draw, ...r }); }); if (m.keyAnswer) { answers.get(m.keyAnswer)?.(m.error); answers.delete(m.keyAnswer); } });
     server.once('error', no);
     server.once('exit', () => {

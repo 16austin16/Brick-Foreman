@@ -2,12 +2,13 @@
 import type { Content } from './filetools.ts';
 
 export const DEVICES = ['computer', 'small phone', 'phone', 'tablet', 'console'] as const;
-export type Device = (typeof DEVICES)[number];
+/** Full HD is for filming: the shape of a video, with the menus of a computer. */
+export type Device = (typeof DEVICES)[number] | 'full hd';
 type Use = (name: string, args: object, ms?: number) => Promise<Content[]>; type Side = 'Edit' | 'Client';
 /** What Studio calls them, best first. Its list changes with every update, so the last word is any device of that form. */
 const LOOK_FOR: Record<Exclude<Device, 'computer'>, { form: string; names: string[] }> = {
   'small phone': { form: 'Phone', names: ['Samsung Galaxy A06', 'iPhone 7'] }, phone: { form: 'Phone', names: ['iPhone 17 Pro', 'iPhone 16 Pro', 'iPhone 16'] },
-  tablet: { form: 'Tablet', names: ['iPad 10th Generation', 'iPad A16'] }, console: { form: 'Console', names: ['Xbox One', 'PS5'] },
+  tablet: { form: 'Tablet', names: ['iPad 10th Generation', 'iPad A16'] }, console: { form: 'Console', names: ['Xbox One', 'PS5'] }, 'full hd': { form: 'Desktop', names: ['HD 1080', 'HD 720'] },
 };
 const read = (c: Content[]) => { const s = c.map((x) => x.type === 'text' ? x.text : '').join('\n'); try { return JSON.parse(s.slice(s.indexOf('{'), s.lastIndexOf('}') + 1)); } catch { throw new Error(s.slice(0, 300) || 'Studio did not answer'); } };
 
@@ -33,9 +34,9 @@ if want.form then
 	end
 	found = found or any
 	if not found then return H:JSONEncode({ error = "This Studio has no such device." }) end
-	if want.form == "Console" then ${holdAsBefore()} end
+	if want.form == "Console" or want.form == "Desktop" then ${holdAsBefore()} end
 	S:SetDeviceAsync(found.id) task.wait(0.3)
-	if want.form ~= "Console" then
+	if want.form ~= "Console" and want.form ~= "Desktop" then
 		pcall(function() was = S:GetOrientationAsync().Name end)
 		S:SetOrientationAsync(Enum.ScreenOrientation.${upright ? 'Portrait' : 'LandscapeLeft'})
 	end

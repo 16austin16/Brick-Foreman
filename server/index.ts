@@ -14,6 +14,7 @@ import { openDb, removedGames } from './db.ts';
 import { openOnline, openPrepared, studioDesk } from './desk.ts';
 import { keptSizes } from './memory.ts';
 import { Engine, UserError } from './engine.ts';
+import type { Joined, Joining } from './film.ts';
 import { gameImages, type Drawing } from './images.ts';
 import { photoSearch } from './photos.ts';
 import { lastSaid } from './sessions.ts';
@@ -55,6 +56,9 @@ const desk = studioDesk({ sizes: keptSizes(db), limit: () => engine.settings.get
 // Drawings are made by the desktop app's own window, so without it agents do not get that tool.
 const drawings = new Map<number, (m: { data?: string; error?: string }) => void>(); let drawn = 0;
 const draw = process.send && ((job: Drawing) => new Promise<Buffer>((ok, no) => { const id = ++drawn, late = setTimeout(() => { drawings.delete(id); no(new Error('The drawing took too long. Try again.')); }, 60_000); drawings.set(id, (m) => { clearTimeout(late); drawings.delete(id); if (m.data) ok(Buffer.from(m.data, 'base64')); else no(new Error(m.error ?? 'It could not be drawn')); }); process.send!({ draw: id, job }); }));
+// The same window joins filmed shots into a trailer. That takes minutes, and longer when other agents' Studios keep the graphics card busy.
+const cuts = new Map<number, (m: { made?: Joined; error?: string }) => void>(); let cutNo = 0;
+const trailer = process.send && ((job: Joining) => new Promise<Joined>((ok, no) => { const id = ++cutNo, late = setTimeout(() => { cuts.delete(id); no(new Error('Joining the shots took too long. Try again.')); }, 20 * 60_000); cuts.set(id, (m) => { clearTimeout(late); cuts.delete(id); if (m.made) ok(m.made); else no(new Error(m.error ?? 'The shots could not be joined')); }); process.send!({ trailer: id, job }); }));
 // A plan only: an API key costs money for every run, so nothing moves to one by itself.
 const standby = (p: Provider) => p === 'codex' ? accounts.codex.info().state === 'in' : accounts.claude.info().state === 'in' && !accounts.claude.info().payPerUse;
 const tokenUse = tokens({ db, changed: () => send('tokens', {}) });
@@ -62,7 +66,7 @@ const remind = reminders({ db, say: (id, text) => engine.tell(id, text), show: (
 const controls = adminControls({ db, folder: (id) => engine.game(id).path, publish: (id, topic, message) => onRoblox.broadcast(id, topic, message), player: (name) => onRoblox.player(name), changed: () => send('admin', {}) });
 const forge = vertexForge(cfg.vertexForge.port, () => made3d.mcpServer());
 const forgeUpdates = forgeNews({ db, port: cfg.vertexForge.port, server: () => made3d.mcpServer(), used: () => engine.settings.get().modeling === 'vertex-forge', ask: (p) => forge.update(p), open: () => made3d.openForge(), busy: () => engine.inForge().map((t) => t.title), changed: () => send('programs', {}), tell: (u) => engine.forgeUpdate(u) });
-const engine = new Engine({ key: () => accounts.claude.keyUse(), forge: forgeUpdates, friends: cfg.shareUrl ? { list: async () => { const l = await shared.list(); if (!l.signedIn) throw new Error('The owner is not signed in for sharing. They can do that under Settings > Accounts.'); return l.withMe; }, keep: async (id) => { const at = await shared.keep(id); send('shares', {}); return at; } } : undefined, remind, controls, standby, paint: codexPainter(() => codexProgram(cfg.dataDir), () => codexEnv(cfg.dataDir)), cfg, db, desk, draw, photos: photoSearch(), plan: async (p) => (await planLimits(p))?.list ?? null, store: (id, fresh) => onRoblox.store(id, fresh), page: { read: (id) => onRoblox.page(id), picture: (id, url) => onRoblox.picture(id, url), planned: (id) => planned.get(id) }, online: (id, patience) => onRoblox.copy(id, patience), sell: (id, x) => onRoblox.sell(id, x), numbers: (id) => onRoblox.numbers(id), saved: (id, what) => onRoblox.read(id, what), entry: (id, what) => onRoblox.entry(id, what, true), save: (id, what, was, value) => onRoblox.write(id, what, was, value), sellIcon: (id, name) => onRoblox.addMade(id, name, true), runner: claudeRunner((withKey) => accounts.claude.program(withKey)), codex: codexRunner(() => codexProgram(cfg.dataDir), () => codexEnv(cfg.dataDir)), trends: charts, vf: forge, vfServer: () => made3d.mcpServer(), get tests() { return studioSync.tests; }, blender: (keep) => { const exe = made3d.blender(); if (!exe) throw new Error('Blender was not found. Get it or choose its folder in Settings, then press Resume.'); return openBlender(exe, join(cfg.dataDir, 'tools'), keep); }, get rojo() { return made3d.rojo(); },
+const engine = new Engine({ key: () => accounts.claude.keyUse(), forge: forgeUpdates, friends: cfg.shareUrl ? { list: async () => { const l = await shared.list(); if (!l.signedIn) throw new Error('The owner is not signed in for sharing. They can do that under Settings > Accounts.'); return l.withMe; }, keep: async (id) => { const at = await shared.keep(id); send('shares', {}); return at; } } : undefined, remind, controls, standby, paint: codexPainter(() => codexProgram(cfg.dataDir), () => codexEnv(cfg.dataDir)), cfg, db, desk, draw, trailer, photos: photoSearch(), plan: async (p) => (await planLimits(p))?.list ?? null, store: (id, fresh) => onRoblox.store(id, fresh), page: { read: (id) => onRoblox.page(id), picture: (id, url) => onRoblox.picture(id, url), planned: (id) => planned.get(id) }, online: (id, patience) => onRoblox.copy(id, patience), sell: (id, x) => onRoblox.sell(id, x), numbers: (id) => onRoblox.numbers(id), saved: (id, what) => onRoblox.read(id, what), entry: (id, what) => onRoblox.entry(id, what, true), save: (id, what, was, value) => onRoblox.write(id, what, was, value), sellIcon: (id, name) => onRoblox.addMade(id, name, true), runner: claudeRunner((withKey) => accounts.claude.program(withKey)), codex: codexRunner(() => codexProgram(cfg.dataDir), () => codexEnv(cfg.dataDir)), trends: charts, vf: forge, vfServer: () => made3d.mcpServer(), get tests() { return studioSync.tests; }, blender: (keep) => { const exe = made3d.blender(); if (!exe) throw new Error('Blender was not found. Get it or choose its folder in Settings, then press Resume.'); return openBlender(exe, join(cfg.dataDir, 'tools'), keep); }, get rojo() { return made3d.rojo(); },
   models: () => ({ claude: accounts.claude.info().state === 'in' ? claudeList : [], codex: accounts.codex.info().state === 'in' ? codexList : [] }) });
 
 const notes = gameNotes({ db, folder: (id) => engine.game(id).path, entry: (id, what, change) => onRoblox.entry(id, what, change), write: (id, what, was, value) => onRoblox.write(id, what, was, value), me: () => onRoblox.me(), tell: (id, text) => engine.chat(id, text) });
@@ -97,7 +101,7 @@ const studioSync = studio({ cfg, db, get rojo() { return made3d.rojo(); }, port:
 const ahead = preload({ desk, rojo: () => made3d.rojo(), dataDir: cfg.dataDir, on: () => engine.settings.get().addModels, games: () => db.all<{ id: number; name: string }>('SELECT id, name FROM games ORDER BY id DESC'), missing: (id) => studioSync.missing(id), connected: (id) => studioSync.open(id), changed: () => send('studio', {}) });
 /** When Studio was last told to open a game's online place, so a second click does not open it twice. */
 const opening = new Map<number, number>();
-const onRoblox = roblox({ db, dataDir: cfg.dataDir, build: (id) => engine.testPlace(id), untouched: (g) => studioSync.untouched(g), animations: { list: (id) => engine.animationList(id), file: (id, name) => engine.animationFile(id, name), sent: (id, name, asset, key) => engine.animationSent(id, name, asset, key) }, sounds: { list: (id) => engine.soundList(id), file: (id, name) => engine.soundFile(id, name), sent: (id, name, asset, key) => engine.soundSent(id, name, asset, key) }, changed: () => send('roblox', {}) });
+const onRoblox = roblox({ db, dataDir: cfg.dataDir, build: (id) => engine.testPlace(id), untouched: (g) => studioSync.untouched(g), animations: { list: (id) => engine.animationList(id), file: (id, name) => engine.animationFile(id, name), sent: (id, name, asset, key) => engine.animationSent(id, name, asset, key) }, sounds: { list: (id) => engine.soundList(id), file: (id, name) => engine.soundFile(id, name), sent: (id, name, asset, key) => engine.soundSent(id, name, asset, key) }, trailers: (id) => engine.trailers(id), changed: () => send('roblox', {}) });
 /** An older Claude Code runs the newest models but does not list them. */
 const withCurrent = (l: Model[]) => [...CLAUDE_MODELS.map((m) => l.find((x) => x.id === m.id) ?? m), ...l.filter((x) => !CLAUDE_MODELS.some((m) => m.id === x.id))];
 let codexList: Model[] = [], claudeList = CLAUDE_MODELS;
@@ -120,7 +124,7 @@ engine.on('signed-out', (p: Provider) => p === 'claude' ? accounts.claude.refuse
 let keyThere = () => {}; const robloxKey = process.send ? new Promise<void>((ok) => { keyThere = ok; }) : Promise.resolve();
 // The desktop app keeps the API key, locked by Windows, and hands it over here. It never travels through the page's own requests.
 process.on('message', async (m: any) => {
-  if (m?.drawn) return drawings.get(m.drawn)?.(m);
+  if (m?.drawn) return drawings.get(m.drawn)?.(m); if (m?.joined) return cuts.get(m.joined)?.(m);
   if (m?.update) return update.start();
   if (m?.which === 'share') return void (typeof m.savedKey === 'string' && await sharing.restore(m.savedKey));
   const to = m?.which === 'roblox' ? onRoblox : accounts.claude;
@@ -187,6 +191,7 @@ const routes: [string, RegExp, Handler][] = [
   ['GET', /^\/api\/styles$/, () => ({ styles: engine.styles.list(), models: engine.models.list(), studies: engine.listStudies() })],
   ['POST', /^\/api\/models$/, async (q) => { const b = await body(q), m = wrap(() => engine.models.change(text(b.id), b)); send('library', {}); return m; }],
   ['POST', /^\/api\/library\/cover$/, async (q) => { const b = await body(q), [, kind, id] = text(b.item).match(/^(model|style)-([a-z0-9-]+)$/) ?? []; if (!id) throw new UserError('This is not in your library'); wrap(() => engine[kind === 'model' ? 'models' : 'styles'].cover(id, text(b.picture))); send('library', {}); return {}; }],
+  ['POST', /^\/api\/games\/(\d+)\/trailer$/, async (q, _r, i) => { const b = await body(q), show = wrap(() => engine.trailerFile(i, text(b.video))); if (!process.send) throw new UserError(`It is at ${show}`); process.send({ show }); return {}; }],
   ['POST', /^\/api\/models\/show$/, async (q) => { const b = await body(q), show = wrap(() => engine.models.source(text(b.id))); if (!process.send) throw new UserError(`It is at ${show}`); process.send({ show }); return {}; }],
   ['POST', /^\/api\/models\/remove$/, async (q) => { const b = await body(q); wrap(() => engine.models.remove(text(b.id))); send('library', {}); return {}; }],
   ['POST', /^\/api\/models\/drawn\/[a-f0-9]{20}$/, async (q, _r, _i, url) => {
@@ -360,7 +365,7 @@ const server = createServer(async (req, res) => {
     if (own3d) { const dir = engine.game(Number(own3d[1])).path, m = gameModels(dir).find((x) => x.name === decodeURIComponent(own3d[2])); return m ? file(res, dir, m.path) : json(res, 404, { error: 'Not found' }); }
     const made = url.pathname.match(/^\/games\/(\d+)\/images\/([^/]+)$/);
     if (made) { const dir = engine.game(Number(made[1])).path, m = gameImages(dir).find((x) => x.name === decodeURIComponent(made[2])); return m ? file(res, dir, m.path) : json(res, 404, { error: 'Not found' }); }
-    file(res, join(ROOT, 'dist'), url.pathname === '/' ? 'index.html' : url.pathname.slice(1));
+    file(res, join(ROOT, 'dist'), url.pathname === '/' ? 'index.html' : url.pathname.slice(1), undefined, req.headers.range);
   } catch (e: any) {
     if (!(e instanceof UserError)) console.error(e);
     if (!res.headersSent) json(res, e instanceof UserError ? 400 : 500, { error: e.message ?? 'Something went wrong' }); else res.destroy();

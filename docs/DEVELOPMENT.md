@@ -122,6 +122,19 @@ Code: `server/importing.ts`, `server/sessions.ts`; tests: `test/import.test.ts`.
 
 `library/models/<id>` holds each saved model: the .glb, its [Vertex Forge](https://github.com/16austin16/Vertex-Forge) or Blender file if there is one, pictures, a description and tags to search by. Modelers give the tags when they hand in a new model (`model_tags` in the database holds them per game). "Add to <game>" copies it into the game as one commit. The orchestrator knows the saved models, looks through what friends shared with `look_in_library`, and can suggest one with a button. The picture drawn of the model itself is `drawn` in `model.json` and goes first, unless the owner chose another one (`cover`). Code: `server/models.ts`.
 
+## Trailers
+
+Code: `server/film.ts` (camera moves, the cut and its checks, the agents' guide), `server/film.luau` (runs in Studio), `desktop/trailer.mjs` (joins the shots), `desktop/mp4.mjs` (writes the file); test: `test/film.test.ts`. A trailer is a scripter's task with `trailer` set. `film_shot` records one shot while the game runs in the agent's window; `make_trailer` takes the list of cuts, captions and sounds, keeps it as `Assets/Trailers/Trailer<task>.json` and gives the agent a sheet of pictures and a line on the sound, because it can neither watch nor hear the video.
+
+- **Camera:** it is moved after everything else in a frame, and its type is never changed, so the game's own camera goes on as before when a shot ends. Menus are hidden for the shot and shown again. The window runs at the shape of a full HD screen, so nothing is cut off.
+- **Joining** happens in a hidden Electron window with a session of its own, frame by frame, so it does not matter how fast the PC is: 1920 by 1080, 30 pictures a second, H.264 and AAC. The server asks for it through the same link as other desktop work (`trailer` and `joined` messages), so it is not there when the server runs without the app. A 10-second trailer takes about 40 seconds.
+- **Review:** the Reviewer agent is skipped, because there is no code to check. The hand-in may only contain files in `Assets/Trailers`. The videos are in `data/shots`; the newest approved trailer of a game is never thrown away.
+- **Roblox** has no way for apps to upload videos. The Roblox page shows the file in its folder and links to the Creator Hub.
+
+## Numbers
+
+Code: `server/numbers.ts` (asks Roblox and says what to fix), `server/measuring.ts` (guide for scripters, the tool `how_to_measure`); test: `test/numbers.test.ts`, against a stand-in for Roblox. The game's own money and events are only there when its scripts call `AnalyticsService`, so the page offers to have that built in. The guide is a tool and not part of every scripter's instructions, to save tokens.
+
 ## Roblox page
 
 - Connect a game that is already on Roblox by its link; its public details show without a key.

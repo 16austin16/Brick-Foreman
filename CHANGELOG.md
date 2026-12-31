@@ -1,5 +1,11 @@
 # What's new
 
+## Next version
+
+**New**
+- **Trailers**: ask the orchestrator for a trailer of your game, or of a new update. A scripter films up to 16 shots in its own Studio window, with a moving camera and without menus in the way. The app joins the best parts into one video of 5 to 30 seconds in full HD, with fades, short captions, your logo and sounds made from code. You watch it in Review like other work, and find it on the Roblox page under **Trailer**. Uploading is up to you, in the Creator Hub: Roblox takes videos only by hand, and three a month.
+- **More on the Numbers page**: what players earn and spend of the game's own money, how much a player has on average, and how often things happen in the game. Your game has to report these to Roblox itself. **Ask the orchestrator** on the Numbers page starts that: it shows you a short list of what it would report, and then a scripter builds it in. It is free, only counts in the published game, and shows up about a day later.
+
 ## 0.1.0 beta 9, 31 December 2026
 
 **New**

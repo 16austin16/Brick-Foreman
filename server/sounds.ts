@@ -72,13 +72,14 @@ export function readSound(file: string, v: any): Omit<Sound, 'name'> {
   });
   return { about: v.about.trim().slice(0, 300), loop, seconds, takes };
 }
-const read = new Map<string, Omit<Sound, 'name'>>(), saysLoop = (dir: string, name: string) => /\bloop\s*=\s*true\b/.test(readFileSync(join(dir, SOUNDS, `${name}.luau`), 'utf8'));
-export const soundFiles = (dir: string) => { const at = join(dir, SOUNDS); return existsSync(at) ? readdirSync(at, { withFileTypes: true }).filter((x) => x.isFile() && /\.luau$/i.test(x.name)).map((x) => x.name.replace(/\.luau$/i, '')).sort() : []; };
-export async function sounds(dir: string, only?: string[]): Promise<Sound[]> {
-  const names = soundFiles(dir).filter((n) => !only || only.includes(n)), out: Sound[] = []; if (names.length > 300) throw new Error(`${SOUNDS} has more than 300 sounds`);
+const read = new Map<string, Omit<Sound, 'name'>>(), saysLoop = (dir: string, name: string, at: string) => /\bloop\s*=\s*true\b/.test(readFileSync(join(dir, at, `${name}.luau`), 'utf8'));
+export const soundFiles = (dir: string, folder = SOUNDS) => { const at = join(dir, folder); return existsSync(at) ? readdirSync(at, { withFileTypes: true }).filter((x) => x.isFile() && /\.luau$/i.test(x.name)).map((x) => x.name.replace(/\.luau$/i, '')).sort() : []; };
+/** Those of a trailer are in a folder of their own, because they are not for the game. */
+export async function sounds(dir: string, only?: string[], at = SOUNDS): Promise<Sound[]> {
+  const names = soundFiles(dir, at).filter((n) => !only || only.includes(n)), out: Sound[] = []; if (names.length > 300) throw new Error(`${at} has more than 300 sounds`);
   for (const name of names) {
-    const path = `${SOUNDS}/${name}.luau`; if (!/^[A-Za-z][A-Za-z0-9_]{0,49}$/.test(name)) throw new Error(`${path}: name it like DoorChime.luau, with only letters, numbers and _`);
-    const { id, value } = await returned(dir, path, read); if (!read.has(id)) { const s = readSound(path, value); if (saysLoop(dir, name) !== s.loop) throw new Error(`${path}: ${s.loop ? 'write "loop = true" just like that at the top of what it returns' : '"loop = true" may only be in the file when it is a loop'}, because the app reads it there for the Sound in the game`); if (read.size > 400) read.clear(); read.set(id, s); } out.push({ ...read.get(id)!, name });
+    const path = `${at}/${name}.luau`; if (!/^[A-Za-z][A-Za-z0-9_]{0,49}$/.test(name)) throw new Error(`${path}: name it like DoorChime.luau, with only letters, numbers and _`);
+    const { id, value } = await returned(dir, path, read); if (!read.has(id)) { const s = readSound(path, value); if (saysLoop(dir, name, at) !== s.loop) throw new Error(`${path}: ${s.loop ? 'write "loop = true" just like that at the top of what it returns' : '"loop = true" may only be in the file when it is a loop'}, because the app reads it there for the Sound in the game`); if (read.size > 400) read.clear(); read.set(id, s); } out.push({ ...read.get(id)!, name });
   }
   return out;
 }
@@ -94,7 +95,7 @@ export function soundIds(dir: string): Record<string, Picked> {
 /** Adds ReplicatedStorage.MadeSounds to a project. One that is not on Roblox yet is there without an id, so it is silent. */
 export function withSounds(project: any, dir: string) {
   const names = soundFiles(dir); if (!names.length) return project; const ids = soundIds(dir), at = (project.tree.ReplicatedStorage ??= {}), folder = (at.MadeSounds ??= { $className: 'Folder' });
-  for (const n of names) folder[n] ??= { $className: 'Sound', $properties: { Looped: saysLoop(dir, n), ...(ids[n]?.asset ? { SoundId: `rbxassetid://${ids[n].asset}` } : {}) } }; return project;
+  for (const n of names) folder[n] ??= { $className: 'Sound', $properties: { Looped: saysLoop(dir, n, SOUNDS), ...(ids[n]?.asset ? { SoundId: `rbxassetid://${ids[n].asset}` } : {}) } }; return project;
 }
 
 const making = new Map<string, Promise<Heard>>(), line: (() => void)[] = []; let tidied = false, busy = 0; const AT_ONCE = 3;
@@ -130,11 +131,11 @@ export interface HandedSound { name: string; about: string; loop: boolean; secon
 export interface HeardSound { name: string; about: string; loop: boolean; picked: number | null; takes: { about: string; key: string; seconds: number; bars: number[]; says: string }[] }
 
 /** For the agent that makes sounds. */
-export const soundTool = (dir: string, folder: string): AppTool => ({
-  name: 'make_sound', description: `Make a sound from code, free of charge and without Studio. Without a name: explains how to write the file. With the name of a file in ${SOUNDS}: makes every version of it and gives a picture and measurements of each, since you cannot hear them.`, schema: { name: z.string().max(60).default('').describe('Its file name without .luau, or nothing for the explanation') },
+export const soundTool = (dir: string, folder: string, at = SOUNDS): AppTool => ({
+  name: 'make_sound', description: `Make a sound from code, free of charge and without Studio. Without a name: explains how to write the file. With the name of a file in ${at}: makes every version of it and gives a picture and measurements of each, since you cannot hear them.`, schema: { name: z.string().max(60).default('').describe('Its file name without .luau, or nothing for the explanation') },
   run: async ({ name }) => {
-    name = String(name).replace(/\.luau$/i, ''); if (!name) return HOW; if (!soundFiles(dir).includes(name)) throw new Error(`There is no ${SOUNDS}/${name}.luau${soundFiles(dir).length ? `; there are ${soundFiles(dir).join(', ')}` : ''}.`);
-    const [s] = await sounds(dir, [name]), made = await Promise.all(s.takes.map((_, i) => make(folder, recipe(s, i + 1)))), png = await draw(made.map((m) => m.file)), same = made.findIndex((m, i) => made.findIndex((x) => x.key === m.key) < i);
+    name = String(name).replace(/\.luau$/i, ''); if (!name) return at === SOUNDS ? HOW : HOW.slice(0, HOW.indexOf('\n\nIn the game:')).replaceAll(SOUNDS, at); const there = soundFiles(dir, at); if (!there.includes(name)) throw new Error(`There is no ${at}/${name}.luau${there.length ? `; there are ${there.join(', ')}` : ''}.`);
+    const [s] = await sounds(dir, [name], at), made = await Promise.all(s.takes.map((_, i) => make(folder, recipe(s, i + 1)))), png = await draw(made.map((m) => m.file)), same = made.findIndex((m, i) => made.findIndex((x) => x.key === m.key) < i);
     return [{ type: 'text', text: `${name}: ${s.about}${s.loop ? ' A loop.' : ''}\n${made.map((m, i) => `${i + 1}. ${s.takes[i].about}: ${told(m, s.loop)}`).join('\n')}${same >= 0 ? `\nVersion ${same + 1} sounds exactly like an earlier one: change it or take it out.` : ''}${made.length < 2 ? '\nThe owner picks by ear, so give a second version that differs.' : ''}\nIn the picture, from the top, each version has its shape and below it its pitches over time, 50 Hz at the bottom to 16 kHz at the top; the dotted lines are 200 Hz, 1 kHz and 5 kHz. Upright lines are ${made.map((m) => `${tick(m.seconds)} s`).join(', ')} apart.` }, { type: 'image', data: png.toString('base64'), mime: 'image/png' }];
   },
 });

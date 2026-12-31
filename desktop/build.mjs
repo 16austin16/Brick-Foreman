@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'vite';
 
 /** The files of this folder that the app itself needs. */
-const PARTS = ['start.mjs', 'home.mjs', 'main.mjs', 'preload.cjs', 'draw.mjs', 'menu.mjs', 'update.mjs', 'links.mjs', 'icon.ico'];
+const PARTS = ['start.mjs', 'home.mjs', 'main.mjs', 'preload.cjs', 'draw.mjs', 'trailer.mjs', 'mp4.mjs', 'menu.mjs', 'update.mjs', 'links.mjs', 'icon.ico'];
 /** What is not part of the app. */
 export const LEFT_OUT = [/^\/(app|data|games|library|release|share|web|test|docs|\.claude|\.git|\.github)($|\/)/, /^\/[^/]+\.(md|cmd|lnk)$/, /^\/(config\.json|vite\.config\.js|tsconfig\.json|package-lock\.json|\.git\w+)$/, /^\/desktop\/(build\.mjs|release\.mjs|installer\.nsh)$/];
 /** Puts a new version beside the one that is open. */

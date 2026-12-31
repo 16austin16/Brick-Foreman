@@ -27,6 +27,7 @@ New here? Start with the [tutorial](TUTORIAL.md).
 - **Models in pieces:** a car can arrive with its doors, hood and damaged versions as separate models, each where your game's code looks for it. For real things, the orchestrator looks up photos first, shows you the ones it keeps, and asks you for what it can't find, such as a blueprint.
 - **Character animations:** agents make new ones for players and NPCs, and you put them on Roblox with one click.
 - **Sounds from code:** agents make simple sounds for free, such as clicks, chimes, a cash register, wind or an engine note. Each comes to Review in a few versions with a play button. You pick one by ear, and it goes to Roblox with one click.
+- **Trailers:** ask for a trailer, and an agent films several shots in the game with a moving camera. The app joins them into one full HD video of up to 30 seconds, with captions, your logo and sounds. You watch it in Review and upload it to Roblox yourself, because Roblox takes videos only by hand.
 - **AI pictures:** icons, thumbnails and other art made by OpenAI's image model on your ChatGPT plan. You can keep a part of that plan just for pictures, or switch this off.
 - **Roblox Studio:** agents try the game in Studio windows of their own, several at the same time. A window takes from 3 GB of memory for a small game to 7 GB or more for a big one; the app measures that and lets agents wait when there is no room. They can also test with two or three players at once, for things like trades. A small plugin brings approved work into your open place, and scripts you change there come back into the app when you say so.
 - **Creator Store:** if you turn it on, agents may use free models and sounds. Every script is taken out of a model first.
@@ -41,7 +42,7 @@ New here? Start with the [tutorial](TUTORIAL.md).
 
 - **Import a game** you already have, from its folder or from a Claude Code or Codex session. The folder is backed up and the backup is checked first.
 - **Roblox page:** title, description, icon and images, and a button that publishes to your account or a group. The orchestrator can read the page too, and you can right-click any picture to copy it. Restart the servers from there, or plan an update: it publishes and restarts the servers at a time you choose, once, every day or every week, while the app is open. You can add a message for the players in those servers, which a script in your game shows them. If you build the game in its place on Roblox, what you last saved there goes out.
-- **Numbers:** how your published game is doing, from Roblox: players, how many come back, sales, where new players leave, and what to fix first.
+- **Numbers:** how your published game is doing, from Roblox: players, how many come back, sales, where new players leave, and what to fix first. With one click, an agent has your game report more: where new players stop, what they earn and spend, and what they do most.
 - **Trending:** live Roblox charts with graphs of how many people play each game, to help you come up with an idea.
 
 ## Safety and privacy
