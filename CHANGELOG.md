@@ -1,22 +1,30 @@
 # What's new
 
-## Next version
+## 0.1.0 beta 4, 30 December 2026
 
-- The library has check boxes, so you can save, add to a game, share, approve or remove several things at once.
-- When you restart the servers, now or with a planned update, you can write a message for the players in them.
-- The Studio panel shows the file name of each map change, such as 01-CityHill, next to what it does.
+**The app**
 - New page: Notes. It shows the notes you write in your own game's admin menu. You can add notes from the app, tick them off, and send the ones you choose to the orchestrator.
-- Scripts you change in Studio can come back into the app. It shows what you changed, and puts it together with what agents changed in the same file. Restart Studio once to get the new panel.
+- The library has check boxes, so you can save, add to a game, share, approve or remove several things at once.
 - The library's This game page shows only models. It no longer lists every approved piece as a design choice; you save those yourself, in Review.
 - Learn from a project can now also learn from a game you have in Brick Foreman. It reads how approved work was made too, not only the files.
-- A test with several players waits until enough Studio windows are free. Before, the agent was told to leave the test out when other agents had windows open.
-- The app measures how much memory Studio windows take in each of your games, instead of counting on 3 GB for each. Agents wait when another window would not fit, and Settings shows the number.
-- In a test with several players, the window of a player who comes back stays behind your other windows too.
-- On the Roblox page you can remove pictures from "Made for this page", one by one or several at once, and put them back.
 - Clearer wording in the app, the installer and the uninstaller, which now says that your games stay.
-- Fixed: work could stay with the Reviewer or an agent forever when your ChatGPT usage reached the limit you set just as it started.
+- There is a [tutorial](https://github.com/16austin16/Brick-Foreman/blob/main/docs/TUTORIAL.md) for your first game, with pictures.
+
+**Your Roblox page**
+- When you restart the servers, now or with a planned update, you can write a message for the players in them.
+- You can remove pictures from "Made for this page", one by one or several at once, and put them back.
+
+**Studio**
+- Scripts you change in Studio can come back into the app. It shows what you changed, and puts it together with what agents changed in the same file. Restart Studio once to get the new panel.
+- The Studio panel shows the file name of each map change, such as 01-CityHill, next to what it does.
+- The app measures how much memory Studio windows take in each of your games, instead of counting on 3 GB for each. Agents wait when another window would not fit, and Settings shows the number.
+- A test with several players waits until enough Studio windows are free. Before, the agent was told to leave the test out when other agents had windows open.
+- In a test with several players, the window of a player who comes back stays behind your other windows too.
+
+**Fixed**
+- Work could stay with the Reviewer or an agent forever when your ChatGPT usage reached the limit you set just as it started.
 - A check by the Reviewer that is silent for 10 minutes starts again once by itself, and none takes longer than 45 minutes. The orchestrator can also restart one when you ask.
-- Fixed: picking another test player while Studio was still open could keep the save of the one before.
+- Picking another test player while Studio was still open could keep the save of the one before.
 
 ## 0.1.0 beta 3, 30 December 2026
 
