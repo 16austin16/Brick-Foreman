@@ -53,7 +53,7 @@
 - You can keep a part of your ChatGPT plan for making pictures. Agents stop using it before that point.
 - Photos you paste, and photos the orchestrator saves, are put into the task's folder, so modelers can line their work up with them and show you both side by side.
 - Modelers give every new model tags, and the library search looks through them, with the words in any order. Ask the orchestrator to tag your older models, or change tags yourself under Edit.
-- Modelers work faster with the newest Vertex Forge: they build, measure and take pictures in groups instead of one at a time.
+- Modelers work faster with the newest [Vertex Forge](https://github.com/16austin16/Vertex-Forge): they build, measure and take pictures in groups instead of one at a time.
 - Up to 20 screenshots and 12 before and after spots for each version, and whole test files can run in Studio.
 - After a merge, the Reviewer only checks the files the merge touched, not the whole work again.
 

@@ -22,7 +22,7 @@ The first time, choose what your agents run on. You can add the other one later 
 - **Claude** uses the Claude Code on your PC and your plan, or an API key that costs money for each use.
 - **Codex** uses your ChatGPT plan.
 
-Then open **Settings**, **3D modeling**, pick **Vertex Forge** or **Blender**, and press **Download** if it is not on your PC yet. Skip this if you do not need 3D models.
+Then open **Settings**, **3D modeling**, pick [**Vertex Forge**](https://github.com/16austin16/Vertex-Forge) or **Blender**, and press **Download** if it is not on your PC yet. Skip this if you do not need 3D models.
 
 ## 2. Let agents use Studio
 

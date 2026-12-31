@@ -22,7 +22,7 @@ These are made while the app runs and are never committed: `data/` (database, lo
 - `npm run check`: check the types.
 - `npm test`: run the tests, with stand-ins for AI, Roblox, GitHub and Discord. The sharing tests need `npm install` in `share/` first. The Codex tests need `GAME_MAKER_CODEX` set to a `codex.exe` if the app has not downloaded one.
 - `node test/app-smoke.mjs <empty folder>`: check the built .exe.
-- `test/scripted.ts`: scripted agents with the real Vertex Forge and Rojo.
+- `test/scripted.ts`: scripted agents with the real [Vertex Forge](https://github.com/16austin16/Vertex-Forge) and Rojo.
 
 `GAME_MAKER_HOME=<folder>` runs a second copy with its own data, games and library.
 
@@ -87,7 +87,7 @@ Code: `server/importing.ts`, `server/sessions.ts`; tests: `test/import.test.ts`.
 - **Library > Saved > Design choices** are saved ways of making things, shared by all games: `library/styles/<name>` holds `guide.md`, `style.json` and `pictures/`. Removed styles move to `library/removed`. None is made by itself. Make one with "Learn from a project" (a read-only agent; of a game in the app it also gets how each approved piece was made, with pictures), "Save as design choice" in Review, by hand, or by asking the orchestrator.
 - **Settings**: how many agents work at the same time (1 to 8), accounts, and which model does which job with how much thinking. The model list comes from Claude Code (or Codex) itself. The Modeler starts at Opus 5.6 with extra high. The orchestrator can suggest more agents; only the owner's click changes the number.
 - **Codex** is downloaded on demand from npm (fixed version and checksum in `server/codex.ts`) into `data/tools`, with its own sign-in in `data/codex`. Its own shell, file and web tools are switched off; it gets the same tools as Claude agents, through the same gate. `test/codex.test.ts` runs the real program against a stand-in server; set `GAME_MAKER_CODEX` to a `codex.exe` if it is not downloaded in `data`.
-- **Reviewer**: checks every finished piece (read-only; models are opened in its own Vertex Forge tab) and can send it back twice before the owner gets it anyway. If it fails or is skipped, the work goes straight to the owner. `WATCH` in `server/engine.ts` limits each check: silent for 10 minutes, it starts again once; silent twice, or not done after 45 minutes, the owner gets the work with a note. The orchestrator can restart one (`restart_check`). Turn it off under Settings > Reviewer > Model.
+- **Reviewer**: checks every finished piece (read-only; models are opened in its own [Vertex Forge](https://github.com/16austin16/Vertex-Forge) tab) and can send it back twice before the owner gets it anyway. If it fails or is skipped, the work goes straight to the owner. `WATCH` in `server/engine.ts` limits each check: silent for 10 minutes, it starts again once; silent twice, or not done after 45 minutes, the owner gets the work with a note. The orchestrator can restart one (`restart_check`). Turn it off under Settings > Reviewer > Model.
 
 ## Claude: your Claude Code or an API key
 
@@ -103,7 +103,7 @@ Code: `server/importing.ts`, `server/sessions.ts`; tests: `test/import.test.ts`.
 
 ## Library models
 
-`library/models/<id>` holds each saved model: the .glb, its Vertex Forge or Blender file if there is one, pictures, a description and tags to search by. Modelers give the tags when they hand in a new model (`model_tags` in the database holds them per game). "Add to <game>" copies it into the game as one commit. The orchestrator knows the saved models and can suggest one with a button. Code: `server/models.ts`.
+`library/models/<id>` holds each saved model: the .glb, its [Vertex Forge](https://github.com/16austin16/Vertex-Forge) or Blender file if there is one, pictures, a description and tags to search by. Modelers give the tags when they hand in a new model (`model_tags` in the database holds them per game). "Add to <game>" copies it into the game as one commit. The orchestrator knows the saved models and can suggest one with a button. Code: `server/models.ts`.
 
 ## Roblox page
 
