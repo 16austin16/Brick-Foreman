@@ -1,6 +1,6 @@
 # What's new
 
-## Next version
+## 0.1.0 beta 8, 31 December 2026
 
 **New**
 - A tour of every page, which says what each one is for and fills it with an example game. It also shows with pictures how to turn on the Studio plugin, connect your place and use its panel. It opens once by itself, also after this update, can be skipped at any time, and is always in **Settings**, **About**.
@@ -11,7 +11,7 @@
 - Daily backups, under **Settings**, **Backups**. Choose a folder, best on another drive, and the app copies your chats, tasks, library, pictures, unfinished work and the folders of your games there once a day. The first backup can take a while; after that only what changed is copied. **Bring back** puts everything, or one game, back as it was. What you had until then is kept in a backup of its own first. It is off until you turn it on. If a drive has damaged files, the backup saves everything else, and the app tells you which files they are and that the drive may be failing.
 
 **Better**
-- Modelers can use the new tools of the next Vertex Forge: patches that follow a surface, a look for slits from all sides, fewer triangles without losing the shape, and long steps that go on by themselves. They can also delete groups, use lattices and start an empty scene now. When you pause a modeler, a long step in Vertex Forge is stopped first, so its work is saved.
+- Modelers can use the new tools of Vertex Forge 0.9.0 beta 9: patches that follow a surface, a look for slits from all sides, fewer triangles without losing the shape, and long steps that go on by themselves. They can also delete groups, use lattices and start an empty scene now. When you pause a modeler, a long step in Vertex Forge is stopped first, so its work is saved.
 - Agents waste fewer steps. They can read long results that Claude Code saves for them, which the app refused before. A mouse click works without saying which button, a modeler can save its scene again without naming the file, and when something is refused, the answer says what to do instead.
 - Map changes can also set how the map loads and how much detail it keeps from far away: the streaming distances of the whole world, and the level of detail, streaming mode and render fidelity of buildings and other things. Before, you had to change those in Studio yourself.
 - **Update now** first lets your agents finish their step and pauses them. Then the app closes, a window shows while the new version installs, and the app opens again, where the agents go on by themselves. You can cancel, or not wait for them. Before, the app just disappeared for a while. If you close the app yourself while an update is ready, Windows shows a message that it is being installed. A copy built from the source code has the button too, when a newer build waits.

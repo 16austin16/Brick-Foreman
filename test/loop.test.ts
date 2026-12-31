@@ -516,14 +516,14 @@ test('what the orchestrator did not read survives Stop, an error, closing the ap
     let open = true, end = (_r: Partial<RunResult>) => {}; const queue: string[] = [], done = new Promise<RunResult>((ok) => { end = (r) => { open = false; now = undefined; ok({ ok: !r.error && !r.stopped, stopped: false, undelivered: queue.splice(0), ...r }); }; });
     now = { o, queue, end }; return { push: (t) => open && !!queue.push(t), stop: () => { open = false; setTimeout(() => end({ stopped: true }), 30); }, done };
   };
-  const x = setup(async () => {}, { lead }), game = await x.engine.createGame('Unread'), id = game.id, rest = () => new Promise((r) => setTimeout(r, 60)), left = () => x.engine.state(id).unread, prompts = () => x.runs.map((r) => r.prompt);
+  const x = setup(async () => {}, { lead }), game = await x.engine.createGame('Unread'), id = game.id, rest = () => new Promise((r) => setTimeout(r, 60)), left = () => x.engine.state(id).unread, /** Slow when the PC is busy, so it waits for the number, not for a time. */ waits = async (n: number, why?: string) => { await rest(); for (let i = 0; i < 100 && (now || left() !== n); i++) await rest(); assert.equal(left(), n, why); }, prompts = () => x.runs.map((r) => r.prompt);
   x.engine.chat(id, 'one'); now!.o.onEvent({ kind: 'text', text: 'On it' }); x.engine.chat(id, 'two'); x.engine.chat(id, 'three'); now!.o.onEvent({ kind: 'read', texts: now!.queue.splice(0, 1) }); assert.equal(left(), 0, 'nothing to say while it works');
-  x.engine.stopLead(id); await rest(); assert.equal(left(), 1); assert.equal(x.runs.length, 1, 'Stop does not start it again');
+  x.engine.stopLead(id); await waits(1); assert.equal(x.runs.length, 1, 'Stop does not start it again');
   const second = new Engine({ cfg: x.cfg, db: x.db, runner: (o) => { x.runs.push(o); return lead(o); }, trends: {} as any, vf: {} as any, models: () => ({ claude: CLAUDE_MODELS, codex: [] }) }); // the app, opened again
-  assert.equal(second.state(id).unread, 1); second.chat(id, 'four'); assert.equal(prompts().at(-1), 'three\n\nfour'); now!.end({}); await rest(); assert.equal(left(), 0); assert.equal(x.runs.length, 2);
-  x.engine.chat(id, 'five'); x.engine.stopLead(id); await rest(); assert.equal(left(), 1, 'stopped before it did anything'); x.engine.sendUnread(id); assert.equal(prompts().at(-1), 'five'); now!.end({ error: 'No internet' }); await rest(); assert.equal(left(), 1);
-  x.engine.sendUnread(id); now!.o.onEvent({ kind: 'delta', text: 'O' }); x.engine.stopLead(id); x.engine.chat(id, 'six'); await rest(); assert.equal(prompts().at(-1), 'six', 'written after Stop: it starts again'); now!.end({}); await rest(); assert.equal(left(), 0); const n = x.runs.length;
-  x.engine.chat(id, 'seven'); await x.engine.removeGame(id); assert.equal(x.runs.length, n + 1); x.engine.putBack(id); assert.equal(left(), 1); x.engine.sendUnread(id); assert.equal(prompts().at(-1), 'seven'); now!.end({}); await rest(); assert.equal(left(), 0);
+  assert.equal(second.state(id).unread, 1); second.chat(id, 'four'); assert.equal(prompts().at(-1), 'three\n\nfour'); now!.end({}); await waits(0); assert.equal(x.runs.length, 2);
+  x.engine.chat(id, 'five'); x.engine.stopLead(id); await waits(1, 'stopped before it did anything'); x.engine.sendUnread(id); assert.equal(prompts().at(-1), 'five'); now!.end({ error: 'No internet' }); await waits(1);
+  x.engine.sendUnread(id); now!.o.onEvent({ kind: 'delta', text: 'O' }); x.engine.stopLead(id); x.engine.chat(id, 'six'); for (let i = 0; i < 100 && prompts().at(-1) !== 'six'; i++) await rest(); assert.equal(prompts().at(-1), 'six', 'written after Stop: it starts again'); now!.end({}); await waits(0); const n = x.runs.length;
+  x.engine.chat(id, 'seven'); await x.engine.removeGame(id); assert.equal(x.runs.length, n + 1); x.engine.putBack(id); assert.equal(left(), 1); x.engine.sendUnread(id); assert.equal(prompts().at(-1), 'seven'); now!.end({}); await waits(0);
 });
 
 test('a game can leave the app and come back, with its files, chat and tasks as they were', async () => {
