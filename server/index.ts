@@ -36,12 +36,14 @@ import { gameFeedback } from './feedback.ts';
 import { releases } from './releases.ts';
 import { powerOff } from './poweroff.ts';
 import { updating } from './updating.ts';
+import { backups, bringBack, restoring } from './backup.ts';
 import { preload } from './preload.ts';
 import { openBlender } from './blender.ts';
 import { programs } from './programs.ts';
 import { vertexForge } from './vforge.ts';
 
 const cfg = loadConfig();
+if (restoring(cfg)) await bringBack(cfg, (r) => process.send?.({ restoring: r })); // before anything of the data is open
 // Set by the desktop app: only its window knows the key. Removed at once so no agent inherits it.
 const KEY = process.env.GAME_MAKER_KEY; delete process.env.GAME_MAKER_KEY;
 const db = openDb(join(cfg.dataDir, 'maker.db')); keepWork(join(cfg.dataDir, 'worked'));
@@ -127,10 +129,11 @@ const wrapAsync = <T>(fn: () => T | Promise<T>): Promise<T> => (async () => fn()
 const planned = releases({ db, hinders: (id, publish, here) => onRoblox.hinders(id, publish, here), busy: (id) => onRoblox.sending(id), publish: (id, here) => onRoblox.publish(id, here), restart: (id, o) => onRoblox.restart(id, o), say: (id, text) => engine.tell(id, text), changed: () => send('roblox', {}),
   fresh: (id, here) => onRoblox.fresh(id, here, async () => Number(await git(engine.game(id).path, 'log', '-1', '--format=%ct')) * 1000) });
 /** The desktop app closes itself first, so that nothing is cut off. */
-const power = powerOff({ can: process.platform === 'win32' && !!process.send, resting: () => engine.resting() && !shared.busy() && !imports.busy() && !onRoblox.busy() && !planned.busy() && !ahead.busy() && !((planned.next() ?? Infinity) < Date.now() + 12 * 3_600_000), off: () => process.send!({ powerOff: true }), changed: () => send('poweroff', {}),
+const backup = backups({ ...cfg, games: () => db.all('SELECT id, path FROM games'), changed: () => send('backups', {}), again: () => { if (process.send) process.send({ restart: true }); else setTimeout(close, 500); } });
+const power = powerOff({ can: process.platform === 'win32' && !!process.send, resting: () => engine.resting() && !backup.busy() && !shared.busy() && !imports.busy() && !onRoblox.busy() && !planned.busy() && !ahead.busy() && !((planned.next() ?? Infinity) < Date.now() + 12 * 3_600_000), off: () => process.send!({ powerOff: true }), changed: () => send('poweroff', {}),
   ...(process.env.GAME_MAKER_OFF ? { quiet: 500, countdown: 2500, every: 250 } : {}) }); // for tests, where the PC stays on
 /** The desktop app asks for this before it installs an update, and closes when it hears that nobody works any more. */
-const update = updating({ engine, other: () => imports.busy() ? 'the import of a game' : onRoblox.busy() || planned.busy() ? 'something on its way to Roblox' : shared.busy() ? 'something you are sharing' : '', close: () => process.send?.({ updateNow: true }), changed: () => send('updating', {}) });
+const update = updating({ engine, other: () => imports.busy() ? 'the import of a game' : onRoblox.busy() || planned.busy() ? 'something on its way to Roblox' : shared.busy() ? 'something you are sharing' : backup.busy() ? 'a backup' : '', close: () => process.send?.({ updateNow: true }), changed: () => send('updating', {}) });
 const imports = importing({ db, dataDir: cfg.dataDir, get rojo() { return made3d.rojo(); }, root: ROOT, changed: () => send('import', {}), added: (id) => engine.imported(id), said: async (id) => { const c = lastSaid(id); return c.length ? c : await codexSaid(id) ?? []; }, hide: tmpdir(),
   sessions: async () => { const [a, b] = await Promise.allSettled([import('@anthropic-ai/claude-agent-sdk').then((x) => x.listSessions()), codexSessions()]); if (a.status === 'rejected' && b.status === 'rejected') throw a.reason; return [...(a.status === 'fulfilled' ? a.value : []), ...(b.status === 'fulfilled' ? b.value : [])]; } });
 const limits: Partial<Record<Provider, { at: number; answer: Promise<PlanLimit[] | null> }>> = {};
@@ -212,6 +215,9 @@ const routes: [string, RegExp, Handler][] = [
   ['POST', /^\/api\/studio\/free$/, async (q) => { const { task } = await body(q); engine.freeStudio(typeof task === 'number' ? task : undefined); return {}; }],
   ['GET', /^\/api\/poweroff$/, () => power.info()],
   ['POST', /^\/api\/poweroff$/, async (q) => { const b = await body(q); wrap(() => power.set(b.on === true)); return power.info(); }],
+  ['GET', /^\/api\/backups$/, () => backup.info()],
+  ['POST', /^\/api\/backups$/, async (q) => { const b = await body(q); wrap(() => {
+    if (typeof b.folder === 'string') backup.choose(b.folder.trim()); else if (b.run === true) backup.run(); else if (b.seen === true) backup.seen(); else if (typeof b.restore === 'string' && Array.isArray(b.parts)) backup.restore(b.restore, b.parts); else if (typeof b.show === 'string') { const x = backup.info(); if (!x.list.some((y) => y.name === b.show)) throw new UserError('This backup is not there any more'); process.send?.({ show: join(x.folder, b.show, 'backup.json') }); } else throw new UserError('Nothing to do'); }); return backup.info(); }],
   ['GET', /^\/api\/updating$/, () => update.info()],
   ['POST', /^\/api\/updating$/, async (q) => { const b = await body(q); if (b.wait === false) update.hurry(); else if (b.cancel === true) update.cancel(); return update.info(); }],
   ['GET', /^\/api\/reminders$/, () => remind.all()],
@@ -357,9 +363,9 @@ server.listen(cfg.port, '127.0.0.1', () => {
   const { port } = server.address() as { port: number };
   own.add(`localhost:${port}`).add(`127.0.0.1:${port}`);
   if (process.send) process.send({ port }); else console.log(`Brick Foreman: http://localhost:${port}`);
-  engine.oldDrawings(); engine.oldDrawn(); engine.oldVideos(); engine.wake(); void Promise.race([robloxKey, new Promise((r) => setTimeout(r, 20_000).unref())]).then(() => { if (!closing) planned.start(); }); remind.start(); void studioSync.start(); void studioSync.lookBack(); engine.goOn(); engine.tick(); accounts.claude.check(); accounts.codex.check(); if (!process.send) void sharing.check();
+  engine.oldDrawings(); engine.oldDrawn(); engine.oldVideos(); engine.wake(); void Promise.race([robloxKey, new Promise((r) => setTimeout(r, 20_000).unref())]).then(() => { if (!closing) planned.start(); }); remind.start(); backup.start(); void studioSync.start(); void studioSync.lookBack(); engine.goOn(); engine.tick(); accounts.claude.check(); accounts.codex.check(); if (!process.send) void sharing.check();
 });
 let closing = false;
-const close = () => { if (closing) return; closing = true; planned.stop(); remind.stop(); sharing.stop(); accounts.claude.stop(); ahead.stop(); studioSync.stop(); engine.shutdown(); const t0 = Date.now(); setInterval(() => { if (engine.idle() || Date.now() - t0 > 6000) process.exit(0); }, 100); };
+const close = () => { if (closing) return; closing = true; planned.stop(); remind.stop(); backup.stop(); sharing.stop(); accounts.claude.stop(); ahead.stop(); studioSync.stop(); engine.shutdown(); const t0 = Date.now(); setInterval(() => { if (engine.idle() || Date.now() - t0 > 6000) process.exit(0); }, 100); };
 for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(s, close);
 process.on('disconnect', close); // the desktop window closed, or crashed

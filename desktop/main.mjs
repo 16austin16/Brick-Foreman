@@ -13,7 +13,7 @@ const LINKS = [`${REPO}/issues/new/choose`, 'https://github.com/16austin16/Verte
 const CREATOR = 'https://create.roblox.com/dashboard/';
 const KEY = randomBytes(32).toString('hex'); // only this window knows it, so a browser cannot open the app
 const keyFiles = { claude: join(data, 'claude-key.bin'), roblox: join(data, 'roblox-key.bin') }, passFile = join(data, 'share-pass.bin'), answers = new Map();
-/** Closes the app and turns this PC off. */ let leaveFor = null, /** Closes it to install an update. */ updateNow = null;
+/** Closes the app and turns this PC off. */ let leaveFor = null, /** Closes it to install an update. */ updateNow = null, /** Closes it and opens it again. */ restart = null;
 let win = null, server = null, origin = '', quitting = false;
 
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -22,8 +22,15 @@ else {
   app.whenReady().then(start).catch((e) => { dialog.showErrorBox(NAME, `The app could not start.\n\n${e.message}`); app.exit(1); });
 }
 
-/** Stands in the window for the moment between the last agent and the installer. */
-const CLOSING = (next) => `data:text/html;charset=utf-8,${encodeURIComponent(`<!doctype html><title>Updating</title><style>:root{color-scheme:dark light}body{margin:0;height:100vh;display:grid;place-content:center;text-align:center;font:16px "Segoe UI",sans-serif;background:#17191c;color:#e8eaed}p{margin:0;color:#a5acb5}h1{font-size:22px;margin:0 0 8px}@media(prefers-color-scheme:light){body{background:#f1f2f3;color:#1b1e22}p{color:#5b636e}}</style><h1>Updating${next ? ' to' : ''} Brick Foreman ${next.replace(/[^\w.-]/g, '')}</h1><p>${next ? 'This window closes, and another one shows while it installs. Then the app opens again.' : 'This window closes, and the app opens again in a few seconds.'}</p>`)}`;
+/** Stands in the window for the moment between the last agent and the installer, or while a backup is brought back. */
+const PAGE = (title, about, bar = '') => `data:text/html;charset=utf-8,${encodeURIComponent(`<!doctype html><title>Updating</title><style>:root{color-scheme:dark light}body{margin:0;height:100vh;display:grid;place-content:center;text-align:center;font:16px "Segoe UI",sans-serif;background:#17191c;color:#e8eaed}p{margin:0 24px;color:#a5acb5;overflow-wrap:anywhere}progress{width:320px;margin:18px auto 0}h1{font-size:22px;margin:0 0 8px}@media(prefers-color-scheme:light){body{background:#f1f2f3;color:#1b1e22}p{color:#5b636e}}</style><h1>${title}</h1><p id="p" role="status">${about}</p>${bar}`)}`;
+const CLOSING = (next) => PAGE(`Updating${next ? ' to' : ''} Brick Foreman ${next.replace(/[^\w.-]/g, '')}`, next ? 'This window closes, and another one shows while it installs. Then the app opens again.' : 'This window closes, and the app opens again in a few seconds.');
+/** While a backup is brought back there is no server yet, so a small window of its own says how far it is. */
+let back = null;
+function bringingBack(r) {
+  if (!back) { const w = new BrowserWindow({ width: 620, height: 260, resizable: false, maximizable: false, title: NAME, backgroundColor: '#17191c', icon: join(ROOT, 'desktop', 'icon.ico'), webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } }); w.on('close', (e) => { if (back) e.preventDefault(); }); back = { w, ready: w.loadURL(PAGE('Bringing your backup back', 'Starting', '<progress id="b" aria-label="Progress"></progress>')).catch(() => {}) }; }
+  const { w, ready } = back; void ready.then(() => w.isDestroyed() ? null : w.webContents.executeJavaScript(`{const r=${JSON.stringify({ doing: String(r.doing), done: Number(r.done), total: Number(r.total) })},b=document.getElementById('b');document.getElementById('p').textContent=r.doing;if(r.total){b.max=r.total;b.value=Math.min(r.done,r.total)}else b.removeAttribute('value')}`)).catch(() => {});
+}
 function startServer() {
   const log = join(data, 'app.log'); writeFileSync(log, '');
   server = spawn(process.execPath, [join(ROOT, 'server', 'index.ts')], {
@@ -35,7 +42,7 @@ function startServer() {
   let tail = '';
   for (const s of [server.stdout, server.stderr]) s.on('data', (d) => { tail = (tail + d).slice(-1500); appendFileSync(log, d); });
   return new Promise((ok, no) => {
-    server.on('message', (m) => { if (m.port) ok(m.port);
+    server.on('message', (m) => { if (m.port) ok(m.port); if (m.restoring) bringingBack(m.restoring); if (m.restart === true) void restart?.();
       if (m.keep === 'share') { if (m.saved === null) rmSync(passFile, { force: true }); else if (safeStorage.isEncryptionAvailable()) writeFileSync(passFile, safeStorage.encryptString(m.saved)); }
       if (m.powerOff === true) void leaveFor?.();
       if (m.updateNow === true) void updateNow?.();
@@ -62,11 +69,11 @@ async function start() {
   win = new BrowserWindow({ width: saved.width ?? 1440, height: saved.height ?? 900, minWidth: 760, minHeight: 520, show: false, title: NAME, backgroundColor: '#17191c',
     icon: join(ROOT, 'desktop', 'icon.ico'), webPreferences: { preload: join(ROOT, 'desktop', 'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false } });
   if (saved.maximized) win.maximize();
-  win.once('ready-to-show', () => win.show());
+  win.once('ready-to-show', () => { win.show(); if (back) { const { w } = back; back = null; w.destroy(); } });
 
   ipcMain.handle('pick-folder', async (e, start, why) => {
     if (e.sender !== win.webContents || !e.senderFrame?.url.startsWith(`${origin}/`)) return null;
-    const r = await dialog.showOpenDialog(win, { ...(why === 'program' ? { title: 'Which folder is the program in?', buttonLabel: 'Use this folder' } : why === 'learn' ? { title: 'Which project should be studied?', buttonLabel: 'Learn from this' } : why === 'import' ? { title: 'Which folder is the game in?', buttonLabel: 'Choose this folder' } : { title: 'Where should the game be saved?', buttonLabel: 'Save here' }), defaultPath: existsSync(start) ? start : undefined, properties: ['openDirectory', 'createDirectory'] });
+    const r = await dialog.showOpenDialog(win, { ...(why === 'program' ? { title: 'Which folder is the program in?', buttonLabel: 'Use this folder' } : why === 'learn' ? { title: 'Which project should be studied?', buttonLabel: 'Learn from this' } : why === 'backup' ? { title: 'Where should the backups go?', buttonLabel: 'Back up here' } : why === 'import' ? { title: 'Which folder is the game in?', buttonLabel: 'Choose this folder' } : { title: 'Where should the game be saved?', buttonLabel: 'Save here' }), defaultPath: existsSync(start) ? start : undefined, properties: ['openDirectory', 'createDirectory'] });
     return r.canceled ? null : r.filePaths[0];
   });
 
@@ -127,14 +134,14 @@ async function start() {
   win.on('focus', () => win.flashFrame(false));
 
   win.on('close', (e) => { if (!quitting) { e.preventDefault(); void leave(false); } });
-  let leaving = false; leaveFor = () => leave(false, true); updateNow = () => leave(true);
+  let leaving = false; leaveFor = () => leave(false, true); updateNow = () => leave(true); restart = () => leave(true, false, true);
   /** Closes the app. An update that is ready is installed right after. With again everybody is paused already; the installer shows its window and opens the new version. */
-  async function leave(again, off = false) {
+  async function leave(again, off = false, plain = false) {
     if (quitting || leaving) return; leaving = true;
     try { if (!off && !again && !await mayStop()) return; } finally { leaving = false; }
     quitting = true;
     const b = win.getNormalBounds(); writeFileSync(stateFile, JSON.stringify({ width: b.width, height: b.height, maximized: win.isMaximized() }));
-    if (again) void win.loadURL(CLOSING(updates?.info().next ?? '')).catch(() => {}); else win.hide(); // the page has no server from here on
+    if (again) void win.loadURL(plain ? PAGE('Closing', 'This window closes. A small one shows while your backup is brought back, and then the app opens again.') : CLOSING(updates?.info().next ?? '')).catch(() => {}); else win.hide(); // the page has no server from here on
     const gone = new Promise((r) => server.once('exit', r));
     if (server.exitCode === null) { server.disconnect(); await Promise.race([gone, new Promise((r) => setTimeout(r, 8000))]); }
     server.kill();
@@ -142,7 +149,7 @@ async function start() {
       if (process.env.GAME_MAKER_OFF) writeFileSync(process.env.GAME_MAKER_OFF, 'off'); /* for tests */ else await new Promise((ok) => { const p = spawn(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'shutdown.exe'), ['/s', '/t', '0'], { detached: true, stdio: 'ignore', windowsHide: true }); p.once('error', ok); p.once('spawn', () => { p.unref(); ok(); }); });
       return app.exit(0);
     }
-    const setup = await updates?.installer().catch(() => null);
+    const setup = plain ? null : await updates?.installer().catch(() => null);
     const runs = !!setup && await new Promise((ok) => { const p = spawn(setup, again ? ['--updated', '--force-run'] : ['--updated', '/S'], { detached: true, stdio: 'ignore' }); p.once('error', () => ok(false)); p.once('spawn', () => { p.unref(); ok(true); }); });
     if (runs && again) await new Promise((r) => setTimeout(r, 2500)); // until the installer's window is there; it waits for this one
     else if (runs) { new Notification({ title: `Installing Brick Foreman ${updates.info().next}`, body: 'You can open the app again in about a minute.' }).show(); await new Promise((r) => setTimeout(r, 1000)); }

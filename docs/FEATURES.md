@@ -52,6 +52,16 @@ New here? Start with the [tutorial](TUTORIAL.md).
 - API keys are locked by Windows for your user, and the app's pages cannot read them. Claude Code keeps its own sign-in.
 - Games, chats and your library stay on this PC. What agents need goes to the AI you chose. When the orchestrator looks up photos, its search words go to Wikimedia Commons and Openverse. The public library and the player counts for the trend graphs come from [this project's sharing service](../share/README.md), which also sees the search words you type there. Apart from that, only things you share or publish go anywhere else.
 
+## Backups
+
+**Settings**, **Backups** turns on a daily backup. The app suggests a folder on the drive with the most room that is not the one with your games, or you choose one. A backup has your chats, tasks, settings, library, pictures, what agents are in the middle of, and the whole folder of every game. API keys and sign-ins are not in it, so on a new PC you enter those again.
+
+It runs by itself once a day while the app is open, and you can press **Back up now** any time. The first one can take several minutes. After that, files that did not change are not copied again and take no extra room. The app keeps everything from the last two days, one backup a day for a week, and one a week for four weeks.
+
+Every backup is a normal folder. Open it with **Show folder** and copy single files out of it. Do not change files in there: they are shared between the backups, which is why they are read-only.
+
+**Bring back** makes your chats, your tasks and your games exactly what they were then. You choose which parts. The app closes, keeps what you have now in a backup of its own, brings back the old one, and opens again. If anything goes wrong on the way, everything stays as it is.
+
 ## Updates
 
 The app looks for a new version when it starts and every few hours. It downloads it by itself, checks it against the checksum GitHub lists, and installs it when you close the app. Or press **Update now**: your agents finish their step and pause, a window shows while it installs, and the app opens again, where they go on by themselves. **Settings**, **About** shows your version and has a **Check now** button. [What's new](../CHANGELOG.md) lists the changes in each version.

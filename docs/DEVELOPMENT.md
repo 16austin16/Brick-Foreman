@@ -154,6 +154,15 @@ Settings > Roblox Studio > Turn on adds a small plugin (`BrickForeman.lua`) to S
 - Up to six shapes and pictures are uploaded at the same time (`AT_ONCE` in `server/studio-plugin.luau`). Roblox has a limit per minute it does not name; when it answers that, all of them wait and try again. The numbers of everything uploaded are kept in `data/uploads-<owner>.json`, because plugin settings of local plugins get lost.
 - The plugin reads from `localhost:4879` with a key of its own. Code: `server/studio.ts`, `server/studio-plugin.luau`; `test/studio.test.ts` runs the real plugin in a stand-in Studio.
 
+## Backups
+
+`server/backup.ts`. The chosen folder is in `data/backup.json`, not in the database, so bringing back an old database does not change it. A backup is a folder `Brick Foreman <date> <time>` with `backup.json` (what is in it; `done` is only set at the very end), `app/data`, `app/library`, `app/unfinished` and `games/<id>-<name>`. A file with the same size and the very same time as in the backup before becomes a hard link to it. Drives without hard links get whole copies.
+
+- The database is copied first (`VACUUM INTO`), then the games, so it never names something their folders do not have. In a game, `.git/objects` is copied last, and `git rev-list --objects --all` checks that no version is missing.
+- `OWN` lists what is left out of the data folder: what is made again by itself, and what is locked to this Windows user. Everything else in it is copied, also things that are added later.
+- An agent's working copy is nearly all in the game's history, so only its changed and new files are saved, with a list of the deleted ones.
+- Bringing back writes `data/restore.json` and restarts the app. `server/index.ts` does the rest before it opens anything, and the desktop app shows how far it is in a small window. First a backup of the kind `before` is made. A file the old backup does not have is only deleted when that new one has it. When something fails, the `before` backup is put back.
+
 ## Releases and updates
 
 Every change adds a line to `CHANGELOG.md`, under "Next version" at the top.

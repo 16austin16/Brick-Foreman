@@ -976,5 +976,12 @@ test('an agent cannot reach outside its folder, use other tools, or touch anothe
   assert.equal(ok('mcp__vertex-forge__export', { path: 'D:/Roblox Games/x.glb' }), false); assert.equal(ok('mcp__vertex-forge__save_project', {}), false);
   assert.equal(makeGate(root, { write: false })('Write', { file_path: 'a' }).allow, false); assert.equal(makeGate(root, { write: true })('mcp__vertex-forge__export', { path: 'a' }).allow, false);
   assert.equal(inside(root, 'a/b')!, join(root, 'a', 'b'));
+  // What Claude Code saves because it is too long for the conversation, and tells the agent to read. Never another agent's, and not the log itself.
+  const was = process.env.CLAUDE_CONFIG_DIR; process.env.CLAUDE_CONFIG_DIR = out; try {
+    const folder = (r: string) => join(out, 'projects', r.replace(/[^a-zA-Z0-9]/g, '-')), mine = folder(root), theirs = folder(`${root}-other`); for (const f of [mine, theirs]) { mkdirSync(join(f, 'abc', 'tool-results'), { recursive: true }); writeFileSync(join(f, 'abc', 'tool-results', 'a.txt'), 'x'); writeFileSync(join(f, 'abc.jsonl'), 'x'); }
+    const g = makeGate(root, { write: true }), long = join(mine, 'abc', 'tool-results', 'a.txt'); assert.ok(g('Read', { file_path: long }).allow); assert.ok(g('Grep', { pattern: 'x', path: long }).allow); assert.equal(g('Write', { file_path: long }).allow, false); assert.equal(g('Edit', { file_path: long }).allow, false);
+    for (const p of [join(theirs, 'abc', 'tool-results', 'a.txt'), join(mine, 'abc.jsonl'), mine, join(mine, 'abc'), join(mine, 'abc', 'tool-results', '..', '..', 'abc.jsonl')]) assert.equal(g('Read', { file_path: p }).allow, false, p);
+    const say = (t: string, i: any) => { const v = g(t, i); return v.allow ? '' : v.reason; }; assert.match(say('Glob', { pattern: '*', path: out }), /Leave path out/); assert.match(say('Read', { file_path: join(mine, 'abc.jsonl') }), /Logs of conversations/); assert.match(say('Read', { file_path: '.git' }), /\.git folder/);
+  } finally { if (was === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = was; }
 });
 });

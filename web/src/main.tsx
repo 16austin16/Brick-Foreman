@@ -3,6 +3,8 @@ import type { Difference } from '../../server/savedata.ts';
 import { Fragment, lazy, StrictMode, Suspense, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Icon, useBar } from './bars.tsx';
+import { useAct } from './act.tsx';
+import { BackupBar, BackupsSection } from './backups.tsx';
 import { PickBar, Tick, TickAll, usePicks, type Pick, type Picks } from './pick.tsx';
 import { api, deskOf, type PowerOff, type Release, type Releases, type Updating, type Reminder, sendPicture, num, ROLE, span, STATUS, statusOf, useLoad, useStream, type AgentEvent, type Account, type ClaudeInfo, type ShareInfo, type Game, type Kind, type LiveTask, type Model, type Modeling, type ProgramInfo, type Tool, type Provider, type Settings, type Study, type Style, type SavedModel, type Look, type Progress, type SessionInfo, type Parcel, type Sending, type Shared, type Shares, type PublicPage, type Person, type GameItem, type RobloxPage, type Art, type Owners, type Who, type Ai, type Question, type Review, type ReviewFile, type State, type TrendGame, type Trends, type PlanLimit, type Usage, type UsageRow, type Store, type ForSale, type History, type RulePlan, type SellRow } from './api.ts';
 import { slug } from '../../server/slug.ts';
@@ -23,12 +25,6 @@ const go = (page: Page, id?: number | null) => goTo(id ? `${page}/${id}` : page)
 /** For a jump that comes after waiting: it only happens if the owner is still on the page they clicked on. */
 const goLater = () => { const from = location.hash; return (hash: string) => { if (location.hash === from) goTo(hash); }; };
 
-/** Runs an action, shows its error next to it, and blocks double clicks. */
-function useAct() {
-  const [busy, setBusy] = useState(false), [error, setError] = useState('');
-  const act = async (fn: () => Promise<unknown>) => { if (busy) return false; setBusy(true); setError(''); try { await fn(); return true; } catch (e: any) { setError(e.message); return false; } finally { setBusy(false); } };
-  return { busy, error, act, note: error && <p className="error" role="alert">{error}</p> };
-}
 const enterSends = (send: () => void) => (e: KeyboardEvent) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } };
 
 interface SavedRows { rows: Difference[]; more: number }
@@ -100,7 +96,7 @@ function App() {
       <div className="side-foot">{s && <><OpenGame key={id} id={id!} place={place} noMap={() => setOnline(true)}><StudioLine id={id!} s={studio.data} there={builtOnline(s.game)} online={() => setOnline(true)} /></OpenGame>{place.note}</>}<UsageRing accounts={auth.data} lead={s?.leadOn ?? set.data.ai.orchestrator} /></div>
     </header>
     <main>
-      <ReminderBar game={id} /><UpdateBar /><BuilderBar /><PowerBar /><SignInBar accounts={auth.data} set={set.data} />{id && <StudioEdits key={`e${id}`} id={id} ready={studio.data?.connected.find((c) => c.game === id)?.ready ?? 0} />}{st.data?.paused.map((p) => <PausedBar key={p.provider + p.only} p={p} />)}
+      <ReminderBar game={id} /><UpdateBar /><BackupBar /><BuilderBar /><PowerBar /><SignInBar accounts={auth.data} set={set.data} />{id && <StudioEdits key={`e${id}`} id={id} ready={studio.data?.connected.find((c) => c.game === id)?.ready ?? 0} />}{st.data?.paused.map((p) => <PausedBar key={p.provider + p.only} p={p} />)}
       {lost && <p className="lost" role="status">The app is not responding. If this doesn’t go away, close it and open it again.</p>}
       {(games.error || st.error) && <p className="error pad">{games.error || st.error}</p>}
       {!creating && route.page === 'trends' ? <TrendsPage onUse={(t) => { setDraft(t); go('chat'); }} />
@@ -433,7 +429,7 @@ function ModelingSection({ set }: { set: SettingsData }) {
         {i?.error && <p className="error small" role="alert">{i.error} You can also get it from <a href={m.site} target="_blank" rel="noreferrer">its website</a> and choose its folder.</p>}
         {i && !busy && <div className="row">{i.state === 'missing' && <button className={on ? 'primary' : ''} disabled={a.busy} onClick={() => a.act(() => api('/programs/install', { which: m.id }))}>Download</button>}{i.opens && <button disabled={a.busy} onClick={() => a.act(() => api('/programs/open', { which: m.id }))}>Open</button>}{window.desktop && <button className="quiet" disabled={a.busy} onClick={() => choose(m.id)}>{i.state === 'ready' ? 'Use another folder…' : 'I have it, choose its folder…'}</button>}</div>}</div>; })}</div>{a.note}{p.error && <p className="error">{p.error}</p>}</section>;
 }
-const SETS = [['agents', 'Agents'], ['accounts', 'Accounts'], ['studio', 'Roblox Studio'], ['modeling', '3D modeling'], ['about', 'About']] as const;
+const SETS = [['agents', 'Agents'], ['accounts', 'Accounts'], ['studio', 'Roblox Studio'], ['modeling', '3D modeling'], ['backups', 'Backups'], ['about', 'About']] as const;
 /** All categories stay on the page, only hidden, so that a half filled in form is still there after a look at another one. */
 function SettingsPage({ page, set, accounts, studio }: { page: string | null; set: SettingsData; accounts: Accounts; studio?: StudioState | null }) {
   const a = useAct(), save = (p: object) => a.act(() => api('/settings', p)), at = SETS.find(([x]) => x === page)?.[0] ?? 'agents', box = useRef<HTMLDivElement>(null); useEffect(() => { box.current?.scrollTo(0, 0); }, [at]);
@@ -455,6 +451,7 @@ function SettingsPage({ page, set, accounts, studio }: { page: string | null; se
       <section><h2>Roblox</h2><p className="muted">Your Roblox API key is on the <a href="#roblox">Roblox page</a>.</p></section></div>
     <div className="set-page" hidden={at !== 'studio'}><StudioSection s={studio} set={set} /></div>
     <div className="set-page" hidden={at !== 'modeling'}><ModelingSection set={set} /></div>
+    <div className="set-page" hidden={at !== 'backups'}><BackupsSection /></div>
     <div className="set-page" hidden={at !== 'about'}><AboutSection /></div>
   </div></div>;
 }
@@ -969,7 +966,7 @@ function StyleForm({ s, done }: { s?: Style; done: (id?: string) => void }) {
     {window.desktop && <div className="row"><button type="button" onClick={async () => { const p = await window.desktop!.pickPictures(); if (p.length) setPics([...pics, ...p]); }}>Add pictures…</button>{pics.length > 0 && <span className="muted">{pics.length} to add</span>}</div>}
     {a.note}<div className="row"><button className="primary" disabled={a.busy || !v.name.trim() || !v.guide.trim() || !v.roles.length}>Save</button><button type="button" onClick={() => done(s?.id)}>Cancel</button></div></form></div>;
 }
-declare global { interface Window { desktop?: { pickFolder(start: string, why?: 'learn' | 'program' | 'import'): Promise<string | null>; pickPictures(): Promise<string[]>; saveKey(key: string, which?: 'roblox'): Promise<string>; update(): Promise<Update | null>; checkUpdate(): Promise<void>; installUpdate(): Promise<void>; onUpdate(f: (now: Update) => void): () => void; removeKey(which?: 'roblox'): Promise<void> } } }
+declare global { interface Window { desktop?: { pickFolder(start: string, why?: 'learn' | 'program' | 'import' | 'backup'): Promise<string | null>; pickPictures(): Promise<string[]>; saveKey(key: string, which?: 'roblox'): Promise<string>; update(): Promise<Update | null>; checkUpdate(): Promise<void>; installUpdate(): Promise<void>; onUpdate(f: (now: Update) => void): () => void; removeKey(which?: 'roblox'): Promise<void> } } }
 /** Starting a game: a new one, or one that already exists. */
 function StartGame(p: { first: boolean; start: string; onDone: (g?: Game) => void }) {
   const [how, setHow] = useState<'new' | 'import' | null>(null), run = useLoad<{ now: Progress | null }>(() => api('/import'), 'import'); useStream((k) => { if (k === 'import' || k === 'open') run.reload(); });
