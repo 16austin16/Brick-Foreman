@@ -1,13 +1,12 @@
 # What's new
 
-## Next version
+## 0.1.0 beta 9, 31 December 2026
 
 **New**
 - **Where the tokens go**, on the Usage page: what your agents spend on thinking, writing, new material and reading long chats, for each agent and tool, and what stands out the most. The app reads the conversations that Claude Code saved on your PC when you click **Analyze**. It keeps only counts and uses no tokens for it. Runs on Codex are not in it.
 - **API credits beside your plan**: Claude Max comes with $100 of API credits each month and Ultra with $200. Save an API key in **Settings**, **Accounts**, say how much there is each month and how much to leave for other things, and choose: use it first and then your plan, or only when your plan has run out. Agents stop using the key at that amount and go on with your plan, your other account, or when your usage is back.
 - The Usage page and the usage ring show what is left of your API credits this month. The app counts what its agents used, because Anthropic does not tell apps the balance of a key.
 - If Claude only runs on an API key, you can set an amount each month there too. Agents then wait at it until the next month.
-
 - **Sounds from code**: ask the orchestrator for a sound, such as a button click, a cash register, wind or an engine note. A scripter makes it for free, in two to four versions. In Review you play each one, pick the one you like and approve it. Then put it on Roblox with one click on the Roblox page, one by one or all at once. For voices, music and other real recordings, the Creator Store is still the better place.
 
 **Uses fewer tokens**
