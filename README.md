@@ -83,7 +83,7 @@ The app runs Claude through Claude Code or your own API key. If you want to offe
 
 ## License
 
-Brick Foreman is under the [MIT License](LICENSE): use it, change it, share it or sell it, as long as the license text stays with it.
+Brick Foreman is under the [MIT License](LICENSE): use it, change it and share it, as long as the license text stays with it.
 
 Parts made by others keep their own terms: `server/vendor/luau` (MIT), `server/vendor/jpeg-decoder.cjs` (Apache License 2.0), and the packages in `package.json`. One of those, Anthropic's Claude Agent SDK, is not open source and follows Anthropic's rules linked above.
 
