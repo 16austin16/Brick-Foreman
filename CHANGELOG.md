@@ -3,8 +3,8 @@
 ## Next version
 
 **New**
-- When a newer Vertex Forge is out, the orchestrator tells you once: what is new in it for your modelers, and whether now is a good time. If you say yes, it opens Vertex Forge's update window, where you press the button. It does not open it while a modeler is working, because updating restarts Vertex Forge.
-- Daily backups, under **Settings**, **Backups**. Choose a folder, best on another drive, and the app copies your chats, tasks, library, pictures, unfinished work and the folders of your games there once a day. The first backup can take a while; after that only what changed is copied. **Bring back** puts everything, or one game, back as it was. What you had until then is kept in a backup of its own first. It is off until you turn it on.
+- When a newer Vertex Forge is out, a notice at the top of the app says so, once for each version. **Update Vertex Forge** opens its own update window, where you confirm. The button waits while a modeler is working in it, because updating restarts Vertex Forge. The orchestrator also tells you what is new for your modelers and whether now is a good time. Under **Settings**, **3D modeling** you see your version and can check yourself.
+- Daily backups, under **Settings**, **Backups**. Choose a folder, best on another drive, and the app copies your chats, tasks, library, pictures, unfinished work and the folders of your games there once a day. The first backup can take a while; after that only what changed is copied. **Bring back** puts everything, or one game, back as it was. What you had until then is kept in a backup of its own first. It is off until you turn it on. If a drive has damaged files, the backup saves everything else, and the app tells you which files they are and that the drive may be failing.
 
 **Better**
 - Agents waste fewer steps. They can read long results that Claude Code saves for them, which the app refused before. A mouse click works without saying which button, a modeler can save its scene again without naming the file, and when something is refused, the answer says what to do instead.

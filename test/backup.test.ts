@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import fsp from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { after, test } from 'node:test';
 import { backups, backupsIn, bringBack, FOLDER, make, restoring, tooOld } from '../server/backup.ts';
 import { openDb } from '../server/db.ts';
@@ -72,4 +74,21 @@ test('the owner chooses the folder once, then it happens by itself every day', a
   // An old one of today that is a day old by now, and one the app was closed in the middle of.
   const f = join(i.folder, i.list[0].name, 'backup.json'), m = JSON.parse(readFileSync(f, 'utf8')); writeFileSync(f, JSON.stringify({ ...m, at: m.at - 25 * 3_600_000 })); const half = join(i.folder, 'Brick Foreman 2026-01-01 01-01-01'); mkdirSync(half); writeFileSync(join(half, 'backup.json'), JSON.stringify({ ...m, done: false })); const foreign = join(i.folder, 'My own notes'); mkdirSync(foreign); utimesSync(foreign, 1, 1);
   const next = backups({ ...s.w, changed: () => {}, games: () => [], again: () => {} }); assert.equal(next.info().folder, i.folder, 'remembered'); await new Promise((ok) => setTimeout(ok, 1100)); next.look(); assert.ok(next.busy()); await next.done(); assert.equal(next.info().list.length, 2); assert.equal(existsSync(half), false); assert.ok(existsSync(foreign)); next.choose(''); assert.equal(next.info().on, false); assert.equal(backupsIn(i.folder).length, 2, 'turning it off deletes nothing');
+});
+
+/** While fn runs, reading or writing fails wherever bad says so, the way a damaged drive does. */
+async function damage(fails: { copy?: (from: string) => unknown; open?: (f: string) => boolean }, fn: () => Promise<void>) {
+  const { copyFile, open } = fsp, eio = () => Object.assign(new Error('EIO: i/o error'), { code: 'EIO' }); Object.assign(fsp, { copyFile: async (a: any, b: any, m?: any) => { const e = fails.copy?.(String(a)); if (e) throw e === true ? eio() : e; return copyFile(a, b, m); }, open: async (f: any, ...r: any[]) => { if (fails.open?.(String(f))) throw eio(); return (open as any)(f, ...r); } }); syncBuiltinESMExports();
+  try { await fn(); } finally { Object.assign(fsp, { copyFile, open }); syncBuiltinESMExports(); }
+}
+test('a file the drive cannot read is named, everything else is saved, and bringing that back leaves the file alone', async () => {
+  const s = setup(), bad = join(s.game, 'src', 'old.luau'); let tries = 0;
+  await damage({ copy: (f) => f === bad && !!++tries }, async () => {
+    const a = await s.copy('day', Date.now() - 5000), at = join(s.to, a.name); assert.deepEqual([a.damaged, a.missed, tries], [[bad], [], 1]); assert.equal(existsSync(join(at, 'games', '2-my-game', 'src', 'old.luau')), false); assert.equal(text(at, 'games', '2-my-game', 'src', 'main.luau'), 'print(1)'); assert.equal(existsSync(join(at, 'try.tmp')), false);
+    s.put(join(s.game, 'src', 'main.luau'), 'worse'); s.order(a.name, [2]); const r = await bringBack(s.w, () => {}); assert.deepEqual([r!.error, r!.missed], ['', [bad]]); assert.equal(text(s.game, 'src', 'main.luau'), 'print(1)'); assert.equal(text(bad), 'old');
+  });
+});
+test('a backup drive that fails, or a game drive that goes away, does not pass for a backup', async () => {
+  const s = setup(); await damage({ copy: (f) => f.endsWith('main.luau'), open: (f) => f.endsWith('try.tmp') }, async () => { await assert.rejects(s.copy(), /has an error and could not be written to/); }); assert.equal(backupsIn(s.to).length, 0);
+  const away = `${s.game} gone`; await damage({ copy: (f) => f.endsWith('main.luau') && f.startsWith(s.game) && (renameSync(s.game, away), Object.assign(new Error('ENOENT'), { code: 'ENOENT' })) }, async () => { await assert.rejects(s.copy(), /cannot be reached any more/); }); assert.equal(backupsIn(s.to).length, 0);
 });

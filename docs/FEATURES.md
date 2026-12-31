@@ -54,13 +54,15 @@ New here? Start with the [tutorial](TUTORIAL.md).
 
 ## New versions of Vertex Forge
 
-When a newer Vertex Forge is out, the orchestrator recommends it once, with what is new for your modelers. You decide, and you press the button in Vertex Forge.
+When a newer Vertex Forge is out, a notice at the top of the app shows it, and the orchestrator says once what is new for your modelers. **Update Vertex Forge** opens Vertex Forge's own update window, where you confirm. The button waits until nobody is modeling. Your version and **Check for updates** are under **Settings**, **3D modeling**.
 
 ## Backups
 
 **Settings**, **Backups** turns on a daily backup. The app suggests a folder on the drive with the most room that is not the one with your games, or you choose one. A backup has your chats, tasks, settings, library, pictures, what agents are in the middle of, and the whole folder of every game. API keys and sign-ins are not in it, so on a new PC you enter those again.
 
 It runs by itself once a day while the app is open, and you can press **Back up now** any time. The first one can take several minutes. After that, files that did not change are not copied again and take no extra room. The app keeps everything from the last two days, one backup a day for a week, and one a week for four weeks.
+
+When a drive has a damaged place and a file on it cannot be read, everything else is still saved. The app names the files and warns you, because such a drive may be failing.
 
 Every backup is a normal folder. Open it with **Show folder** and copy single files out of it. Do not change files in there: they are shared between the backups, which is why they are read-only.
 

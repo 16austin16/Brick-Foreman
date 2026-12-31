@@ -3,7 +3,7 @@
 // same file under a second name (a hard link), so it takes no room. That is why the files in a backup are read-only.
 import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from 'node:fs';
-import { chmod, copyFile, link, mkdir, readdir, rename, rm, rmdir, stat, statfs, unlink } from 'node:fs/promises';
+import { chmod, copyFile, link, mkdir, open, readdir, rename, rm, rmdir, stat, statfs, unlink } from 'node:fs/promises';
 import { basename, isAbsolute, join, parse, relative, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { branchOf } from './git.ts';
@@ -11,7 +11,7 @@ import { slug } from './slug.ts';
 
 /** One thing that can be brought back by itself: the app's own data, or the folder of a game. */
 export interface Part { what: 'app' | number; name: string; /** Where it was. */ path: string; /** Its folder in the backup. */ dir: string }
-export interface Backup { name: string; at: number; /** day: made by itself or with the button. before: what was there right before something was brought back. */ kind: 'day' | 'before'; files: number; bytes: number; /** What had to be copied, because the rest was in the backup before. */ copied: number; parts: Part[]; /** What a program had open, so it is missing. */ missed: string[] }
+export interface Backup { name: string; at: number; /** day: made by itself or with the button. before: what was there right before something was brought back. */ kind: 'day' | 'before'; files: number; bytes: number; /** What had to be copied, because the rest was in the backup before. */ copied: number; parts: Part[]; /** What a program had open, so it is missing. */ missed: string[]; /** What the drive itself could not read. Older backups do not have the list. */ damaged?: string[] }
 interface Marker extends Backup { app: 'Brick Foreman'; home: string; done: boolean }
 export interface Running { doing: string; done: number; /** 0: not known yet. */ total: number }
 export interface Restored { at: number; /** When the backup was made. */ from: number; error: string; missed: string[] }
@@ -30,21 +30,23 @@ const within = (a: string, b: string) => { const r = relative(a, b); return !r |
 const same = (a: string, b: string) => resolve(a).toLowerCase() === resolve(b).toLowerCase();
 const drive = (p: string) => parse(resolve(p)).root.toLowerCase();
 const gone = (e: any) => e?.code === 'ENOENT', held = (e: any) => ['EBUSY', 'EPERM', 'EACCES', 'UNKNOWN'].includes(e?.code);
+/** The drive says no: a damaged place on it, or a cable. */
+const broken = (e: any) => e?.code === 'EIO';
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const size = (n: number) => n >= GB ? `${(n / GB).toFixed(1)} GB` : `${Math.max(1, Math.round(n / 1e6))} MB`;
 
 interface File { rel: string; size: number; mtime: number }
 /** Everything in a folder; links to other places are not followed. */
 async function walk(root: string, skip: (rel: string) => boolean = () => false) {
-  const files: File[] = [], dirs: string[] = [], shut: string[] = [], todo = ['']; let open = 0;
-  const one = async (at: string) => { for (const e of await readdir(join(root, at), { withFileTypes: true }).catch((x) => { if (held(x) && at) shut.push(join(root, at)); else if (!gone(x)) throw x; return []; })) { const rel = at ? `${at}/${e.name}` : e.name; if (skip(rel)) continue;
-    if (e.isDirectory()) { dirs.push(rel); todo.push(rel); } else if (e.isFile()) { const s = await stat(join(root, rel)).catch((x) => { if (gone(x)) return null; throw x; }); if (s) files.push({ rel, size: s.size, mtime: s.mtimeMs }); } } };
+  const files: File[] = [], dirs: string[] = [], shut: string[] = [], bad: string[] = [], todo = ['']; let open = 0;
+  const one = async (at: string) => { for (const e of await readdir(join(root, at), { withFileTypes: true }).catch((x) => { if (held(x) && at) shut.push(join(root, at)); else if (broken(x) && at) bad.push(join(root, at)); else if (!gone(x)) throw x; return []; })) { const rel = at ? `${at}/${e.name}` : e.name; if (skip(rel)) continue;
+    if (e.isDirectory()) { dirs.push(rel); todo.push(rel); } else if (e.isFile()) { const s = await stat(join(root, rel)).catch((x) => { if (broken(x)) bad.push(join(root, rel)); else if (!gone(x)) throw x; return null; }); if (s) files.push({ rel, size: s.size, mtime: s.mtimeMs }); } } };
   await Promise.all(Array.from({ length: 12 }, async () => { for (;;) { const at = todo.pop(); if (at === undefined) { if (!open) return; await wait(2); continue; } open++; try { await one(at); } finally { open--; } } }));
-  return { files, dirs, shut };
+  return { files, dirs, shut, bad };
 }
 async function these(root: string, names: string[]) {
   const files: File[] = [], dirs = new Set<string>(); for (const rel of names) { const s = await stat(join(root, rel)).catch(() => null); if (!s?.isFile()) continue; files.push({ rel, size: s.size, mtime: s.mtimeMs }); const at = rel.split('/').slice(0, -1).join('/'); if (at) dirs.add(at); }
-  return { files, dirs: [...dirs], shut: [] as string[] };
+  return { files, dirs: [...dirs], shut: [] as string[], bad: [] as string[] };
 }
 /** Not changed since. Two versions of a game can be saved within a second and have files of the same size, so the time has to be the very same.
  *  Loose is for asking whether a copy made a moment ago is there: some drives remember times only to two seconds. */
@@ -77,7 +79,7 @@ export async function make(w: Where, folder: string, kind: Backup['kind'], tell:
   // What an earlier try left behind when the app was closed in the middle of it.
   for (const n of readdirSync(folder)) { const m = markerOf(folder, n); if (m && !m.done && same(m.home, w.dataDir)) await rm(join(folder, n), { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); }
   if (existsSync(to)) throw new Error('There is a backup from this very second already');
-  mkdirSync(to); const marker: Marker = { app: 'Brick Foreman', home: w.dataDir, done: false, name, at: now, kind, files: 0, bytes: 0, copied: 0, parts: [], missed: [] }, f = join(to, 'backup.json'); write(f, marker);
+  mkdirSync(to); const marker: Marker = { app: 'Brick Foreman', home: w.dataDir, done: false, name, at: now, kind, files: 0, bytes: 0, copied: 0, parts: [], missed: [], damaged: [] }, f = join(to, 'backup.json'); write(f, marker);
   try {
     tell({ doing: 'Saving the chats, tasks and settings', done: 0, total: 0 });
     mkdirSync(join(to, 'app', 'data'), { recursive: true }); const snap = join(to, 'app', 'data', 'maker.db');
@@ -98,14 +100,18 @@ export async function make(w: Where, folder: string, kind: Backup['kind'], tell:
     let done = 0, total = 0; const guess = before?.files ?? 0;
     for (const j of order) {
       if (!existsSync(j.from)) continue; const label = j.rel.startsWith('app') ? 'Chats, tasks and library' : games.find((g) => j.rel.startsWith(`games/${g.id}-`))?.name ?? '';
-      tell({ doing: `${label}: looking for what changed`, done, total: Math.max(guess, total) }); const { files, dirs, shut } = j.only ? await these(j.from, j.only) : await walk(j.from, j.skip); marker.missed.push(...shut); total += files.length;
+      tell({ doing: `${label}: looking for what changed`, done, total: Math.max(guess, total) }); const { files, dirs, shut, bad } = j.only ? await these(j.from, j.only) : await walk(j.from, j.skip); marker.missed.push(...shut); marker.damaged!.push(...bad); total += files.length;
       const into = join(to, j.rel), old = before && join(folder, before.name, j.rel), sum = files.reduce((n, x) => n + x.size, 0);
       if (!before) { const s = await statfs(folder); if (Number(s.bavail) * Number(s.bsize) < sum + GB) throw new Error(`${size(sum)} are needed for ${label}, but only ${size(Number(s.bavail) * Number(s.bsize))} are free in ${folder}`); }
       await mkdir(into, { recursive: true }); for (const x of dirs) await mkdir(join(into, x), { recursive: true });
       await each(files, 4, async (x) => {
         const from = join(j.from, x.rel), at = join(into, x.rel), last = old && await stat(join(old, x.rel)).catch(() => null);
         const linked = last && equal(x, last) && await link(join(old!, x.rel), at).then(() => true, () => false); // a drive without hard links gets whole copies
-        if (!linked) try { await keep(from, at); marker.copied += x.size; } catch (e) { if (gone(e) && !existsSync(from)) { done++; return; } if (!held(e)) throw e; marker.missed.push(from); done++; return; }
+        if (!linked) try { await keep(from, at); marker.copied += x.size; } catch (e) { 
+          if (gone(e) && !existsSync(from)) { if (!existsSync(j.from)) throw new Error(`${j.from} cannot be reached any more. Is its drive still connected?`); done++; return; } // deleted meanwhile, but not a whole drive
+          if (broken(e) && !await canWrite(to)) throw new Error(`The drive of ${folder} has an error and could not be written to. Choose a folder on another drive`);
+          if (!held(e) && !broken(e)) throw e; (broken(e) ? marker.damaged! : marker.missed).push(from); done++; return;
+        }
         marker.files++; marker.bytes += x.size; if (++done % 200 === 0) tell({ doing: `${label}: ${x.rel}`, done, total: Math.max(guess, total) });
       });
     }
@@ -116,6 +122,8 @@ export async function make(w: Where, folder: string, kind: Backup['kind'], tell:
   for (const n of tooOld([marker, ...mine])) await rm(join(folder, n), { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
   const { app: _a, home: _h, done: _d, ...b } = marker; return b;
 }
+/** Whether an error while copying came from the other side. */
+async function canWrite(dir: string) { const f = join(dir, 'try.tmp'); try { const h = await open(f, 'w'); try { await h.writeFile(Buffer.alloc(65_536, 1)); await h.sync(); } finally { await h.close(); } return true; } catch { return false; } finally { await rm(f, { force: true }).catch(() => {}); } }
 /** Copies a file that may be written to at the same time. */
 async function keep(from: string, at: string) {
   for (let i = 0; ; i++) try {
@@ -187,7 +195,7 @@ export function backups(d: Where & { changed: () => void; games: () => { id: num
   return {
     info(): Backups {
       const at = set.folder && drive(set.folder), shares = !at ? [] : [...(drive(d.dataDir) === at ? ['the app\'s own data'] : []), ...(d.games().some((g) => drive(g.path) === at) ? ['a game'] : [])];
-      return { folder: set.folder, on: !!set.folder, running, error: set.error, list: set.folder ? backupsIn(set.folder).map(({ name, at, kind, files, bytes, copied, parts, missed }) => ({ name, at, kind, files, bytes, copied, parts, missed })) : [], idea: set.folder ? null : idea, sameDrive: shares.join(' and '), restored: read<Restored>(resultFile(d)) };
+      return { folder: set.folder, on: !!set.folder, running, error: set.error, list: set.folder ? backupsIn(set.folder).map(({ name, at, kind, files, bytes, copied, parts, missed, damaged }) => ({ name, at, kind, files, bytes, copied, parts, missed, damaged: damaged ?? [] })) : [], idea: set.folder ? null : idea, sameDrive: shares.join(' and '), restored: read<Restored>(resultFile(d)) };
     },
     /** '' turns it off; the backups that are there stay. */
     choose(folder: string) {

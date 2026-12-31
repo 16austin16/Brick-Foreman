@@ -9,6 +9,7 @@ import { PickBar, Tick, TickAll, usePicks, type Pick, type Picks } from './pick.
 import { api, deskOf, type PowerOff, type Release, type Releases, type Updating, type Reminder, sendPicture, num, ROLE, span, STATUS, statusOf, useLoad, useStream, type AgentEvent, type Account, type ClaudeInfo, type ShareInfo, type Game, type Kind, type LiveTask, type Model, type Modeling, type ProgramInfo, type Tool, type Provider, type Settings, type Study, type Style, type SavedModel, type Look, type Progress, type SessionInfo, type Parcel, type Sending, type Shared, type Shares, type PublicPage, type Person, type GameItem, type RobloxPage, type Art, type Owners, type Who, type Ai, type Question, type Review, type ReviewFile, type State, type TrendGame, type Trends, type PlanLimit, type Usage, type UsageRow, type Store, type ForSale, type History, type RulePlan, type SellRow } from './api.ts';
 import { slug } from '../../server/slug.ts';
 import type { Offer } from '../../server/edits.ts';
+import type { ForgeInfo } from '../../server/forgenews.ts';
 import type { LineId } from '../../server/numbers.ts';
 import type { NumbersPage } from '../../server/roblox.ts';
 import { inOrder, waitsFor } from './order.ts';
@@ -96,7 +97,7 @@ function App() {
       <div className="side-foot">{s && <><OpenGame key={id} id={id!} place={place} noMap={() => setOnline(true)}><StudioLine id={id!} s={studio.data} there={builtOnline(s.game)} online={() => setOnline(true)} /></OpenGame>{place.note}</>}<UsageRing accounts={auth.data} lead={s?.leadOn ?? set.data.ai.orchestrator} /></div>
     </header>
     <main>
-      <ReminderBar game={id} /><UpdateBar /><BackupBar /><BuilderBar /><PowerBar /><SignInBar accounts={auth.data} set={set.data} />{id && <StudioEdits key={`e${id}`} id={id} ready={studio.data?.connected.find((c) => c.game === id)?.ready ?? 0} />}{st.data?.paused.map((p) => <PausedBar key={p.provider + p.only} p={p} />)}
+      <ReminderBar game={id} /><UpdateBar /><BackupBar /><BuilderBar /><ForgeBar on={set.data?.modeling === 'vertex-forge'} /><PowerBar /><SignInBar accounts={auth.data} set={set.data} />{id && <StudioEdits key={`e${id}`} id={id} ready={studio.data?.connected.find((c) => c.game === id)?.ready ?? 0} />}{st.data?.paused.map((p) => <PausedBar key={p.provider + p.only} p={p} />)}
       {lost && <p className="lost" role="status">The app is not responding. If this doesn’t go away, close it and open it again.</p>}
       {(games.error || st.error) && <p className="error pad">{games.error || st.error}</p>}
       {!creating && route.page === 'trends' ? <TrendsPage onUse={(t) => { setDraft(t); go('chat'); }} />
@@ -225,6 +226,20 @@ function BuilderBar() {
   const r = useBuilder(), a = useAct(), [gone, close] = useClose(`rojo ${r && r.state !== 'missing' ? 'getting' : r?.error}`); if (!r || r.state === 'ready' || gone) return null; const busy = r.state !== 'missing';
   return <section className="signin" role="status" aria-label="Rojo"><p>{busy ? <><strong>Getting Rojo, which builds your games.</strong> {r.state === 'unpacking' ? 'Unpacking…' : `${r.percent ?? 0}% of about 5 MB. You can look around in the meantime.`}</> : <><strong>Rojo is missing, so games cannot be built yet.</strong> {r.error} You can also install it from <a href="https://rojo.space" target="_blank" rel="noreferrer">its website</a>.</>}</p>
     <div className="row">{!busy && <button className="primary" disabled={a.busy} onClick={() => a.act(() => api('/programs/install', { which: 'rojo' }))}>Try again</button>}{a.note}{close}</div></section>;
+}
+const useForge = () => { const l = useLoad<ForgeInfo>(() => api('/forge'), 'forge'); useStream((k) => { if (k === 'programs' || k === 'open' || k === 'change') l.reload(); }); return l; };
+const ForgeButton = ({ f, a, main }: { f: ForgeInfo; a: ReturnType<typeof useAct>; main?: boolean }) => <button className={main ? 'primary' : ''} disabled={a.busy || f.busy.length > 0} onClick={() => a.act(() => api('/forge', { open: true }))}>Update Vertex Forge</button>;
+const forgeBusy = (n: string[]) => `Still working in it: ${n.slice(0, 4).join('; ')}${n.length > 4 ? `; and ${n.length - 4} more` : ''}. Updating restarts Vertex Forge, so wait until ${n.length === 1 ? 'it is' : 'they are'} done, or pause ${n.length === 1 ? 'it' : 'them'} first.`;
+/** Once for each version. What was put away here is still in Settings. */
+function ForgeBar({ on }: { on: boolean }) {
+  const f = useForge().data, a = useAct(), u = f?.update; if (!on || !f || !u || f.later) return null;
+  return <section className="signin update" role="status" aria-label="Vertex Forge"><div><p><strong>Vertex Forge {u.next} is available.</strong> You have {u.now}. {f.busy.length ? forgeBusy(f.busy) : 'The button opens its update window, where you confirm.'}</p>{u.notes && <News news={[{ version: u.next, text: u.notes }]} />}{a.note}</div><div className="row"><ForgeButton f={f} a={a} main /><button disabled={a.busy} onClick={() => a.act(() => api('/forge', { later: true }))}>Not now</button></div></section>;
+}
+/** In Settings, next to the program itself. */
+function ForgeVersion() {
+  const l = useForge(), f = l.data, a = useAct(), [looked, setLooked] = useState(false); if (!f?.now) return null; const u = f.update; // the version itself is in the line above
+  return <div className="small forge-version"><p role="status">{u ? <strong>{u.next} is available.</strong> : f.restart ? 'Newer files are installed, but it still runs the old ones. Close it and open it again.' : looked ? 'This is the newest one.' : ''} {(u || f.restart) && f.busy.length > 0 && forgeBusy(f.busy)}</p>{u?.notes && <News news={[{ version: u.next, text: u.notes }]} />}
+    <div className="row">{u ? <ForgeButton f={f} a={a} /> : <button className="quiet" disabled={a.busy} onClick={() => a.act(async () => { await api('/forge', { check: true }); await l.reload(); setLooked(true); })}>{a.busy ? 'Checking…' : 'Check for updates'}</button>}</div>{a.note}</div>;
 }
 const ISSUES = 'https://github.com/16austin16/Brick-Foreman/issues/new/choose';
 function AboutSection() {
@@ -426,6 +441,7 @@ function ModelingSection({ set }: { set: SettingsData }) {
         {!i ? <p className="muted small">Looking for it…</p> : i.state === 'ready' ? <p className="small" title={i.folder}><span className="ok">Installed{i.version && `, version ${i.version}`}</span></p>
           : busy ? <div role="status" className="small"><p>{i.state === 'unpacking' ? 'Unpacking…' : `Downloading${i.percent !== null ? `, ${i.percent}%` : ''}…`}</p><progress max={100} value={i.state === 'unpacking' ? undefined : i.percent ?? undefined} aria-label={`${m.name} download`} /></div>
           : <p className="small"><span className={on ? 'error' : 'muted'}>Not found on this PC.</span> <span className="muted">{m.get}</span></p>}
+        {m.id === 'vertex-forge' && i?.state === 'ready' && <ForgeVersion />}
         {i?.error && <p className="error small" role="alert">{i.error} You can also get it from <a href={m.site} target="_blank" rel="noreferrer">its website</a> and choose its folder.</p>}
         {i && !busy && <div className="row">{i.state === 'missing' && <button className={on ? 'primary' : ''} disabled={a.busy} onClick={() => a.act(() => api('/programs/install', { which: m.id }))}>Download</button>}{i.opens && <button disabled={a.busy} onClick={() => a.act(() => api('/programs/open', { which: m.id }))}>Open</button>}{window.desktop && <button className="quiet" disabled={a.busy} onClick={() => choose(m.id)}>{i.state === 'ready' ? 'Use another folder…' : 'I have it, choose its folder…'}</button>}</div>}</div>; })}</div>{a.note}{p.error && <p className="error">{p.error}</p>}</section>;
 }

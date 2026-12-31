@@ -1,7 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { createWriteStream, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statfsSync } from 'node:fs';
+import { createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { Modeling } from './settings.ts';
 
@@ -29,6 +29,8 @@ function forgeIn(folder: string) {
   }
   return null;
 }
+/** From its package.json; empty when it has none. */
+export function forgeVersion(mcpServer: string | null): string { try { const v = mcpServer && JSON.parse(readFileSync(join(dirname(dirname(mcpServer)), 'package.json'), 'utf8')).version; return typeof v === 'string' && /^\d+\.\d+\.\d+(-[\w.]+)?$/.test(v) ? v : ''; } catch { return ''; } }
 /** The folder itself, or the only thing inside it when a download was unpacked one level deeper. */
 const within = <T>(folder: string, look: (f: string) => T | null): T | null => look(folder) ?? list(folder).map((f) => look(join(folder, f))).find(Boolean) ?? null;
 
@@ -92,7 +94,7 @@ export function programs({ dataDir, chosen, mcpServer, changed, ask = fetch, pla
     blender: () => blender()?.exe ?? null, mcpServer: () => forge()?.mcpServer ?? null, rojo: () => findBuilder()?.exe, install,
     info(): Record<Tool, ProgramInfo> {
       const b = blender(), v = forge(), r = findBuilder(), one = (which: Tool, x: { folder: string } | null, version: string, opens: boolean): ProgramInfo => ({ state: busy[which]?.state ?? (x ? 'ready' : 'missing'), percent: busy[which]?.percent ?? null, error: error[which] ?? '', version, folder: x?.folder ?? '', opens });
-      return { blender: one('blender', b, b?.version ?? '', false), 'vertex-forge': one('vertex-forge', v, '', !!v?.exe), rojo: one('rojo', r, r?.version ?? '', false) };
+      return { blender: one('blender', b, b?.version ?? '', false), 'vertex-forge': one('vertex-forge', v, forgeVersion(v?.mcpServer ?? null), !!v?.exe), rojo: one('rojo', r, r?.version ?? '', false) };
     },
     /** Says what is wrong with a folder, or gives the one the program is really in. */
     check(which: Modeling, folder: string): string {
