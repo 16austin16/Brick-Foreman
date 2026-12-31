@@ -6,7 +6,8 @@ export const NOTE = 200;
 /** As it is sent: one line, or nothing. */
 export function restartNote(v: unknown): string {
   if (v === undefined || v === null) return ''; if (typeof v !== 'string') throw new Error('The message has to be text');
-  const t = v.replace(/\s+/g, ' ').trim(); if (t.length > NOTE) throw new Error(`The message can have up to ${NOTE} characters`); return t;
+  const t = v.replace(/\s+/g, ' ').trim(); if (t.length > NOTE) throw new Error(`The message can have up to ${NOTE} characters`);
+  if (Buffer.byteLength(JSON.stringify({ message: t })) > 500) throw new Error('This message is too long for Roblox, because of its special characters. Make it shorter.'); return t;
 }
 /** Does one of the game's scripts listen for a restart? */
 export function hearsRestarts(dir: string): boolean {

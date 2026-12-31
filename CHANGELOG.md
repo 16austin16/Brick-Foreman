@@ -2,6 +2,7 @@
 
 ## Next version
 
+- Fixed: restarting the servers with a message for the players failed with "Arguments provided in the request are invalid".
 - An agent can book its Studio window for up to an hour, for a test that must not be cut short, such as letting the game run for 30 minutes. The Agents page shows until when.
 - Fixed: an agent that got new steps for a long task lost its Studio window, so a test in it had to start over.
 - Fixed: when Studio lost its connection for a few seconds, the agent started its test over. Now it waits until Studio is back.

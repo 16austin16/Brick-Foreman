@@ -82,7 +82,7 @@ export function roblox({ db, dataDir, build, changed, animations: motions, untou
     const r = await ask(API + path, { method, signal: AbortSignal.timeout(180_000), headers: { 'x-api-key': key, ...(form || !body ? {} : { 'Content-Type': raw ? 'application/octet-stream' : 'application/json' }) }, body: !body ? undefined : form ? body : raw ? new Uint8Array(body) : JSON.stringify(body) })
       .catch(() => { throw Object.assign(new Error(`Could not ${what}: Roblox could not be reached.`), { unsure: true }); });
     const v: any = await r.json().catch(() => ({})); if (r.ok) return v;
-    const said = String(v.message ?? v.errors?.[0]?.message ?? '').slice(0, 300);
+    const said = String(v.message ?? v.errors?.[0]?.message ?? v.detail ?? v.title ?? '').slice(0, 300);
     if (r.status === 401 && /key/i.test(said)) { keyInfo = { ...keyInfo, state: 'bad' }; changed(); }
     throw Object.assign(new Error(`Could not ${what}: ${r.status === 401 ? 'Roblox does not accept your API key.' : r.status === 403 ? `your account or your API key is not allowed to do this.${said ? ` (${said})` : ''}` : r.status === 409 && /^\/(game-passes|developer-products)\//.test(path) ? said || 'it clashes with something Roblox has already. Check the list and try again.' : /\/data-stores\//.test(path) && (r.status === 409 || r.status === 412) ? 'the game saved something newer there in the meantime.' : r.status === 409 ? 'the game is open in Studio with Team Create. Close it there first.' : r.status === 429 ? 'that was too often. Wait a minute.' : said || `Roblox answered ${r.status}`}`), { unsure: r.status >= 500, status: r.status });
   }
@@ -200,8 +200,10 @@ export function roblox({ db, dataDir, build, changed, animations: motions, untou
     /** Restarts the servers players are in. Nothing of the game changes. minutes 0: at once. */
     async restart(id: number, { all, minutes, message }: { all: boolean; minutes: number; /** For the players. Roblox passes it on only when they get time to finish. */ message?: string }) {
       const note = minutes ? restartNote(message) : '';
-      const { universe } = saved(game(id)); if (!universe) throw new Error('This game is not on Roblox yet'); if (!key) throw new Error('Save a Roblox API key first'); if (!Number.isInteger(minutes) || minutes < 0 || minutes > 60) throw new Error('Choose between 1 and 60 minutes');
-      await call('restart the servers', 'POST', `/cloud/v2/universes/${universe}:restartServers`, { closeAllVersions: all === true, bleedOffServers: minutes > 0, ...(minutes ? { bleedOffDurationMinutes: minutes } : {}), ...(note ? { attributes: { message: note } } : {}) });
+      const { universe, place } = saved(game(id)); if (!universe) throw new Error('This game is not on Roblox yet'); if (!key) throw new Error('Save a Roblox API key first'); if (!Number.isInteger(minutes) || minutes < 0 || minutes > 60) throw new Error('Choose between 1 and 60 minutes');
+      // Only Roblox's newer request, still a beta, takes a message. The older one refuses everything when there is a field it does not know.
+      if (note) await call('restart the servers', 'POST', `/server-management/v1/universes/${universe}/restarts`, { bleedOffDurationMinutes: minutes, ...(all === true ? {} : { places: { [place!]: { excludeCurrentVersion: true } } }), attributes: { message: note } });
+      else await call('restart the servers', 'POST', `/cloud/v2/universes/${universe}:restartServers`, { closeAllVersions: all === true, bleedOffServers: minutes > 0, ...(minutes ? { bleedOffDurationMinutes: minutes } : {}) });
     },
     async page(id: number): Promise<RobloxPage> {
       const g = game(id), s = saved(g), from = studioPlace(g), mine = (x: string): Art => ({ id: x, url: x.startsWith('file:') ? `/art/${id}/${x.slice(5)}` : null });
