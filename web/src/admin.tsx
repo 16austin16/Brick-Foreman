@@ -54,7 +54,7 @@ function Controls({ s, head, ask }: { s: State; head: ReactNode; ask: Ask }) {
   const groups = [...new Set(data?.controls.map((c) => c.group))];
   return <div className="scroll notes">{head}{error ? <p className="error">{error}</p> : !data ? <p className="muted" role="status">Loading…</p> : <>
     <p className="muted">What you can do here reaches all running servers of your game. The orchestrator adds the controls and can change everything in them, but only you use them.</p>
-    {groups.map((g) => <section key={g} className="control-group">{g && <h2>{g}</h2>}<ul className="note-list fb-list">{data.controls.filter((c) => c.group === g).map((c) => <Item key={`${c.id} ${JSON.stringify([c.fields, c.buttons, c.inline])}`} id={id} c={c} done={reload} />)}</ul></section>)}
+    <div className="control-groups full">{groups.map((g) => <section key={g} className="control-group">{g && <h2>{g}</h2>}<ul className="live-cards">{data.controls.filter((c) => c.group === g).map((c) => <Item key={`${c.id} ${JSON.stringify([c.fields, c.buttons, c.inline])}`} id={id} c={c} done={reload} />)}</ul></section>)}</div>
     <div><button className={data.controls.length ? '' : 'primary'} onClick={() => ask(data.controls.length ? 'Add a control to the Admin page of my game that ' : FIRST)}>{data.controls.length ? 'Ask for another one' : 'Ask the orchestrator to set them up'}</button></div></>}</div>;
 }
 export function AdminView({ s, tab, ask }: { s: State; tab: string | null; ask: Ask }) {

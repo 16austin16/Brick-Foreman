@@ -9,6 +9,7 @@ import { slug } from '../../server/slug.ts';
 import type { Offer } from '../../server/edits.ts';
 import type { LineId } from '../../server/numbers.ts';
 import type { NumbersPage } from '../../server/roblox.ts';
+import { inOrder, waitsFor } from './order.ts';
 import { AdminView } from './admin.tsx';
 import './style.css';
 const Viewer = lazy(() => import('./Viewer.tsx')), World = lazy(() => import('./World.tsx')), PLACEMENTS = 'Assets/Placements.json';
@@ -1103,7 +1104,7 @@ function Chat({ s, stream, asks, draft, setDraft, pics, setPics }: { pics: strin
   useEffect(() => { input.current?.focus(); }, []);
   const send = () => { if ((draft.trim() || pics.length) && !a.busy) { stick.current = true; a.act(async () => { await api(`/games/${s.game.id}/chat`, { text: draft, pictures: pics }); setDraft(''); setPics(() => []); }); } };
   const paste = pasting(s.game.id, a, pics, setPics, input), bar = useBar('plan');
-  const active = s.tasks.filter((t) => !['approved', 'undone', 'denied', 'unneeded'].includes(t.status));
+  const active = inOrder(s.tasks.filter((t) => !['approved', 'undone', 'denied', 'unneeded'].includes(t.status)), s.tasks);
   return <div className={`chat-page ${bar.className}`} style={bar.style}>
     <section className="chat" aria-label="Chat with the orchestrator">
       <div className="log" ref={log} onScroll={(e) => { const x = e.currentTarget; stick.current = x.scrollHeight - x.scrollTop - x.clientHeight < 60; }}>
@@ -1141,15 +1142,14 @@ function StudioBar({ s }: { s: State }) {
 }
 function Agents({ s, asks, openId }: { s: State; asks: Question[]; openId: number | null }) {
   const bar = useBar('drawer', false);
-  const open = s.tasks.find((t) => t.id === openId), active = s.tasks.filter((t) => !['approved', 'undone', 'denied', 'unneeded'].includes(t.status)), done = s.tasks.filter((t) => ['approved', 'undone', 'denied', 'unneeded'].includes(t.status)).reverse();
+  const open = s.tasks.find((t) => t.id === openId), active = inOrder(s.tasks.filter((t) => !['approved', 'undone', 'denied', 'unneeded'].includes(t.status)), s.tasks), done = s.tasks.filter((t) => ['approved', 'undone', 'denied', 'unneeded'].includes(t.status)).reverse();
   const lead = s.messages.findLast((m) => m.role === 'assistant');
-  const waitsFor = (t: LiveTask) => (JSON.parse(t.depends_on) as number[]).map((d) => s.tasks.find((x) => x.id === d)!).filter((x) => x && x.status !== 'approved');
   return <div className={`agents-page ${open ? `split ${bar.className}` : ''}`} style={bar.style}><div className="scroll">
     <h1>Agents</h1>
     <a className="lead-row" href="#chat"><span className={`dot ${s.leadBusy ? 'running' : asks.some((q) => q.task_id === null) ? 'waiting' : ''}`} /><strong>Orchestrator</strong><span className="line">{s.leadBusy ? <>{s.leadLine?.text ?? 'Thinking and planning'}, <Clock since={s.leadLine?.since ?? s.leadSince} /></> : asks.some((q) => q.task_id === null) ? 'Waiting for your answer' : lead ? `Last said: ${lead.text}` : 'Waiting for you to say what to make'}</span></a>
     <StudioBar s={s} /><PowerSwitch />
     {!active.length && <p className="muted">No agents at work in this game. Ask the orchestrator for something to build. Up to {s.maxAgents} work at the same time. <a href="#settings/agents">Change</a></p>}
-    <div className="cards">{active.map((t) => { const w = waitsFor(t); return <a key={t.id} href={`#agents/${t.id}`} className={`card ${t.id === openId ? 'on' : ''}`} aria-current={t.id === openId || undefined}>
+    <div className="cards">{active.map((t) => { const w = waitsFor(t, s.tasks); return <a key={t.id} href={`#agents/${t.id}`} className={`card ${t.id === openId ? 'on' : ''}`} aria-current={t.id === openId || undefined}>
       {(t.role === 'modeler' || t.shot) && (t.shot ? <img src={`/shots/${t.shot}`} alt={`Latest view of ${t.title}`} /> : <div className="noshot">No picture yet</div>)}
       <div className="card-body"><p className="status"><span className={`dot ${deskOf(s, t.id)?.dot ?? t.status}`} />{deskOf(s, t.id)?.text ?? statusOf(t)}</p><h3>{t.title}</h3>
         <p className="line">{t.status === 'queued' ? w.length ? `Starts when ${w.map((x) => `"${x.title}"`).join(' and ')} is approved` : (s.paused.some((p) => !p.by) ? 'Waits until your usage is back' : 'Waiting for a free agent') : t.line}</p>

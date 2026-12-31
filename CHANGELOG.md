@@ -4,6 +4,8 @@
 
 **Better**
 - Map changes can also set how the map loads and how much detail it keeps from far away: the streaming distances of the whole world, and the level of detail, streaming mode and render fidelity of buildings and other things. Before, you had to change those in Studio yourself.
+- The Agents page shows agents that are working first, then work that is being checked or needs you, and what has not started yet at the end. The list beside the chat has the same order.
+- The Admin page uses the whole window: controls, feedback and notes are cards side by side, and new notes are written next to the list.
 
 ## 0.1.0 beta 7, 30 December 2026
 
