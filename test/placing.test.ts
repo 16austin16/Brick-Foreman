@@ -29,7 +29,7 @@ test('the placements file: what is accepted, and errors an agent can act on', ()
 
 test('an agent places models: told sizes, stopped when wrong, seen in Review and as blocks in the test place, never in the published one', async () => {
   const root = mkdtempSync(join(tmpdir(), 'rgm-')), cfg = loadConfig({ dataDir: join(root, 'data'), libraryDir: join(root, 'library'), gamesDir: join(root, 'games'), review: false }), db = openDb(join(cfg.dataDir, 't.db')), heard: string[] = [], roles: string[][] = [];
-  const rojo = findRojo(); assert.ok(rojo, 'Rojo is needed for this test'); cleanup.push(() => { db.close(); rmSync(root, { recursive: true, force: true, maxRetries: 5 }); });
+  const rojo = findRojo(); assert.ok(rojo, 'Rojo is needed for this test'); cleanup.push(() => { db.close(); rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); });
   const write = (o: any, v: object) => put(o.cwd, PLACEMENTS, JSON.stringify(v));
   const runner = (o: any) => { o.onEvent({ kind: 'session', id: 's' }); const use = (n: string) => o.tools.find((t: any) => t.name === n).run({ summary: 'Done', how_to_check: 'Look' }), names = o.tools.map((t: any) => t.name);
     const work = async () => { if (!names.includes('submit_for_review')) return; roles.push(names);
