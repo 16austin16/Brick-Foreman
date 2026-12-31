@@ -19,6 +19,7 @@ import { readPlace, type Item } from './place.ts';
 import { mapChanges, type MapChange } from './mapchange.ts';
 import { placementsIn, type Placement } from './placing.ts';
 import { withAnimations } from './animation.ts';
+import { withSounds } from './sounds.ts';
 import { NO_ROJO } from './rojo.ts';
 import { fingerprint, workOut, writeScript, type Edit, type Offer } from './edits.ts';
 export { fingerprint };
@@ -69,7 +70,7 @@ export function markedProject(dir: string, mark?: string) {
     if (typeof n.$path === 'string') n.$path = path(n.$path); else if (n.$path?.optional) n.$path.optional = path(n.$path.optional);
     for (const [k, v] of Object.entries(n)) if (!k.startsWith('$')) absolute(v);
   };
-  absolute(project.tree); withAnimations(project, dir);
+  absolute(project.tree); withSounds(withAnimations(project, dir), dir);
   if (!mark) return project;
   const at = project.tree.ServerStorage ??= {}; at.$attributes = { ...at.$attributes, GameMakerGame: mark };
   return project;

@@ -25,11 +25,14 @@ export interface RobloxPage {
   key: RobloxKey; busy: string; problem: string;
   /** The group a new game goes to, or null for the owner's own account. */
   group: Group | null;
-  animations: Motion[];
+  animations: Motion[]; sounds: MadeSound[];
   /** Page changes that did not reach Roblox yet. */ unsent: boolean; /** false: Roblox did not say what is on the page now, so nothing here may replace it. */ known: boolean;
 }
 /** An approved animation. changed: Roblox still has the version before. */
 export interface Motion { name: string; about: string; says: string; state: 'new' | 'changed' | 'on'; asset: string | null }
+/** An approved sound in the version the owner picked. */
+export interface MadeSound extends Motion { loop: boolean; seconds: number; bars: number[]; /** Its file: /sounds/<key>.wav */ key: string }
+interface Sending<T> { list: (game: number) => Promise<T[]>; file: (game: number, name: string) => Promise<{ file: string; key: string; about: string }>; sent: (game: number, name: string, asset: string, key: string) => Promise<void> }
 export interface Group { id: number; name: string }
 /** From what the owner's role in the group may do with its games. It is a strong hint; Roblox decides when it is tried. "unknown": the key could not see the role. */
 export interface GroupChoice extends Group { role: string; icon: string | null; can: 'yes' | 'no' | 'unknown'; /** Whether the key covers uploading pictures for this group. */ pictures: boolean }
@@ -44,7 +47,7 @@ export interface Sell { kind: 'pass' | 'product'; item?: number; name?: string; 
 /** needs: what is missing before Roblox gives any numbers. */
 export type NumbersPage = { needs: 'link' | 'key' | 'permission'; numbers: null } | { needs: null; numbers: Numbers };
 interface Saved { universe?: number; place?: number; /** Made by this app, so there was nothing of the owner's to replace. */ made?: boolean; group?: Group; title?: string; about?: string; icon?: string; images?: string[]; /** The icon that went to Roblox last, and which one Roblox showed before it. */ sent?: { icon: string; at: number; was: string }; pushed?: { at: number; version: number } }
-interface Deps { /** The place in the game's folder was never saved by the owner. */ untouched?: (g: Game) => boolean; db: Db; dataDir: string; build: (game: number) => Promise<string>; changed: () => void; ask?: typeof fetch; wait?: number; /** The game's own animations, which the owner puts on Roblox. */ animations?: { list: (game: number) => Promise<Motion[]>; file: (game: number, name: string) => Promise<{ file: string; key: string; about: string }>; sent: (game: number, name: string, asset: string, key: string) => Promise<void> } }
+interface Deps { /** The place in the game's folder was never saved by the owner. */ untouched?: (g: Game) => boolean; db: Db; dataDir: string; build: (game: number) => Promise<string>; changed: () => void; ask?: typeof fetch; wait?: number; /** The game's own animations, which the owner puts on Roblox. */ animations?: Sending<Motion>; /** The same for sounds made from code. */ sounds?: Sending<MadeSound> }
 
 const API = 'https://apis.roblox.com', EMPTY_PLACE = 95206881; // Roblox's own Baseplate, which a new game starts from
 // Only permissions that Roblox's key form offers ("catalog" scopes in its docs). Its direct list of groups to publish for needs one that the form does not have.
@@ -52,7 +55,7 @@ const DATA = 'universe-datastores.objects', entryAt = (universe: number, store: 
 const NEEDS: [scope: string, what: string][] = [['universe:write', 'make a new game'], ['universe-places:write', 'upload the game'], ['universe.place:write', 'change the title and description'], ['asset:read', 'see the images'], ['asset:write', 'change the icon and images'], ['group:read', 'see which groups you can publish to']];
 
 /** The place for Studio lies next to the game's files. It has everything the owner built and added there. */
-export function roblox({ db, dataDir, build, changed, animations: motions, untouched = () => false, ask = fetch, wait = 1000 }: Deps) {
+export function roblox({ db, dataDir, build, changed, animations: motions, sounds: noises, untouched = () => false, ask = fetch, wait = 1000 }: Deps) {
   let key = '', keyInfo: RobloxKey = { state: 'none', name: '', missing: [] }, owner = '', known: Promise<Owners> | null = null, scopes: { name: string; operations?: string[]; groupIds?: unknown[] }[] = [];
   const busy = new Map<number, string>(), problem = new Map<number, string>(), cache = new Map<string, { at: number; value: Promise<any> }>();
   const game = (id: number) => { const g = db.get<Game>('SELECT * FROM games WHERE id=?', id); if (!g) throw new Error('No such game'); return g; };
@@ -100,10 +103,23 @@ export function roblox({ db, dataDir, build, changed, animations: motions, untou
     for (let i = 0; op.path && !op.done; i++) { if (i > 90) throw new Error(`Could not ${what}: Roblox is still working on it. Look again later.`); await new Promise((r) => setTimeout(r, wait)); op = await call(what, 'GET', `/assets/v1/${op.path}`); }
     if (op.error) throw new Error(`Could not ${what}: ${op.error.message ?? 'Roblox refused it'}`); return op.response ?? op;
   }
-  const request = (v: object, f?: string) => { const d = new FormData(); d.set('request', JSON.stringify(v)); if (f) d.set('fileContent', new Blob([new Uint8Array(readFileSync(f))], { type: /\.rbxm$/i.test(f) ? 'model/x-rbxm' : /\.png$/i.test(f) ? 'image/png' : 'image/jpeg' }), basename(f)); return d; };
+  const request = (v: object, f?: string) => { const d = new FormData(); d.set('request', JSON.stringify(v)); if (f) d.set('fileContent', new Blob([new Uint8Array(readFileSync(f))], { type: /\.rbxm$/i.test(f) ? 'model/x-rbxm' : /\.wav$/i.test(f) ? 'audio/wav' : /\.png$/i.test(f) ? 'image/png' : 'image/jpeg' }), basename(f)); return d; };
   const upload = async (id: number, name: string, title: string, creator: object) => {
     const f = file(id, name), r = await finish('upload a picture', await call('upload a picture', 'POST', '/assets/v1/assets', request({ assetType: 'Image', displayName: title.slice(0, 50), description: 'A picture of the game', creationContext: { creator, assetPrivacy: 'OpenUse' } }, f)));
     if (!r.assetId) throw new Error('Could not upload a picture: Roblox did not say where it went'); return String(r.assetId);
+  };
+  /** What agents made goes to whoever owns the game there. One that fails stops the rest; those before it are written down already. */
+  const sendMade = (id: number, kind: 'animation' | 'sound', from: Sending<unknown> | undefined, names: string[]) => {
+    const one = kind === 'sound' ? 'a sound' : 'an animation', where = kind === 'sound' ? 'Audio' : 'Animations'; if (!from) throw new Error(`This cannot be sent from here: ${one}`); if (!key) throw new Error('Save a Roblox API key first'); if (!saved(game(id)).universe) throw new Error(`Put the game on Roblox first: ${one} belongs to whoever owns the game there.`);
+    void work(id, async () => {
+      const { universe } = saved(game(id)), u = await universeOf(universe!), group = u?.group && String(u.group).replace('groups/', ''), user = u?.user && String(u.user).replace('users/', ''); if (!group && !user) throw new Error(`Roblox did not say who owns this game, so the ${kind} was not sent. Try again in a moment.`); if (!group && user !== owner) throw new Error(`This game belongs to another account than your API key, so ${one} from here would not play in it.`);
+      for (const [i, name] of names.entries()) {
+        const n = names.length > 1 ? ` (${i + 1} of ${names.length})` : ''; line(id, `Preparing the ${kind} ${name}${n}`); const a = await from.file(id, name); line(id, `Sending the ${kind} ${name}${n}`); const doing = `put the ${kind} ${kind === 'sound' ? `${name} ` : ''}on Roblox`;
+        const r = await finish(doing, await call(doing, 'POST', '/assets/v1/assets', request({ assetType: kind === 'sound' ? 'Audio' : 'Animation', displayName: name.slice(0, 50), description: a.about.slice(0, 1000), creationContext: { creator: group ? { groupId: group } : { userId: user } } }, a.file)));
+        if (!r.assetId) throw new Error(`Roblox did not say where the ${kind} ${name} went. Look under ${where} in the Creator Hub before you try again.`); await from.sent(id, name, String(r.assetId), a.key).catch((e) => { throw new Error(`The ${kind} ${name} is on Roblox with the ID ${r.assetId}, but that could not be written into the game: ${e.message}`); });
+      }
+      return [];
+    });
   };
   const allows = (scope: string, op: string) => !!key && scopes.some((x) => x.name === scope && x.operations?.includes(op)), selling = new Set<number>();
   const FETCH = 'Your Roblox API key may not fetch the place you saved on Roblox yet. In the Creator Hub, open the API key, add legacy-asset under Access Permissions, tick manage, and save. Then try again. Nothing has to be changed in the app.';
@@ -208,7 +224,7 @@ export function roblox({ db, dataDir, build, changed, animations: motions, untou
     async page(id: number): Promise<RobloxPage> {
       const g = game(id), s = saved(g), from = studioPlace(g), mine = (x: string): Art => ({ id: x, url: x.startsWith('file:') ? `/art/${id}/${x.slice(5)}` : null });
       const off = away(id), out: RobloxPage = { linked: s.universe ? { universe: s.universe, place: s.place! } : null, title: s.title ?? g.name, about: s.about ?? '', icon: s.icon ? mine(s.icon).url : null, iconWait: false, images: (s.images ?? []).map(mine), made: madeHere(g).map(({ file, ...x }) => x.page && off.has(mark(file)) ? { ...x, page: false, away: true } : x), info: null, visibility: null,
-        place: { from: from ? 'studio' : 'files', saved: from ? statSync(from).mtimeMs : null, models: gameModels(g.path).length }, pushed: s.pushed ?? null, online: onlinePlace(g) && { possible: !g.imported || !!from, saved: null, may: mayFetch() }, key: keyInfo, busy: busy.get(id) ?? '', problem: problem.get(id) ?? '', group: s.group ?? null, animations: motions ? await motions.list(id).catch(() => []) : [], unsent: !!s.universe && (s.title !== undefined || !!s.icon || !!s.images), known: !s.universe };
+        place: { from: from ? 'studio' : 'files', saved: from ? statSync(from).mtimeMs : null, models: gameModels(g.path).length }, pushed: s.pushed ?? null, online: onlinePlace(g) && { possible: !g.imported || !!from, saved: null, may: mayFetch() }, key: keyInfo, busy: busy.get(id) ?? '', problem: problem.get(id) ?? '', group: s.group ?? null, animations: motions ? await motions.list(id).catch(() => []) : [], sounds: noises ? await noises.list(id).catch(() => []) : [], unsent: !!s.universe && (s.title !== undefined || !!s.icon || !!s.images), known: !s.universe };
       if (!s.universe) return out;
       const u = s.universe, [info, icon, shown, own, order, last] = await Promise.all([look(`https://games.roblox.com/v1/games?universeIds=${u}`).then((r) => r.data?.[0]?.id === 0 ? null : r.data?.[0], () => null), look(iconUrl(u), s.sent ? 10_000 : undefined).then((r) => r.data?.[0], () => null),
         look(`https://thumbnails.roblox.com/v1/games/multiget/thumbnails?universeIds=${u}&countPerUniverse=10&defaults=false&size=768x432&format=Png&isCircular=false`).then((r) => r.data?.[0]?.thumbnails ?? [], () => []), key ? universeOf(u) : null, key ? previews(s.place!).catch(() => null) : null, key && out.online ? lastSave(id).catch(() => null) : null]);
@@ -293,15 +309,9 @@ export function roblox({ db, dataDir, build, changed, animations: motions, untou
       if (!key) throw new Error('Save a Roblox API key first'); void work(id, () => sendPage(id, { ...e, icon: e.icon ?? s.icon, images: e.images ?? s.images, text: e.text || s.title !== undefined })); // also what did not arrive last time
     },
     /** Puts one approved animation on Roblox, for whoever owns the game there: it only plays in games of the same owner. */
-    animate(id: number, name: string) {
-      if (!motions) throw new Error('Animations cannot be sent from here'); if (!key) throw new Error('Save a Roblox API key first'); if (!saved(game(id)).universe) throw new Error('Put the game on Roblox first: an animation belongs to whoever owns the game there.');
-      void work(id, async () => {
-        const { universe } = saved(game(id)), u = await universeOf(universe!), group = u?.group && String(u.group).replace('groups/', ''), user = u?.user && String(u.user).replace('users/', ''); if (!group && !user) throw new Error('Roblox did not say who owns this game, so the animation was not sent. Try again in a moment.'); if (!group && user !== owner) throw new Error('This game belongs to another account than your API key, so an animation from here would not play in it.');
-        line(id, `Preparing the animation ${name}`); const a = await motions.file(id, name); line(id, `Sending the animation ${name}`);
-        const r = await finish('put the animation on Roblox', await call('put the animation on Roblox', 'POST', '/assets/v1/assets', request({ assetType: 'Animation', displayName: name.slice(0, 50), description: a.about.slice(0, 1000), creationContext: { creator: group ? { groupId: group } : { userId: user } } }, a.file)));
-        if (!r.assetId) throw new Error('Roblox did not say where the animation went. Look under Animations in the Creator Hub before you try again.'); await motions.sent(id, name, String(r.assetId), a.key).catch((e) => { throw new Error(`The animation is on Roblox with the ID ${r.assetId}, but that could not be written into the game: ${e.message}`); }); return [];
-      });
-    },
+    animate(id: number, name: string) { sendMade(id, 'animation', motions, [name]); },
+    /** The same for sounds, also several at once. Each counts toward what Roblox lets an account upload in a month. */
+    sound(id: number, names: string[]) { if (!names.length) throw new Error('Choose a sound first'); sendMade(id, 'sound', noises, [...new Set(names)]); },
     /** How the live game is doing. Kept for six hours, since Roblox itself counts by the day. */
     async numbers(id: number, fresh = false): Promise<NumbersPage> {
       const { universe } = saved(game(id)), at = join(dataDir, 'roblox', String(id), 'numbers.json'); if (!universe) return { needs: 'link', numbers: null }; if (!key) return { needs: 'key', numbers: null };

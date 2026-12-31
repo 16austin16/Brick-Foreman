@@ -54,7 +54,7 @@ Test copies: `server/shapes.ts` writes the shapes and textures of a game's model
 
 ## When an agent runs out of steps
 
-One run of an agent has 150 steps (`maxTurns`); a step is one answer of the model, however many tools it uses in it. Codex has no such count, so there it is three tool calls per step. With 25 and with 8 steps left, the agent hears after its next tool call that it should hand in what it has (`stepWarnings` in `server/runner.ts`, `nearEnd` in `server/engine.ts`). Work it handed in before the end counts. If it still runs out, the task shows as failed, its files and conversation are kept, and Resume gives it new steps.
+One run of an agent has 150 steps (`maxTurns`); a step is one answer of the model, however many tools it uses in it. Codex has no such count, so there it is three tool calls per step. With 25 and with 8 steps left, the agent hears after its next tool call that it should hand in what it has (`stepWarnings` in `server/runner.ts`, `nearEnd` in `server/engine.ts`). Work it handed in before the end counts. A long task goes on by itself with new steps up to three times (`MAX_MORE`), in the same Studio window, and hears about the limit only in the last of these runs. The orchestrator and the agents are told so in `server/prompts.ts`, because briefs used to name the limit and agents then left tests out. If it still runs out, the task shows as failed, its files and conversation are kept, and Resume gives it new steps.
 
 ## Agents in Studio
 
@@ -71,6 +71,14 @@ Code: `server/desk.ts`; tests: `test/desk.test.ts`. Each agent gets its own Stud
 **Streaming and detail in map changes:** `set` also changes LevelOfDetail, ModelStreamingMode and RenderFidelity, and with `path = "Workspace"` the streaming settings of the world (step `world` in `map-apply.luau`). Scripts of a running game may not write most of these, but plugins may. Studio's Undo does not keep track of RenderFidelity, so the owner is told; test copies take it back themselves.
 
 **Large map changes** are worked out two files at a time (four were slower than one), with 180 seconds for each. While Studio puts them in, it says how far it is, and the app waits as long as that number moves, up to 12 minutes.
+
+## Sounds from code
+
+Code: `server/sounds.ts` (file format, storage, the agents' tool `make_sound` and its guide), `server/synth.ts` (turns a recipe into samples, measures and draws it), `server/sound-worker.ts` (runs that in its own process, at most three at once), `web/src/sound.tsx` (the player); test: `test/sounds.test.ts`. A sound is a file `Assets/Sounds/Name.luau` that returns one to four versions, each a list of layers of waves and noise. It runs like a map change, outside Roblox. The same recipe always gives the same samples, so only the recipe is kept in the game, and the `.wav` files in `data/sounds` can be made again at any time; those older than 30 days are thrown away at the first use after a start. Raise `MADE` when a change to `synth.ts` makes old recipes sound different: they then count as changed on the Roblox page.
+
+A loop has no seam: every pitch is moved a hair so that a whole number of waves fits, and a little more than needed is made and faded into the beginning. Agents cannot hear, so the tool gives them a picture of the shape and the pitches over time and a line of measurements, with a warning about what usually goes wrong.
+
+At hand-in the recipes are kept with the version (`reviews.sounds`), so Review can play them also when the working copy is gone. The pick goes into `Assets/Sounds/ids.json` when the owner approves, and so does the asset ID after the upload; agents may not touch that file. `withSounds` puts a `Sound` for each into `ReplicatedStorage.MadeSounds`, without an ID as long as it is not on Roblox. Uploads happen only when the owner clicks, because Roblox counts them per month and an audio asset cannot be updated.
 
 ## Importing a game
 

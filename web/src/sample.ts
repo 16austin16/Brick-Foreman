@@ -4,6 +4,7 @@ import type { FeedbackPage } from '../../server/feedback.ts';
 import type { NotesPage } from '../../server/notes.ts';
 import type { Line, LineId } from '../../server/numbers.ts';
 import type { NumbersPage } from '../../server/roblox.ts';
+import type { HeardSound } from '../../server/sounds.ts';
 import { realApi, type History, type TrendGame, type Trends, type AgentEvent, type Example, type Game, type GameItem, type LiveTask, type Reminder, type Review, type ReviewFile, type RobloxPage, type SavedModel, type State, type Store, type Style, type Usage, type UsageRow, type TokenRow, type TokenUse, type CreditInfo } from './api.ts';
 import bench from '../sample/bench.webp';
 import cooler from '../sample/cooler.webp';
@@ -13,14 +14,17 @@ import lamp from '../sample/lamp.webp';
 import town from '../sample/page-town.webp';
 import trucks from '../sample/page-trucks.webp';
 import table from '../sample/table.webp';
+import orderBell from '../sample/order-bell.wav?url';
 import taco from '../sample/taco.webp';
+import tipCoins from '../sample/tip-coins.wav?url';
+import tipJar from '../sample/tip-jar.wav?url';
 import trash from '../sample/trash.webp';
 import truckModel from '../sample/truck.glb?url';
 import truck from '../sample/truck.webp';
 
 /** No real game or page has this number. */
 export const ID = 999_999_999;
-const NAME = 'Food Truck Town', MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR, OPUS = 'claude-opus-5-6', FILES: Record<string, string> = { 'truck.webp': truck, 'taco.webp': taco, 'table.webp': table, 'lamp.webp': lamp, 'Food%20Truck.glb': truckModel };
+const NAME = 'Food Truck Town', MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR, OPUS = 'claude-opus-5-6', FILES: Record<string, string> = { 'truck.webp': truck, 'taco.webp': taco, 'table.webp': table, 'lamp.webp': lamp, 'Food%20Truck.glb': truckModel, 'tip-coins.wav': tipCoins, 'tip-jar.wav': tipJar, 'order-bell.wav': orderBell };
 
 export function example(): Example {
   const now = Date.now(), ago = (ms: number) => now - ms;
@@ -37,7 +41,7 @@ export function example(): Example {
     review(1, 1, { status: 'approved', summary: 'New players start with 100 coins.', how_to_check: 'Press Play as a new player and look at the top right.' }),
     review(2, 5, { status: 'changes', summary: 'An orange van with a striped awning.', how_to_check: 'Turn it around in 3D.', note: 'Put a big burger on the roof, so players see from far away what we sell.' }),
     review(3, 5, { version: 2, summary: 'The first truck players get: an orange van with a striped awning, a serving counter and a big burger on the roof.', how_to_check: 'Turn it around in 3D. Players stand behind the counter, customers in front.', checks: JSON.stringify(['Food Truck.glb: 1,070 triangles, 1 mesh, 0.04 MB']) }),
-    review(4, 6, { summary: 'Customers pay a tip when they are served quickly:\n\n| Served within | Tip |\n|---|--:|\n| 10 seconds | 50% |\n| 20 seconds | 20% |\n| longer | none |', how_to_check: 'Serve one customer right away and let the next one wait. Only the first leaves a tip.', report: 'No problems found. The server works out the tip, so players cannot change it.', checks: JSON.stringify(['The game builds']) }),
+    review(4, 6, { sounds: 'yes', summary: 'Customers pay a tip when they are served quickly, and a sound plays:\n\n| Served within | Tip |\n|---|--:|\n| 10 seconds | 50% |\n| 20 seconds | 20% |\n| longer | none |', how_to_check: 'Serve one customer right away and let the next one wait. Only the first leaves a tip.', report: 'No problems found. The server works out the tip, so players cannot change it.', checks: JSON.stringify(['The game builds']) }),
   ];
   const state = (): State => ({
     game, leadOn: { provider: 'claude', model: OPUS }, leadBusy: false, unread: 0, leadSince: null, leadText: '', leadLine: null, maxAgents: 3, idle: [], now: Date.now(), paused: [], studio: { using: [{ task: 7, title: 'Customers walk up and order', who: 'Scripter', game: ID, gameName: NAME, since: ago(2 * MIN) }], waiting: [] },
@@ -59,6 +63,9 @@ export function example(): Example {
     1: [{ status: 'M', path: 'src/server/Money.luau', diff: '@@ -1,3 +1,3 @@\n local Money = {}\n-Money.START = 0\n+Money.START = 100\n return Money\n' }], ...Object.fromEntries([2, 3].map((id) => [id, [{ status: 'A' as const, path: 'Assets/Models/Food Truck.glb', diff: null }]])),
     4: [{ status: 'M', path: 'src/server/Orders.luau', diff: '@@ -12,6 +12,15 @@\n local Money = require(script.Parent.Money)\n \n+-- Part of the price that comes on top, by how long the customer waited.\n+local function tipFor(seconds: number): number\n+\tif seconds <= 10 then return 0.5 end\n+\tif seconds <= 20 then return 0.2 end\n+\treturn 0\n+end\n+\n function Orders.serve(player, order)\n-\tMoney.add(player, order.price)\n+\tlocal tip = math.floor(order.price * tipFor(os.clock() - order.asked))\n+\tMoney.add(player, order.price + tip)\n end\n' }],
   };
+  const sounds: HeardSound[] = [{ name: 'TipSound', about: 'Plays when a customer leaves a tip.', loop: false, picked: null, takes: [
+    { about: 'two coins', key: 'tip-coins', seconds: 0.59, says: '0.6 seconds', bars: [.78,.64,.55,.46,.39,.34,.28,.24,.21,.18,.15,1,.92,.84,.71,.6,.54,.48,.43,.38,.34,.31,.27,.24,.22,.19,.17,.16,.14,.12,.11,.1,.09,.08,.07,.06,.06,.05,.04,.04,.04,.03,.03,.03,.02,.02,.02,.02,.01,.01,.01,.01,.01,.01,.01,.01,.01,.01,0,0,0,0,0,0,0,0,0,0,0,0,0,0] },
+    { about: 'a jar filling up', key: 'tip-jar', seconds: 0.52, says: '0.5 seconds', bars: [1,.87,.72,.59,.48,.39,.32,.27,.22,.18,.15,.12,.99,.98,.76,.63,.52,.43,.36,.3,.24,.19,.16,.13,.28,.96,.83,.66,.56,.45,.37,.31,.24,.21,.16,.14,.11,.94,.87,.7,.56,.46,.38,.31,.25,.21,.17,.14,.12,.1,.08,.06,.05,.04,.04,.03,.02,.02,.02,.01,.01,.01,.01,.01,0,0,0,0,0,0,0,0] }] }];
   const item = (name: string, about: string, picture: string, saved: string | null = null): GameItem => ({ id: `model-${name}`, kind: 'model', name, about, guide: '', pictures: [picture], roles: [], careful: false, saved });
   const items = [item('Drink cooler', 'Glass door, twelve cans.', cooler), item('Flower box', 'Four flowers in bright colors.', flowers), item('Picnic table', 'A wooden table with benches and a parasol.', table, 'model-table'), item('Street lamp', 'Lights the sidewalk at night.', lamp, 'model-lamp'), item('Town bench', 'Seats three customers.', bench), item('Trash can', 'Green, with a round lid.', trash)];
   const model = (id: string, name: string, about: string): SavedModel => ({ id, name, about, how: 'Made from simple blocks with one color each.', tags: ['town', 'outdoor'], file: name.replaceAll(' ', ''), pictures: [`${id}.webp`], key: id, game: NAME, created: ago(3 * DAY), cover: `${id}.webp`, drawn: `${id}.webp`, editable: [] });
@@ -66,7 +73,7 @@ export function example(): Example {
   const roblox: RobloxPage = {
     linked: { universe: ID, place: ID }, title: NAME, about: 'Run your own food truck!\n\nCook burgers, fries and shakes, serve hungry customers and earn tips for fast orders. Save up and buy bigger trucks.', icon, iconWait: false, images: [{ id: 'asset:1', url: town }, { id: 'asset:2', url: trucks }],
     made: [{ name: 'Town.png', url: town, square: false, page: true }, { name: 'Bigger Trucks.png', url: trucks, square: false, page: true }, { name: 'Icon.png', url: icon, square: true, page: true }], info: { by: 'You', players: 38, visits: 12_480, favorites: 316, updated: new Date(ago(DAY)).toISOString() }, visibility: 'public',
-    place: { from: 'studio', saved: ago(40 * MIN), models: 0 }, pushed: { at: ago(DAY), version: 12 }, online: null, key: { state: 'ok', name: 'Example key', missing: [] }, busy: '', problem: '', group: null, animations: [], unsent: false, known: true,
+    place: { from: 'studio', saved: ago(40 * MIN), models: 0 }, pushed: { at: ago(DAY), version: 12 }, online: null, key: { state: 'ok', name: 'Example key', missing: [] }, busy: '', problem: '', group: null, animations: [], sounds: [{ name: 'OrderBell', about: 'The bell on the counter when an order is ready.', says: '0.9 seconds', state: 'new', asset: null, loop: false, seconds: 0.85, key: 'order-bell', bars: [1,.91,.79,.68,.57,.51,.45,.4,.35,.32,.29,.26,.23,.21,.19,.17,.16,.14,.13,.12,.11,.1,.09,.08,.07,.07,.06,.06,.05,.05,.04,.04,.03,.03,.03,.03,.02,.02,.02,.02,.02,.02,.01,.01,.01,.01,.01,.01,.01,.01,.01,.01,.01,.01,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0] }], unsent: false, known: true,
   };
   const sale = (id: number, name: string, price: number, about: string) => ({ id, name, about, price, onSale: true, icon: null, varies: false }), store: Store = { passes: [sale(1, 'Golden truck', 399, 'A shiny truck that earns 10% more.')], products: [sale(2, '500 coins', 49, 'Coins for the shop.')], needs: false, can: { pass: true, product: true }, problems: [] };
   const today = Math.floor(now / DAY), line = (id: LineId, start: number, end: number, sway: number): Line => { const days = Array.from({ length: 56 }, (_, i) => start + (end - start) * i / 55 + Math.sin(i * 2 * Math.PI / 7) * sway), mean = (l: number[]) => l.reduce((a, b) => a + b, 0) / l.length; return { id, days, now: mean(days.slice(28)), before: mean(days.slice(0, 28)) }; };
@@ -106,7 +113,7 @@ export function example(): Example {
     async answer(path, body) {
       const at = path.replace(/\?.*$/, ''), own = `/games/${ID}`, part = /^\/(tasks|reviews)\/(\d+)\/([\w-]+)$/.exec(at);
       if (body !== undefined) throw new Error('This is only an example. Finish or skip the tour to work on your own games.');
-      if (part) return { events: events[+part[2]] ?? [], files: files[+part[2]] ?? [], 'test-players': [] }[part[3]] ?? [];
+      if (part) return { events: events[+part[2]] ?? [], files: files[+part[2]] ?? [], sounds: part[2] === '4' ? sounds : [], 'test-players': [] }[part[3]] ?? [];
       const g = popular.find((x) => at === `/trends/${x.universeId}`); if (g) return { genre: g.genre, players: g.players, visits: g.players * 910, favorites: g.players * 14, maxPlayers: 20, created: new Date(ago(400 * DAY)).toISOString(), updated: new Date(ago(2 * DAY)).toISOString(), creator: 'An example studio', description: 'A made-up game for the tour.' };
       const f = at.startsWith(own) ? of[at.slice(own.length)] : at ? of[at] : undefined; if (f) return f(path.slice(at.length + 1)); if (at.startsWith('/games/')) throw new Error('The example does not show this.');
       return realApi(path); // what is the same with and without a game: accounts, settings, the public library

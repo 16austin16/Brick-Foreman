@@ -8,6 +8,8 @@
 - The Usage page and the usage ring show what is left of your API credits this month. The app counts what its agents used, because Anthropic does not tell apps the balance of a key.
 - If Claude only runs on an API key, you can set an amount each month there too. Agents then wait at it until the next month.
 
+- **Sounds from code**: ask the orchestrator for a sound, such as a button click, a cash register, wind or an engine note. A scripter makes it for free, in two to four versions. In Review you play each one, pick the one you like and approve it. Then put it on Roblox with one click on the Roblox page, one by one or all at once. For voices, music and other real recordings, the Creator Store is still the better place.
+
 **Uses fewer tokens**
 - The orchestrator sees the photos of a search in one overview picture. Many single pictures filled its chat, and then the whole chat was read again at full price.
 - The orchestrator goes on from a summary at about 300,000 tokens instead of close to a million. It still gets your last messages word for word, and what is settled about the game is kept in full.
@@ -15,6 +17,7 @@
 - Answers of Vertex Forge reach agents without empty layout and repeated names, which is about a quarter less text.
 
 **Fixed**
+- Agents handed work in with tests left out, because the orchestrator told them that a run stops at 150 steps. Long tasks have been going on by themselves since beta 2, and now the orchestrator and the agents know that.
 - When an agent started a test with several players, the new Studio windows could flicker over your other windows and hold on to the keyboard. They now go behind as soon as they show up.
 
 ## 0.1.0 beta 8, 31 December 2026

@@ -42,6 +42,7 @@ import { readPlace } from './place.ts';
 import { placeScript, placeWork, slotOf, withAssets, withModels, withTestSaves, type Stands, type TestSaves } from './testplace.ts';
 import { complete, handed, look, MAX_SHOTS, pairs, settle, viewOf } from './looking.ts';
 import { checkScreen, type Device, DEVICES, leaveDevice, switchDevice } from './devices.ts';
+import { type HandedSound, type HeardSound, isSound, keyOf, make as makeSound, type Picked, recipe as soundRecipe, saysOf, SOUND_IDS, soundIds, SOUNDING, SOUNDS, sounds, soundTool } from './sounds.ts';
 import { ANIM_IDS, ANIMATING, animationIds, animations, ANIMS, animationProject, isAnim, strip, STRIP_AWAY, STRIP_VIEW } from './animation.ts';
 import { storeCheck, storeFinds, storePage, storeTools, WITH_STORE } from './store.ts';
 import { MAX_SECONDS, MAX_VIDEOS, record as recordVideo } from './video.ts';
@@ -399,7 +400,7 @@ export class Engine extends EventEmitter {
       game, leadOn: (({ provider, model }) => ({ provider, model }))(this.now(this.settings.get().ai.orchestrator, 'orchestrator')), leadBusy: this.lead.has(gameId), unread: this.lead.has(gameId) || this.leadSignedOut.has(gameId) || this.rest.leads.includes(gameId) ? 0 : this.unread(gameId).filter((u) => u.owner).length, leadSince: this.leadSince.get(gameId) ?? null, leadText: this.leadText.get(gameId) ?? '', leadLine: this.leadLine.get(gameId) ?? null, maxAgents: this.settings.get().maxAgents, idle: this.idleAgents(), now, paused: this.rest.pauses.filter((p) => p.until > now && (!p.money || this.d.key?.() === 'only')).map((p) => { const at: Ai = { provider: p.provider, model: p.only ?? '', effort: '' }, by = this.now(at, 'orchestrator'); return this.onKey(at) ? { ...p, key: true } : by === at ? p : { ...p, by: by.provider, stay: this.staying(p) }; }), studio: this.d.desk?.state() ?? { using: null, waiting: [] },
       messages: db.all('SELECT * FROM (SELECT * FROM messages WHERE game_id=? ORDER BY id DESC LIMIT 300) ORDER BY id', gameId),
       tasks: db.all<Task>('SELECT * FROM tasks WHERE game_id=? ORDER BY id', gameId).map((t) => ({ ...t, agent: this.maker(t).name, busy: this.live.has(t.id), since: this.live.get(t.id)?.since ?? null })),
-      together: this.together(gameId), reviews: db.all('SELECT r.* FROM reviews r JOIN tasks t ON t.id=r.task_id WHERE t.game_id=? ORDER BY r.id', gameId),
+      together: this.together(gameId), reviews: db.all<Review>('SELECT r.* FROM reviews r JOIN tasks t ON t.id=r.task_id WHERE t.game_id=? ORDER BY r.id', gameId).map((r) => r.sounds ? { ...r, sounds: 'yes' } : r),
       questions: db.all('SELECT * FROM questions WHERE game_id=? ORDER BY id', gameId),
       decisions: this.rules.list(gameId), cleaned: this.rules.cleaned(gameId),
     };
@@ -992,7 +993,7 @@ export class Engine extends EventEmitter {
 
     const run = { submitted: false, already: '', cannot: '', lastSaid: '', didAnything: false, startedAt: Date.now() }, brief = t.role === 'scripter' && this.settings.get().brief, studio = t.role === 'scripter' ? this.studioTools(t, who.name) : []; let tooLong = 0, untagged = 0;
     const handle = this.run(provider, {
-      cwd: dir, prompt: this.withPhotos(t, prompt + moved), window: t.role === 'modeler' ? LONG_MODEL : LONG, resume: resume ?? undefined, system: `${WORKER[t.role]}${t.role === 'modeler' ? MODELING[inBlender ? 'blender' : 'vertex-forge'] + (tab && vfDoesMany(this.vfPath()) ? VF_MANY + (vfLaysPatches(this.vfPath()) ? VF_PATCHES : '') : '') : ''}${who.kind ? `\n\nIn this studio you are the ${who.name}.${who.about ? ` What you are for:\n${who.about}` : ''}` : ''}${t.role === 'scripter' ? `${studio.length ? `${WITH_STUDIO}${ANIMATING}${this.settings.get().store ? WITH_STORE : ''}` : NO_STUDIO}${LUAU}${brief ? BRIEFLY : ''}` : ''}${this.d.draw ? IMAGE_MAKER(t.role, inBlender, this.paints) : ''}`, model, maxTurns: cfg.maxTurns, effort,
+      cwd: dir, prompt: this.withPhotos(t, prompt + moved), window: t.role === 'modeler' ? LONG_MODEL : LONG, resume: resume ?? undefined, system: `${WORKER[t.role]}${t.role === 'modeler' ? MODELING[inBlender ? 'blender' : 'vertex-forge'] + (tab && vfDoesMany(this.vfPath()) ? VF_MANY + (vfLaysPatches(this.vfPath()) ? VF_PATCHES : '') : '') : ''}${who.kind ? `\n\nIn this studio you are the ${who.name}.${who.about ? ` What you are for:\n${who.about}` : ''}` : ''}${t.role === 'scripter' ? `${studio.length ? `${WITH_STUDIO}${ANIMATING}${this.settings.get().store ? WITH_STORE : ''}` : NO_STUDIO}${LUAU}${SOUNDING}${brief ? BRIEFLY : ''}` : ''}${this.d.draw ? IMAGE_MAKER(t.role, inBlender, this.paints) : ''}`, model, maxTurns: cfg.maxTurns, effort,
       files: ['Read', 'Write', 'Edit', 'Glob', 'Grep'], gate: makeGate(dir, { write: true, vfTab: tab, read: this.lookable(t) }), hidden: tab ? hiddenVfTools(this.vfPath()) : undefined,
       mcp: tab ? this.vfServer() : undefined,
       tools: [this.askTool(game.id, t.id), ...this.talkTools(t), ...studio, ...(blender ? blenderTools(blender, dir, join(cfg.dataDir, 'work'), true) : []), ...this.imageTools(t, dir), ...this.paintTool(t, dir), ...bigFiles(game, dir), {
@@ -1012,7 +1013,7 @@ export class Engine extends EventEmitter {
         },
       }, ...(t.role === 'scripter' ? [{
         ...luauTool(dir),
-      }, {
+      }, soundTool(dir, this.soundFolder), {
         name: 'check_map_changes', description: `Reads the files in ${MAPS} the way the app does, and says what is wrong or what they will do. Then look at them with open_studio.`, schema: {},
         run: async () => (await mapChanges(dir)).map((m) => `${m.name}: ${m.about} It ${m.says}.`).join('\n') || `There is nothing in ${MAPS} yet.`,
       }, {
@@ -1539,6 +1540,13 @@ export class Engine extends EventEmitter {
     }
     if (files.some((x) => x.path === ANIM_IDS)) throw new Error(`${ANIM_IDS} belongs to the app. Put it back as it was.`);
     if (files.some((x) => isAnim(x.path) && x.status !== 'D')) { const all = await animations(dir), ids = animationIds(dir); for (const a of all.filter((a) => files.some((x) => x.path === `${ANIMS}/${a.name}.luau`))) checks.push(`Animation ${a.name}: ${a.about} ${a.says}. ${ids[a.name] ? 'It is on Roblox in its old form; after approving, press "Put it on Roblox" on the Roblox page again' : 'After approving, put it on Roblox with one click on the Roblox page; until then it only plays in test copies'}.`); }
+    if (files.some((x) => x.path === SOUND_IDS)) throw new Error(`${SOUND_IDS} belongs to the app. Put it back as it was.`);
+    const heard: HandedSound[] = []; if (files.some((x) => isSound(x.path) && x.status !== 'D')) {
+      const ids = soundIds(dir); for (const s of await sounds(dir, files.filter((x) => isSound(x.path) && x.status !== 'D').map((x) => x.path.slice(SOUNDS.length + 1, -5)))) {
+        await Promise.all(s.takes.map((_, i) => makeSound(this.soundFolder, soundRecipe(s, i + 1)).catch((e) => { throw new Error(`${SOUNDS}/${s.name}.luau, version ${i + 1}: ${e.message}`); }))); heard.push({ name: s.name, about: s.about, loop: s.loop, seconds: s.seconds, takes: s.takes });
+        checks.push(`Sound ${s.name}: ${s.about} ${s.takes.length === 1 ? 'One version' : `${s.takes.length} versions`}, made from code. No agent can hear it. ${ids[s.name]?.asset ? 'It is on Roblox in its old form; after approving, press "Put it on Roblox" on the Roblox page again' : 'After approving, put it on Roblox with one click on the Roblox page; until then it is silent in the game'}.`);
+      }
+    }
     const code = files.filter((x) => x.status !== 'D' && /\.luau?$/i.test(x.path) && !isMap(x.path)).map((x) => readFileSync(join(dir, x.path), 'utf8')).join('\n'); for (const s of storeFinds(db).soundsIn(code)) checks.push(`Sound from the Creator Store: ${s.name}, by ${s.creator}. Listen to it: ${storePage(s.id)}`);
     const players = files.filter((x) => x.path.startsWith(`${PLAYERS}/`) && x.status !== 'D').map((x) => x.path.slice(PLAYERS.length + 1));
     for (const f of players) { if (!/^[^/]+\.json$/.test(f)) throw new Error(`${PLAYERS} is only for test players, one .json file each. Remove ${f}.`); openPlayer(dir, f.slice(0, -5)); }
@@ -1547,7 +1555,7 @@ export class Engine extends EventEmitter {
     const looked = this.faults.get(taskId); if (looked) checks.push(looked.count < 0 ? 'Studio could not look through the map for holes, floating things and flicker' : looked.count ? `Looked through the map for holes, floating things and flicker: ${looked.count} place${looked.count === 1 ? '' : 's'} left that the agent has to explain` : 'Looked through the map for holes, floating things and flicker: none found');
     const pictures = shown(last); if (!pictures.length && noPictures) checks.push(`No before and after pictures: ${noPictures}`);
     if (last?.status === 'pending') db.update('reviews', last.id, { status: 'replaced' });
-    const id = db.run('INSERT INTO reviews(task_id, version, sha, base, summary, details, how_to_check, checks, method, pictures, large, created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)', taskId, version, sha, t.base, summary, details, howToCheck, JSON.stringify(checks), method, JSON.stringify(pictures), large.length ? JSON.stringify(large) : null, Date.now());
+    const id = db.run('INSERT INTO reviews(task_id, version, sha, base, summary, details, how_to_check, checks, method, pictures, large, sounds, created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)', taskId, version, sha, t.base, summary, details, howToCheck, JSON.stringify(checks), method, JSON.stringify(pictures), large.length ? JSON.stringify(large) : null, heard.length ? JSON.stringify(heard) : null, Date.now());
     if (large.length) try { await keepLarge(this.largeDir(id), dir, large); } catch (e) { db.run('DELETE FROM reviews WHERE id=?', id); throw e; }
     this.event(t, 'submit', `Handed in version ${version}`); this.changed(t.game_id);
     return version;
@@ -1718,7 +1726,7 @@ export class Engine extends EventEmitter {
     if (r.status !== 'pending' || t.status !== 'review' || this.live.has(t.id)) throw new UserError('This version is no longer waiting for review');
     return { r, t, game: this.game(t.game_id) };
   }
-  async decide(reviewId: number, action: 'approve' | 'deny' | 'change', note: string, pictures: string[] = [], by: 'owner' | 'orchestrator' = 'owner') {
+  async decide(reviewId: number, action: 'approve' | 'deny' | 'change', note: string, pictures: string[] = [], by: 'owner' | 'orchestrator' = 'owner', /** Which version of each sound. Without one it is the first. */ picks: Record<string, number> = {}) {
     note = note.trim();
     const { t, game } = this.reviewable(reviewId), { db } = this.d;
     if (action === 'change') {
@@ -1746,6 +1754,10 @@ export class Engine extends EventEmitter {
       }
       if (!m.ok) throw new UserError(`Could not add it to the game: ${m.message}`);
       db.update('reviews', reviewId, { status: 'approved', note: note || null });
+      const heard: HandedSound[] = JSON.parse(r.sounds ?? '[]'); if (heard.length) {
+        for (const s of heard) { const n = Object.hasOwn(picks, s.name) ? picks[s.name] : 1; s.picked = Number.isInteger(n) && n > 0 && n <= s.takes.length ? n : 1; } db.update('reviews', reviewId, { sounds: JSON.stringify(heard) });
+        await this.noteSounds(game, Object.fromEntries(heard.map((s) => [s.name, { version: s.picked! }])), `Picked ${heard.map((s) => `${s.name} ${s.picked}`).join(', ')}`).catch((e) => this.event(t, 'problem', `Which sounds you picked could not be written into the game: ${e.message}`));
+      }
       this.setTask(t.id, { status: 'approved', line: 'In the game' }); this.event(t, 'owner', `Approved version ${r.version}`);
       await this.dropBriefSaves(t, game, was).catch((e) => this.event(t, 'problem', `Its test save could not be removed: ${e.message}`));
       await g.dropWorktree(game.path, this.dir(t.id), t.id).catch((e) => this.event(t, 'problem', `Its working copy could not be removed: ${e.message}`));
@@ -1897,6 +1909,25 @@ export class Engine extends EventEmitter {
       const game = this.game(gameId); await keepUp(game); mkdirSync(join(game.path, ANIMS), { recursive: true }); writeFileSync(join(game.path, ANIM_IDS), `${JSON.stringify({ ...animationIds(game.path), [name]: { asset, of: key } }, null, 2)}\n`);
       await g.git(game.path, 'add', '--', ANIM_IDS); await g.git(game.path, 'commit', '-m', `Animation ${name} is on Roblox`, '--', ANIM_IDS); this.changed(gameId);
     });
+  }
+  private get soundFolder() { return join(this.d.cfg.dataDir, 'sounds'); }
+  private async noteSounds(game: Game, what: Record<string, Partial<Picked> & { version: number }>, why: string) {
+    const ids = soundIds(game.path), text = (v: object) => `${JSON.stringify(v, null, 2)}\n`, next = { ...ids, ...Object.fromEntries(Object.entries(what).map(([n, x]) => [n, { ...ids[n], ...x }])) }; if (text(next) === text(ids)) return;
+    mkdirSync(join(game.path, SOUNDS), { recursive: true }); writeFileSync(join(game.path, SOUND_IDS), text(next)); await g.git(game.path, 'add', '--', SOUND_IDS); await g.git(game.path, 'commit', '-m', why, '--', SOUND_IDS);
+  }
+  /** The sounds of one version, ready to be played. */
+  async reviewSounds(reviewId: number): Promise<HeardSound[]> {
+    return Promise.all((JSON.parse(this.review(reviewId).sounds ?? '[]') as HandedSound[]).map(async (s) => ({ name: s.name, about: s.about, loop: s.loop, picked: s.picked ?? null, takes: await Promise.all(s.takes.map(async (x, i) => { const m = await makeSound(this.soundFolder, soundRecipe(s, i + 1)); return { about: x.about, key: m.key, seconds: m.seconds, bars: m.bars, says: saysOf(s, m.seconds) }; })) })));
+  }
+  /** The approved sounds of a game as the owner picked them, and which are on Roblox like that. */
+  async soundList(gameId: number) {
+    const { path } = this.game(gameId), ids = soundIds(path); return Promise.all((await sounds(path)).map(async (s) => { const r = soundRecipe(s, ids[s.name]?.version ?? 1), m = await makeSound(this.soundFolder, r), id = ids[s.name]; return { name: s.name, about: s.about, says: saysOf(s, m.seconds), loop: s.loop, seconds: m.seconds, bars: m.bars, key: m.key, asset: id?.asset ?? null, state: !id?.asset ? 'new' as const : id.of === keyOf(r) ? 'on' as const : 'changed' as const }; }));
+  }
+  async soundFile(gameId: number, name: string): Promise<{ file: string; key: string; about: string }> {
+    const { path } = this.game(gameId), [s] = await sounds(path, [name]); if (!s) throw new Error('That sound is not in the game any more'); const { file, key } = await makeSound(this.soundFolder, soundRecipe(s, soundIds(path)[name]?.version ?? 1)); return { file, key, about: s.about };
+  }
+  soundSent(gameId: number, name: string, asset: string, key: string) {
+    return this.locked(gameId, async () => { const game = this.game(gameId); await keepUp(game); await this.noteSounds(game, { [name]: { version: soundIds(game.path)[name]?.version ?? 1, asset, of: key } }, `Sound ${name} is on Roblox`); this.changed(gameId); });
   }
   /** One version to try in Studio, with test data where the game uses datastores. A game whose map is not in its files is tried in a copy of the place saved next to them, which `script` turns into this version. */
   async tryVersion(reviewId: number, player?: string): Promise<{ path: string; script?: string; saves: boolean; map: 'files' | 'copy' | 'none'; saved?: number; file: string; online?: true; why?: string }> {
@@ -2060,7 +2091,7 @@ export function describe(tool: string, i: any, dir: string): string {
     case 'open_studio': return i.before ? 'Asking for Studio, to see the game as it is now' : 'Asking for Studio'; case 'close_studio': return 'Done with Studio'; case 'studio_book': return i.minutes ? `Booking Studio for ${i.minutes} minutes` : 'Studio is no longer booked'; case 'studio_play': return i.on ? 'Playing the game in Studio' : 'Stopped playing in Studio';
     case 'studio_find_faults': return 'Looking for faults in the map'; case 'studio_drive': return 'Letting a car drive the route'; case 'studio_output': return 'Reading the output in Studio'; case 'studio_look': return 'Looking at the game in Studio'; case 'studio_find': case 'studio_inspect': return 'Looking through the game in Studio';
     case 'studio_video': return `Recording a video for you: ${i.name ?? ''}`; case 'studio_device': return `Trying it on a ${i.device ?? 'phone'}`; case 'studio_check_screen': return 'Checking the screen';
-    case 'studio_animation': return `Looking at the animation ${i.name ?? ''}`; case 'store_search': return `Searching the Creator Store for ${i.query ?? ''}`; case 'store_look': return 'Looking at something from the Creator Store';
+    case 'studio_animation': return `Looking at the animation ${i.name ?? ''}`; case 'make_sound': return i.name ? `Making the sound ${i.name}` : 'Reading how sounds are made'; case 'store_search': return `Searching the Creator Store for ${i.query ?? ''}`; case 'store_look': return 'Looking at something from the Creator Store';
     case 'studio_play_together': return `Playing with ${i.players ?? 2} players in Studio`; case 'studio_player': return `Playing as Player${i.player ?? 1}`; case 'studio_rejoin': return i.back ? `Player${i.player ?? 1} comes back` : `Player${i.player ?? 1} leaves the game`; case 'studio_run': return 'Checking a value in Studio'; case 'studio_picture': case 'studio_screenshot': return `Taking a picture for you: ${i.name ?? ''}`; case 'studio_measure': return 'Measuring in the map'; case 'studio_wait_loaded': return 'Waiting for the game to load'; case 'studio_walk': return 'Walking around in Studio'; case 'studio_keys': case 'studio_mouse': return 'Trying the controls in Studio';
     case 'Read': return `Reading ${file(i.file_path)}`;
     case 'Write': return `Writing ${file(i.file_path)}`;
@@ -2102,7 +2133,7 @@ interface Joined { files: string[]; by: string[]; tasks: number[] }
 interface Passed { sha: string; base: string; version: number; report: string }
 const OVERLAPPED = 'Overlapped with newer approved work', MOST_DIFF = 20_000;
 /** Half of one and half of the other would be a broken save, map, animation or model. */
-const isWhole = (f: string) => f.startsWith(`${PLAYERS}/`) || isMap(f) || isAnim(f) || isPartsFile(f) || /\.(vforge|blend|glb|gltf|fbx|png|jpe?g|rbxmx?|rbxlx?)$/i.test(f), NEWER = '[App] The game has something newer.';
+const isWhole = (f: string) => f.startsWith(`${PLAYERS}/`) || isMap(f) || isAnim(f) || isSound(f) || isPartsFile(f) || /\.(vforge|blend|glb|gltf|fbx|png|jpe?g|rbxmx?|rbxlx?)$/i.test(f), NEWER = '[App] The game has something newer.';
 const from = (j: Joined) => j.by.length ? ` (${j.by.map((x) => `"${x}"`).join(', ')})` : '', short = (l: string[]) => l.length > 4 ? `${l.slice(0, 4).join(', ')} and ${l.length - 4} more` : l.join(', ');
 const isNote = (f: string) => /\.(md|txt)$/i.test(f), onlyNotes = (r: Review) => !!r.joined && (JSON.parse(r.joined) as Joined).files.every(isNote);
 interface SavedChange { id: number; store: string; key: string; scope: string; /** The whole entry as it was, as JSON. */ old: string; revision: string }

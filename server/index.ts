@@ -68,7 +68,7 @@ const engine = new Engine({ key: () => accounts.claude.keyUse(), forge: forgeUpd
 const notes = gameNotes({ db, folder: (id) => engine.game(id).path, entry: (id, what, change) => onRoblox.entry(id, what, change), write: (id, what, was, value) => onRoblox.write(id, what, was, value), me: () => onRoblox.me(), tell: (id, text) => engine.chat(id, text) });
 const feedback = gameFeedback({ db, folder: (id) => engine.game(id).path, keys: (id, box, most) => onRoblox.keys(id, box, most), entry: (id, what, change) => onRoblox.entry(id, what, change), write: (id, what, was, value) => onRoblox.write(id, what, was, value), names: (ids) => onRoblox.names(ids), me: () => onRoblox.me() });
 
-const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.glb': 'model/gltf-binary', '.mp4': 'video/mp4' };
+const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.glb': 'model/gltf-binary', '.mp4': 'video/mp4', '.wav': 'audio/wav' };
 const json = (res: ServerResponse, code: number, v: unknown) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(v)); };
 async function body(req: IncomingMessage): Promise<any> {
   if (!/^application\/json/.test(req.headers['content-type'] ?? '')) throw new UserError('Expected JSON');
@@ -97,7 +97,7 @@ const studioSync = studio({ cfg, db, get rojo() { return made3d.rojo(); }, port:
 const ahead = preload({ desk, rojo: () => made3d.rojo(), dataDir: cfg.dataDir, on: () => engine.settings.get().addModels, games: () => db.all<{ id: number; name: string }>('SELECT id, name FROM games ORDER BY id DESC'), missing: (id) => studioSync.missing(id), connected: (id) => studioSync.open(id), changed: () => send('studio', {}) });
 /** When Studio was last told to open a game's online place, so a second click does not open it twice. */
 const opening = new Map<number, number>();
-const onRoblox = roblox({ db, dataDir: cfg.dataDir, build: (id) => engine.testPlace(id), untouched: (g) => studioSync.untouched(g), animations: { list: (id) => engine.animationList(id), file: (id, name) => engine.animationFile(id, name), sent: (id, name, asset, key) => engine.animationSent(id, name, asset, key) }, changed: () => send('roblox', {}) });
+const onRoblox = roblox({ db, dataDir: cfg.dataDir, build: (id) => engine.testPlace(id), untouched: (g) => studioSync.untouched(g), animations: { list: (id) => engine.animationList(id), file: (id, name) => engine.animationFile(id, name), sent: (id, name, asset, key) => engine.animationSent(id, name, asset, key) }, sounds: { list: (id) => engine.soundList(id), file: (id, name) => engine.soundFile(id, name), sent: (id, name, asset, key) => engine.soundSent(id, name, asset, key) }, changed: () => send('roblox', {}) });
 /** An older Claude Code runs the newest models but does not list them. */
 const withCurrent = (l: Model[]) => [...CLAUDE_MODELS.map((m) => l.find((x) => x.id === m.id) ?? m), ...l.filter((x) => !CLAUDE_MODELS.some((m) => m.id === x.id))];
 let codexList: Model[] = [], claudeList = CLAUDE_MODELS;
@@ -267,10 +267,10 @@ const routes: [string, RegExp, Handler][] = [
   }],
   ['GET', /^\/api\/roblox-owners$/, (_q, _r, _i, url) => onRoblox.owners(url.searchParams.has('fresh')).catch((e) => { throw new UserError(e.message); })],
   ['GET', /^\/api\/game-icons$/, () => onRoblox.icons()],
-  ['POST', /^\/api\/games\/(\d+)\/roblox\/(link|unlink|save|push|picture|made|owner|animate)$/, async (q, _r, id, url) => {
+  ['POST', /^\/api\/games\/(\d+)\/roblox\/(link|unlink|save|push|picture|made|owner|animate|sounds)$/, async (q, _r, id, url) => {
     const b = await body(q); try {
       switch (url.pathname.split('/').pop()) {
-        case 'link': await onRoblox.link(id, text(b.link)); break; case 'unlink': onRoblox.unlink(id); planned.cancel(id); break; case 'animate': onRoblox.animate(id, text(b.name)); break; case 'owner': await onRoblox.owner(id, Number.isSafeInteger(b.group) ? b.group : null); break; case 'save': onRoblox.save(id, b); break; case 'push': void (b.saved === true ? onRoblox.pushSaved(id) : onRoblox.push(id, b.replace === true)); break;
+        case 'link': await onRoblox.link(id, text(b.link)); break; case 'unlink': onRoblox.unlink(id); planned.cancel(id); break; case 'animate': onRoblox.animate(id, text(b.name)); break; case 'sounds': onRoblox.sound(id, Array.isArray(b.names) ? b.names.slice(0, 300).map(text) : []); break; case 'owner': await onRoblox.owner(id, Number.isSafeInteger(b.group) ? b.group : null); break; case 'save': onRoblox.save(id, b); break; case 'push': void (b.saved === true ? onRoblox.pushSaved(id) : onRoblox.push(id, b.replace === true)); break;
         case 'made': onRoblox.putAway(id, Array.isArray(b.names) ? b.names.map(text) : [], b.away === true); break;
         case 'picture': return b.made !== undefined ? onRoblox.addMade(id, text(b.made), b.square === true) : onRoblox.addArt(id, text(b.path), b.square === true);
       } return {};
@@ -313,6 +313,7 @@ const routes: [string, RegExp, Handler][] = [
   ['GET', /^\/api\/reviews\/(\d+)\/files$/, (_q, _r, id) => engine.reviewFiles(id)],
   ['GET', /^\/api\/games\/(\d+)\/test-players$/, (_q, _r, id) => engine.gamePlayers(id)],
   ['GET', /^\/api\/reviews\/(\d+)\/test-players$/, (_q, _r, id) => engine.testPlayers(id)],
+  ['GET', /^\/api\/reviews\/(\d+)\/sounds$/, (_q, _r, id) => engine.reviewSounds(id)],
   ['GET', /^\/api\/reviews\/(\d+)\/world$/, (_q, _r, id) => engine.reviewWorld(id)],
   ['GET', /^\/api\/reviews\/(\d+)\/blob$/, (_q, res, id, url) => {
     const path = url.searchParams.get('path') ?? '', type = TYPES[extname(path).toLowerCase()];
@@ -323,7 +324,7 @@ const routes: [string, RegExp, Handler][] = [
   ['POST', /^\/api\/reviews\/(\d+)\/decide$/, async (q, _r, id) => {
     const b = await body(q); if (!['approve', 'deny', 'change'].includes(b.action)) throw new UserError('Unknown decision');
     const pictures = b.pictures ?? []; if (!Array.isArray(pictures) || !pictures.every((p: unknown) => typeof p === 'string')) throw new UserError('Unknown pictures');
-    return engine.decide(id, b.action, String(b.note ?? ''), pictures);
+    return engine.decide(id, b.action, String(b.note ?? ''), pictures, 'owner', b.sounds && typeof b.sounds === 'object' ? b.sounds : {});
   }],
   ['GET', /^\/api\/trends$/, (_q, _r, _i, url) => charts.charts(url.searchParams.has('refresh')).catch((e) => { throw new UserError(`Could not load Roblox's charts: ${e.message}`); })],
   ['GET', /^\/api\/trends\/history$/, (_q, _r, _i, url) => wrapAsync(async () => charts.history((url.searchParams.get('ids') ?? '').split(',').map(Number), Number(url.searchParams.get('hours')), Number(url.searchParams.get('step'))))],
@@ -345,6 +346,7 @@ const server = createServer(async (req, res) => {
       }
       return json(res, 404, { error: 'Not found' });
     }
+    if (/^\/sounds\/[0-9a-f]{16}\.wav$/.test(url.pathname)) return file(res, join(cfg.dataDir, 'sounds'), url.pathname.slice(8), 'max-age=86400');
     if (url.pathname.startsWith('/shots/')) return file(res, join(cfg.dataDir, 'shots'), url.pathname.slice(7), 'max-age=86400', req.headers.range);
     const pasted = url.pathname.match(/^\/pasted\/(\d+)\/([\w.-]+)$/); if (pasted) return file(res, engine.pictureDir(Number(pasted[1])), pasted[2], 'max-age=86400');
     const pic = url.pathname.match(/^\/styles\/([a-z0-9-]+)\/([\w.-]+)$/);
