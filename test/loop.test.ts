@@ -878,6 +878,22 @@ test('a pause also holds work that is with the Reviewer, and resuming goes on wi
   x.engine.setSettings({ review: true }); slow = true; const c = x.add(id, 'C'); await wait(() => checks() === 5 && t(c).status === 'checking'); await tool('pause_agents', { ids: [c] }); x.db.update('tasks', c, { inbox: '["Make it blue"]' }); await wait(() => !x.engine.busy()); const n = makes(); x.engine.setSettings({ review: false }); await tool('resume_agents', { ids: [c] }); await wait(() => makes() === n + 1); assert.match(x.runs.at(-1)!.prompt, /Make it blue/); await x.until(c, 'review');
 });
 
+test('a message to an agent whose check is paused does not lose the version it handed in', async () => {
+  let slow = true, way = 'submit'; const x = setup(async (o, use, stopped) => {
+    if (o.system.includes('You are the Reviewer')) { if (slow) return void await stopped; await use('finish_check', { ok: true, report: 'Checked', fixes: '' }); }
+    else if (o.tools.some((t) => t.name === 'submit_for_review')) { if (way === 'nothing') return o.onEvent({ kind: 'text', text: 'It is handed in already' } as any); write(o, `${basename(o.cwd)}.txt`, String(Math.random())); if (way === 'submit') await use('submit_for_review', SUB); } }, { review: true });
+  const game = await x.engine.createGame('Kept'), id = game.id; x.engine.chat(id, 'hi'); const tool = async (n: string, a: any = {}) => String(await x.runs[0].tools.find((t) => t.name === n)!.run(a)), t = (n: number) => x.engine.task(n), wait = async (f: () => unknown) => { for (let i = 0; i < 300 && !f(); i++) await new Promise((r) => setTimeout(r, 20)); assert.ok(f()); }, checks = () => x.runs.filter((r) => /You are the Reviewer/.test(r.system)).length;
+  const held = async (name: string) => { slow = true; way = 'submit'; const n = checks(), a = x.add(id, name); await wait(() => checks() === n + 1 && t(a).status === 'checking'); await tool('pause_agents', { ids: [a] }); await wait(() => !x.engine.busy() && !(x.engine as any).starting.has(a)); slow = false; return a; };
+  // It has nothing to change: the same version is checked.
+  const a = await held('A'); await assert.rejects(tool('restart_check', { id: a }), /Resume the task/); way = 'nothing'; assert.match(await tool('message_agent', { id: a, text: 'Keep it small' }), /version 1 gets checked after all/); await x.until(a, 'review'); assert.deepEqual([x.pending(a).version, x.pending(a).report, t(a).error, checks()], [1, 'Checked', null, 2]);
+  // Stopped or failed in between, as an older app left it: the check can still start.
+  for (const status of ['stopped', 'failed']) { const b = await held(status); x.db.update('tasks', b, { status, line: 'Stopped', error: status === 'failed' ? 'It ended' : null }); const n = checks(); assert.match(await tool('restart_check', { id: b }), /starts again/); await x.until(b, 'review'); assert.deepEqual([x.pending(b).version, t(b).error, checks()], [1, null, n + 1]); }
+  // It changed something without handing it in: that is no finished version.
+  const c = await held('C'); way = 'half'; await tool('message_agent', { id: c, text: 'Make it blue' }); await x.until(c, 'failed'); await assert.rejects(tool('restart_check', { id: c }), /changed files after version 1/); way = 'submit'; await tool('message_agent', { id: c, text: 'Hand it in' }); await x.until(c, 'review'); assert.equal(x.pending(c).version, 2);
+  // With the Reviewer off, it goes to the owner.
+  const d = await held('D'); x.engine.setSettings({ review: false }); way = 'nothing'; await tool('message_agent', { id: d, text: 'Hello' }); await x.until(d, 'review'); assert.equal(x.pending(d).version, 1);
+});
+
 test('settings from before thinking time was added keep the owner\'s choices and give the Modeler the stronger model', async () => {
   const x = setup(async () => {}), db = (x.engine as any).d.db, old = { maxAgents: 4, setupDone: true, ai: { orchestrator: { provider: 'claude', model: 'haiku' }, scripter: { provider: 'codex', model: 'gpt-x' }, modeler: { provider: 'claude', model: 'sonnet' } } };
   db.run(`INSERT INTO settings(key, value) VALUES('app', ?)`, JSON.stringify(old)); const s = openSettings(db, x.cfg).get();

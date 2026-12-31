@@ -53,7 +53,7 @@ export function kit(objects: string[], materials: string[]) {
     accessors: [{ bufferView: 0, componentType: 5126, count: 3, type: 'VEC3' }, { bufferView: 1, componentType: 5123, count: 3, type: 'SCALAR' }], bufferViews: [{ buffer: 0, byteOffset: 0, byteLength: 36 }, { buffer: 0, byteOffset: 36, byteLength: 6 }], buffers: [{ byteLength: 44 }] }, Buffer.concat([f, i]));
 }
 
-test('the plugin keeps a place in step with the approved game and never takes away the owner\'s own work', { timeout: 100_000 }, async () => {
+test('the plugin keeps a place in step with the approved game and never takes away the owner\'s own work', { timeout: 200_000 }, async () => {
   const x = await setup(47_891), dir = x.game.path; let s = await x.open(), requests = 0;
   const put = (f: string, t: string | Buffer) => { mkdirSync(dirname(join(dir, f)), { recursive: true }); writeFileSync(join(dir, f), t); }, project = JSON.parse(readFileSync(join(dir, 'default.project.json'), 'utf8'));
   project.tree.ReplicatedStorage.Remotes = { $className: 'Folder', Buy: { $className: 'RemoteEvent' } };

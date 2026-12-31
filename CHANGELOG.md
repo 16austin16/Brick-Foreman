@@ -1,5 +1,9 @@
 # What's new
 
+## Next version
+
+- Fixed: when a check was paused and its agent then got a message, the task failed and its version could not be checked any more. Now that version goes to the Reviewer after all.
+
 ## 0.1.0 beta 5, 30 December 2026
 
 **New**

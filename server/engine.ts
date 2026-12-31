@@ -567,8 +567,8 @@ export class Engine extends EventEmitter {
           for (const t of all) if (t.status === 'checking') this.holdCheck(t.id); else this.stop(t.id, 'orchestrator'); const of = (s: string) => all.filter((t) => t.status === s).map((t) => t.id).join(', ');
           return `Paused: ${of('running') || 'none that worked'}${of('queued') ? `. Held, before they started or went on: ${of('queued')}` : ''}${of('checking') ? `. Were with the Reviewer, whose check starts again when they are resumed: ${of('checking')}` : ''}. Give these numbers to resume_agents when the owner wants them to go on.`;
         } },
-      { name: 'restart_check', description: 'Have the Reviewer check a handed-in version again from the start, when its check hangs, or when a version waits for the owner although its check was not finished and the owner wants it checked. A check takes about 2 minutes, a big one up to 20. One that is silent for 10 minutes starts again by itself, so this is seldom needed.', schema: { id: z.number().int() },
-        run: ({ id }: any) => { mine(id); this.recheck(id); return `The check of task ${id} starts again.`; } },
+      { name: 'restart_check', description: 'Have the Reviewer check a handed-in version again from the start, when its check hangs, or when a version waits for the owner although its check was not finished and the owner wants it checked, or when a stopped or failed task still has a version that nobody checked. A check takes about 2 minutes, a big one up to 20. One that is silent for 10 minutes starts again by itself, so this is seldom needed.', schema: { id: z.number().int() },
+        run: async ({ id }: any) => { mine(id); await this.recheck(id); return `The check of task ${id} starts again.`; } },
       { name: 'resume_agents', description: 'Let stopped or failed tasks go on where they were, when the owner wants that.', schema: { ids: ids.min(1) },
         run: ({ ids: want }) => { const out = (want as number[]).map((id) => { mine(id); try { this.resume(id); return `${id} goes on`; } catch (e: any) { return `${id}: ${e.message}`; } }); return out.join('\n'); } },
       ...(this.d.remind ? [{ name: 'set_reminder', description: "Remind the owner of something at a time, for example before a deadline they told you. They get a Windows notification, a line at the top of the app and a message in this chat. It shows only while the app is open; one that was missed shows when the app opens again. The owner sees what is set next to the chat. If you are not sure what time it is now, look with list_reminders first.", schema: { text: z.string().min(1).max(300).describe('What the owner reads then, understandable without this chat'), at: z.string().optional().describe("When, on this PC's clock, as 2027-01-02 17:00"), in_minutes: z.number().int().min(1).max(525_600).optional().describe('Instead of at: so many minutes from now') },
@@ -587,7 +587,7 @@ export class Engine extends EventEmitter {
         run: ({ id }) => { const t = mine(id); return JSON.stringify({ title: t.title, agent: t.kind ?? t.role, status: t.status, brief: t.brief, error: t.error,
           versions: db.all<Review>('SELECT * FROM reviews WHERE task_id=? ORDER BY id', id).map((r) => ({ version: r.version, status: r.status, summary: r.summary, details: r.details || undefined, ownerNote: r.note, makersNotes: r.method })) }, null, 1); } },
       { name: 'message_agent', description: 'Send a message to the agent of a task that is running, stopped or failed.', schema: { id: z.number().int(), text: z.string() },
-        run: ({ id, text }) => { const t = mine(id); if (!['running', 'stopped', 'failed', 'queued'].includes(t.status)) throw new Error(`Task ${id} is ${t.status}.`); this.message(id, text, 'orchestrator'); return 'Sent.'; } },
+        run: ({ id, text }) => { const t = mine(id); if (!['running', 'stopped', 'failed', 'queued'].includes(t.status)) throw new Error(`Task ${id} is ${t.status}.`); this.message(id, text, 'orchestrator'); return t.status === 'stopped' && t.line === HELD ? `Sent. Its agent reads it first. When it changes nothing, version ${this.latest(id).version} gets checked after all.` : 'Sent.'; } },
       { name: 'request_change', description: 'Send work that waits in Review back to its agent with what should change, when the owner asks you to, or when you know of a mistake in it that the owner would not want to approve. The version leaves the owner\'s Review page and comes back as a new one. Tell the owner in the chat that you did it and why. Approving and denying stay with the owner.', schema: { id: z.number().int(), change: z.string().min(1).max(8000).describe('What should change, complete: the agent sees only this and what it already knows') },
         run: async ({ id, change }) => { const t = mine(id), r = db.get<Review>(`SELECT * FROM reviews WHERE task_id=? AND status='pending' ORDER BY id DESC LIMIT 1`, id); if (t.status !== 'review' || !r) throw new Error(`Task ${id} is ${t.status}, so nothing of it waits in Review.${['running', 'stopped', 'failed', 'queued'].includes(t.status) ? ' Use message_agent.' : t.status === 'checking' ? ' The Reviewer is still checking it.' : ''}`); await this.decide(r.id, 'change', change, [], 'orchestrator'); return `Sent back. Version ${r.version} no longer waits for the owner.`; } },
       { name: 'cancel_task', description: 'Cancel a task that has not been approved, for example because it is no longer needed. Its work is put aside.', schema: { id: z.number().int(), reason: z.string() },
@@ -957,6 +957,8 @@ export class Engine extends EventEmitter {
       // With new steps it goes on in the same Studio window, or a long test would start over.
       const kept = more && !this.moving.has(t.id) && this.task(t.id).status === 'running' && !!this.d.desk?.holds(t.id); if (!kept) await letGo(); await blender?.close();
       if (tab) await this.d.vf.closeTab(tab, this.sourceFile(t.id)).catch((e) => this.event(t, 'problem', `Could not put its Vertex Forge tab away: ${e.message}`));
+      // A pause can cut off a check. When its agent is then only written to, and changes nothing, that version still counts.
+      const still = run.submitted || run.already || run.cannot || r.error || r.stopped ? null : await this.stillThere(t.id).catch(() => null);
       const now = this.task(t.id), waiting = db.get(`SELECT id FROM questions WHERE task_id=? AND answer IS NULL`, t.id);
       if (r.limit) { this.usedUp(provider, r.limit); if (run.submitted || run.already || run.cannot || waiting) r.error = undefined; } // what it finished before that counts
       if (run.submitted) this.more.delete(t.id); const onward = more && !waiting;
@@ -979,6 +981,7 @@ export class Engine extends EventEmitter {
         else if (run.already) { Object.assign(f, { status: 'unneeded', line: run.already, error: null }); this.event(t, 'submit', 'Nothing had to change'); await this.locked(game.id, () => g.dropWorktree(game.path, dir, t.id)).catch((e) => this.event(t, 'problem', `Its working copy could not be removed: ${e.message}`)); }
         else if (run.submitted) Object.assign(f, this.settings.get().review ? { status: 'checking', line: 'The Reviewer is about to look at it' } : { status: 'review', line: 'Ready for your review' });
         else if (run.cannot) { Object.assign(f, { status: 'stopped', line: `Could not do it: ${run.cannot}`, error: null }); this.event(t, 'problem', `Stopped, because it cannot do this: ${run.cannot}`); }
+        else if (still) { const checked = !!still.report || !this.settings.get().review; Object.assign(f, checked ? { status: 'review', line: 'Ready for your review' } : { status: 'checking', line: 'The Reviewer is about to look at it' }); this.event(t, 'step', `Changed nothing since version ${still.version}, so that one ${checked ? 'waits for you' : 'goes to the Reviewer'}`); }
         else { const said = run.lastSaid.replace(/\s+/g, ' ').trim(), last = said.length > 400 ? `${said.slice(0, 400)}...` : said; Object.assign(f, { status: 'failed', error: `The agent ended without handing anything in.${last ? ` The last thing it said: "${last}"` : ''} Resume it or send it a message.`, line: last ? `Handed nothing in. It said: ${last}` : 'Ended without handing anything in' }); }
       }
       if (kept && !goes) await letGo();
@@ -1232,6 +1235,12 @@ export class Engine extends EventEmitter {
   }
   // ---------------------------------------------------------------- reviewer
   private latest(taskId: number) { return this.d.db.get<Review>('SELECT * FROM reviews WHERE task_id=? ORDER BY id DESC LIMIT 1', taskId)!; }
+  /** The version it handed in that nobody decided on yet, if its files are still exactly that. */
+  private async stillThere(taskId: number): Promise<Review | null> {
+    const r = this.latest(taskId), dir = this.dir(taskId); if (r?.status !== 'pending' || !existsSync(dir)) return null;
+    if (await g.head(dir) !== r.sha || (await g.git(dir, 'status', '--porcelain')).trim()) return null;
+    const large = await largeWork(this.game(this.task(taskId).game_id), dir); return !large.length || JSON.stringify(large) === (r.large ?? '') ? r : null;
+  }
   private toOwner(taskId: number, report: string) {
     const r = this.latest(taskId); if (r) this.d.db.update('reviews', r.id, { report });
     this.setTask(taskId, { status: 'review', line: 'Ready for your review' }); this.event(this.task(taskId), 'reviewer', report);
@@ -1259,12 +1268,15 @@ export class Engine extends EventEmitter {
     });
   }
   /** Starts a check that hangs again, or has the Reviewer look at a version that reached the owner without a finished check. */
-  recheck(taskId: number) {
+  async recheck(taskId: number) {
     const t = this.task(taskId), k = this.atCheck.get(taskId); if (!this.settings.get().review) throw new UserError('The Reviewer is turned off in Settings');
     if (t.status === 'checking' && k) { this.event(t, 'orchestrator', 'Had the check started again'); return k.give('again'); }
     if (t.status === 'checking') throw new UserError('Its check waits until the usage is back, and then starts by itself');
-    if (t.status !== 'review' || this.latest(taskId)?.status !== 'pending' || this.live.has(taskId) || this.starting.has(taskId)) throw new UserError(t.status === 'stopped' && t.line === HELD ? 'Its check is paused. Resume the task to go on with it' : 'There is no version of it that the Reviewer could check now');
-    this.event(t, 'orchestrator', 'Sent it to the Reviewer again'); this.setTask(taskId, { status: 'checking', line: 'The Reviewer is about to look at it' }); this.startCheck(taskId);
+    if (t.status === 'stopped' && t.line === HELD) throw new UserError('Its check is paused. Resume the task to go on with it');
+    const r = this.latest(taskId), free = () => !this.live.has(taskId) && !this.starting.has(taskId) && this.task(taskId).status === t.status; if (!['review', 'stopped', 'failed'].includes(t.status) || r?.status !== 'pending' || !free()) throw new UserError('There is no version of it that the Reviewer could check now');
+    if (t.status !== 'review' && !await this.stillThere(taskId)) throw new UserError(`Its agent changed files after version ${r.version}. Have it hand them in, and then they get checked`);
+    if (!free()) throw new UserError('Its agent works on it again. What it hands in gets checked');
+    this.event(t, 'orchestrator', 'Sent it to the Reviewer again'); this.setTask(taskId, { status: 'checking', error: null, line: 'The Reviewer is about to look at it' }); this.startCheck(taskId);
   }
   /** Looks at the version that was just handed in, then passes it on to the owner or returns it to its agent. */
   private async check(taskId: number, k: Look) {
