@@ -44,7 +44,7 @@ export type { ClaudeInfo } from '../../server/claude.ts';
 export interface Account { state: 'checking' | 'in' | 'out' | 'signing-in' | 'unfinished' | 'missing' | 'installing'; percent: number | null; error: string }
 
 /** What the server tells the page about. */
-const KINDS = ['auth', 'roblox', 'settings', 'usage', 'library', 'import', 'shares', 'studio', 'programs', 'poweroff', 'admin', 'change', 'event', 'delta', 'reminders'] as const;
+const KINDS = ['auth', 'roblox', 'settings', 'usage', 'library', 'import', 'shares', 'studio', 'programs', 'poweroff', 'updating', 'admin', 'change', 'event', 'delta', 'reminders'] as const;
 type Listener = (kind: typeof KINDS[number] | 'open' | 'lost', v: any) => void;
 const listeners = new Set<Listener>();
 let source: EventSource | null = null;
@@ -87,5 +87,6 @@ export const deskOf = (s: State, id: number) => s.studio.using.some((u) => u.tas
 export const statusOf = (t: LiveTask) => STATUS[t.busy && t.status !== 'checking' ? 'running' : t.status];
 export const STATUS: Record<string, string> = { queued: 'Up next', running: 'Working', checking: 'Being checked', waiting: 'Needs your answer', review: 'Ready for review', approved: 'Approved', undone: 'Undone', denied: 'Denied', unneeded: 'Already done', stopped: 'Stopped', failed: 'Hit a problem' };
 export type { ShareInfo };
+export type { Updating } from '../../server/updating.ts';
 export type { Release, Releases } from '../../server/releases.ts';
 export type { PowerOff } from '../../server/poweroff.ts';

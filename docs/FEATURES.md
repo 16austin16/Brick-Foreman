@@ -54,6 +54,6 @@ New here? Start with the [tutorial](TUTORIAL.md).
 
 ## Updates
 
-The app looks for a new version when it starts and every few hours. It downloads it by itself, checks it against the checksum GitHub lists, and installs it when you close the app. You can also press **Restart now**. If agents are working, it asks before it stops them. **Settings**, **About** shows your version and has a **Check now** button. [What's new](../CHANGELOG.md) lists the changes in each version.
+The app looks for a new version when it starts and every few hours. It downloads it by itself, checks it against the checksum GitHub lists, and installs it when you close the app. Or press **Update now**: your agents finish their step and pause, a window shows while it installs, and the app opens again, where they go on by themselves. **Settings**, **About** shows your version and has a **Check now** button. [What's new](../CHANGELOG.md) lists the changes in each version.
 
 Your games, chats and settings are in a `Brick Foreman` folder in your Windows user folder, apart from the program. Updating or uninstalling the app leaves them alone.

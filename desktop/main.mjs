@@ -2,8 +2,8 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, safeStorage, session, shell } from 'electron';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { draw } from './draw.mjs';
 import { data, HOME, installed, NAME, ROOT } from './home.mjs';
 import { rightClick, WORDS } from './menu.mjs';
@@ -13,7 +13,7 @@ const LINKS = [`${REPO}/issues/new/choose`, 'https://github.com/16austin16/Verte
 const CREATOR = 'https://create.roblox.com/dashboard/';
 const KEY = randomBytes(32).toString('hex'); // only this window knows it, so a browser cannot open the app
 const keyFiles = { claude: join(data, 'claude-key.bin'), roblox: join(data, 'roblox-key.bin') }, passFile = join(data, 'share-pass.bin'), answers = new Map();
-/** Closes the app and turns this PC off. */ let leaveFor = null;
+/** Closes the app and turns this PC off. */ let leaveFor = null, /** Closes it to install an update. */ updateNow = null;
 let win = null, server = null, origin = '', quitting = false;
 
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -22,6 +22,8 @@ else {
   app.whenReady().then(start).catch((e) => { dialog.showErrorBox(NAME, `The app could not start.\n\n${e.message}`); app.exit(1); });
 }
 
+/** Stands in the window for the moment between the last agent and the installer. */
+const CLOSING = (next) => `data:text/html;charset=utf-8,${encodeURIComponent(`<!doctype html><title>Updating</title><style>:root{color-scheme:dark light}body{margin:0;height:100vh;display:grid;place-content:center;text-align:center;font:16px "Segoe UI",sans-serif;background:#17191c;color:#e8eaed}p{margin:0;color:#a5acb5}h1{font-size:22px;margin:0 0 8px}@media(prefers-color-scheme:light){body{background:#f1f2f3;color:#1b1e22}p{color:#5b636e}}</style><h1>Updating${next ? ' to' : ''} Brick Foreman ${next.replace(/[^\w.-]/g, '')}</h1><p>${next ? 'This window closes, and another one shows while it installs. Then the app opens again.' : 'This window closes, and the app opens again in a few seconds.'}</p>`)}`;
 function startServer() {
   const log = join(data, 'app.log'); writeFileSync(log, '');
   server = spawn(process.execPath, [join(ROOT, 'server', 'index.ts')], {
@@ -36,6 +38,7 @@ function startServer() {
     server.on('message', (m) => { if (m.port) ok(m.port);
       if (m.keep === 'share') { if (m.saved === null) rmSync(passFile, { force: true }); else if (safeStorage.isEncryptionAvailable()) writeFileSync(passFile, safeStorage.encryptString(m.saved)); }
       if (m.powerOff === true) void leaveFor?.();
+      if (m.updateNow === true) void updateNow?.();
       if (m.note) { if (process.env.GAME_MAKER_NOTED) writeFileSync(process.env.GAME_MAKER_NOTED, JSON.stringify(m.note)); /* for tests */ else { const w = BrowserWindow.getAllWindows()[0], n = new Notification({ title: String(m.note.title), body: String(m.note.body) }); n.on('click', () => { if (!w || w.isDestroyed()) return; if (w.isMinimized()) w.restore(); w.show(); w.focus(); }); n.show(); if (w && !w.isDestroyed() && !w.isFocused()) w.flashFrame(true); } }
       if (typeof m.show === 'string') shell.showItemInFolder(m.show);
       if (typeof m.browse === 'string' && /^(https:\/\/|http:\/\/(127\.0\.0\.1|localhost):)/.test(m.browse)) { if (process.env.GAME_MAKER_BROWSED) writeFileSync(process.env.GAME_MAKER_BROWSED, m.browse); /* for tests */ else shell.openExternal(m.browse); }
@@ -78,9 +81,13 @@ async function start() {
   const near = /^http:\/\/127\.0\.0\.1:\d+\//.exec(process.env.GAME_MAKER_UPDATES ?? '')?.[0];
   const updates = installed ? updater({ version: app.getVersion(), dir: join(data, 'updates'), changed: (now) => { if (!win.isDestroyed()) win.webContents.send('update', now); }, ...(near ? { feed: process.env.GAME_MAKER_UPDATES, start: near } : {}) }) : null;
   if (updates) { setTimeout(() => void updates.check(), near ? 0 : 10_000); setInterval(() => void updates.check(), 4 * 3_600_000); }
-  ipcMain.handle('update', (e) => ours(e) ? updates?.info() ?? { state: 'off', version: app.getVersion(), next: '', percent: null, error: '', news: [] } : null);
+  // A copy built from the source code never downloads anything, but a build that was made while it was open waits beside it (start.mjs puts it in place).
+  const beside = !installed && app.isPackaged ? join(dirname(ROOT), 'next') : '', built = () => { try { return beside ? String(statSync(beside).mtimeMs) : ''; } catch { return ''; } }, local = () => ({ state: built() ? 'ready' : 'off', local: true, version: app.getVersion(), next: built(), percent: null, error: '', news: [] });
+  if (beside) { let last = built(); setInterval(() => { const now = built(); if (now !== last && !quitting && !win.isDestroyed()) { last = now; win.webContents.send('update', local()); } }, 10_000); }
+  ipcMain.handle('update', (e) => ours(e) ? updates?.info() ?? (beside ? local() : null) ?? { state: 'off', version: app.getVersion(), next: '', percent: null, error: '', news: [] } : null);
   ipcMain.handle('check-update', (e) => { if (ours(e)) void updates?.check(); });
-  ipcMain.handle('install-update', (e) => { if (ours(e) && updates?.info().state === 'ready') void leave(true); });
+  // The server lets everybody finish their step first and then says updateNow. A damaged installer shows before anybody is paused for it.
+  ipcMain.handle('install-update', async (e) => { if (ours(e) && (built() || updates?.info().state === 'ready' && await updates.installer()) && server.connected) server.send({ update: true }); });
   let asked = 0;
   ipcMain.handle('save-key', async (e, key, which) => {
     if (!ours(e) || !Object.hasOwn(keyFiles, which)) return 'Not allowed';
@@ -120,14 +127,14 @@ async function start() {
   win.on('focus', () => win.flashFrame(false));
 
   win.on('close', (e) => { if (!quitting) { e.preventDefault(); void leave(false); } });
-  let leaving = false; leaveFor = () => leave(false, true);
-  /** Closes the app. An update that is ready is installed right after, and with again the new version is opened. */
+  let leaving = false; leaveFor = () => leave(false, true); updateNow = () => leave(true);
+  /** Closes the app. An update that is ready is installed right after. With again everybody is paused already; the installer shows its window and opens the new version. */
   async function leave(again, off = false) {
     if (quitting || leaving) return; leaving = true;
-    try { if (!off && !await mayStop()) return; } finally { leaving = false; }
+    try { if (!off && !again && !await mayStop()) return; } finally { leaving = false; }
     quitting = true;
     const b = win.getNormalBounds(); writeFileSync(stateFile, JSON.stringify({ width: b.width, height: b.height, maximized: win.isMaximized() }));
-    win.hide();
+    if (again) void win.loadURL(CLOSING(updates?.info().next ?? '')).catch(() => {}); else win.hide(); // the page has no server from here on
     const gone = new Promise((r) => server.once('exit', r));
     if (server.exitCode === null) { server.disconnect(); await Promise.race([gone, new Promise((r) => setTimeout(r, 8000))]); }
     server.kill();
@@ -136,7 +143,10 @@ async function start() {
       return app.exit(0);
     }
     const setup = await updates?.installer().catch(() => null);
-    if (setup) await new Promise((ok) => { const p = spawn(setup, ['--updated', '/S', ...(again ? ['--force-run'] : [])], { detached: true, stdio: 'ignore' }); p.once('error', ok); p.once('spawn', () => { p.unref(); ok(); }); });
+    const runs = !!setup && await new Promise((ok) => { const p = spawn(setup, again ? ['--updated', '--force-run'] : ['--updated', '/S'], { detached: true, stdio: 'ignore' }); p.once('error', () => ok(false)); p.once('spawn', () => { p.unref(); ok(true); }); });
+    if (runs && again) await new Promise((r) => setTimeout(r, 2500)); // until the installer's window is there; it waits for this one
+    else if (runs) { new Notification({ title: `Installing Brick Foreman ${updates.info().next}`, body: 'You can open the app again in about a minute.' }).show(); await new Promise((r) => setTimeout(r, 1000)); }
+    if (again && !runs) app.relaunch();
     app.exit(0);
   }
   async function mayStop() {

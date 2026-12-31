@@ -35,6 +35,7 @@ import { adminControls } from './admin.ts';
 import { gameFeedback } from './feedback.ts';
 import { releases } from './releases.ts';
 import { powerOff } from './poweroff.ts';
+import { updating } from './updating.ts';
 import { preload } from './preload.ts';
 import { openBlender } from './blender.ts';
 import { programs } from './programs.ts';
@@ -113,6 +114,7 @@ let keyThere = () => {}; const robloxKey = process.send ? new Promise<void>((ok)
 // The desktop app keeps the API key, locked by Windows, and hands it over here. It never travels through the page's own requests.
 process.on('message', async (m: any) => {
   if (m?.drawn) return drawings.get(m.drawn)?.(m);
+  if (m?.update) return update.start();
   if (m?.which === 'share') return void (typeof m.savedKey === 'string' && await sharing.restore(m.savedKey));
   const to = m?.which === 'roblox' ? onRoblox : accounts.claude;
   if (typeof m?.savedKey === 'string') try { await to.restore(m.savedKey); } finally { if (m.which === 'roblox') keyThere(); }
@@ -127,6 +129,8 @@ const planned = releases({ db, hinders: (id, publish, here) => onRoblox.hinders(
 /** The desktop app closes itself first, so that nothing is cut off. */
 const power = powerOff({ can: process.platform === 'win32' && !!process.send, resting: () => engine.resting() && !shared.busy() && !imports.busy() && !onRoblox.busy() && !planned.busy() && !ahead.busy() && !((planned.next() ?? Infinity) < Date.now() + 12 * 3_600_000), off: () => process.send!({ powerOff: true }), changed: () => send('poweroff', {}),
   ...(process.env.GAME_MAKER_OFF ? { quiet: 500, countdown: 2500, every: 250 } : {}) }); // for tests, where the PC stays on
+/** The desktop app asks for this before it installs an update, and closes when it hears that nobody works any more. */
+const update = updating({ engine, other: () => imports.busy() ? 'the import of a game' : onRoblox.busy() || planned.busy() ? 'something on its way to Roblox' : shared.busy() ? 'something you are sharing' : '', close: () => process.send?.({ updateNow: true }), changed: () => send('updating', {}) });
 const imports = importing({ db, dataDir: cfg.dataDir, get rojo() { return made3d.rojo(); }, root: ROOT, changed: () => send('import', {}), added: (id) => engine.imported(id), said: async (id) => { const c = lastSaid(id); return c.length ? c : await codexSaid(id) ?? []; }, hide: tmpdir(),
   sessions: async () => { const [a, b] = await Promise.allSettled([import('@anthropic-ai/claude-agent-sdk').then((x) => x.listSessions()), codexSessions()]); if (a.status === 'rejected' && b.status === 'rejected') throw a.reason; return [...(a.status === 'fulfilled' ? a.value : []), ...(b.status === 'fulfilled' ? b.value : [])]; } });
 const limits: Partial<Record<Provider, { at: number; answer: Promise<PlanLimit[] | null> }>> = {};
@@ -208,6 +212,8 @@ const routes: [string, RegExp, Handler][] = [
   ['POST', /^\/api\/studio\/free$/, async (q) => { const { task } = await body(q); engine.freeStudio(typeof task === 'number' ? task : undefined); return {}; }],
   ['GET', /^\/api\/poweroff$/, () => power.info()],
   ['POST', /^\/api\/poweroff$/, async (q) => { const b = await body(q); wrap(() => power.set(b.on === true)); return power.info(); }],
+  ['GET', /^\/api\/updating$/, () => update.info()],
+  ['POST', /^\/api\/updating$/, async (q) => { const b = await body(q); if (b.wait === false) update.hurry(); else if (b.cancel === true) update.cancel(); return update.info(); }],
   ['GET', /^\/api\/reminders$/, () => remind.all()],
   ['POST', /^\/api\/reminders\/(\d+)$/, async (q, _r, id) => { const b = await body(q); wrap(() => { if (b.minutes === undefined) remind.remove(id); else remind.again(id, b.minutes); }); return remind.all(); }],
   ['GET', /^\/api\/busy$/, () => ({ busy: engine.busy(), importing: imports.busy(), release: planned.next() })],
@@ -351,7 +357,7 @@ server.listen(cfg.port, '127.0.0.1', () => {
   const { port } = server.address() as { port: number };
   own.add(`localhost:${port}`).add(`127.0.0.1:${port}`);
   if (process.send) process.send({ port }); else console.log(`Brick Foreman: http://localhost:${port}`);
-  engine.oldDrawings(); engine.oldDrawn(); engine.oldVideos(); engine.wake(); void Promise.race([robloxKey, new Promise((r) => setTimeout(r, 20_000).unref())]).then(() => { if (!closing) planned.start(); }); remind.start(); void studioSync.start(); void studioSync.lookBack(); engine.tick(); accounts.claude.check(); accounts.codex.check(); if (!process.send) void sharing.check();
+  engine.oldDrawings(); engine.oldDrawn(); engine.oldVideos(); engine.wake(); void Promise.race([robloxKey, new Promise((r) => setTimeout(r, 20_000).unref())]).then(() => { if (!closing) planned.start(); }); remind.start(); void studioSync.start(); void studioSync.lookBack(); engine.goOn(); engine.tick(); accounts.claude.check(); accounts.codex.check(); if (!process.send) void sharing.check();
 });
 let closing = false;
 const close = () => { if (closing) return; closing = true; planned.stop(); remind.stop(); sharing.stop(); accounts.claude.stop(); ahead.stop(); studioSync.stop(); engine.shutdown(); const t0 = Date.now(); setInterval(() => { if (engine.idle() || Date.now() - t0 > 6000) process.exit(0); }, 100); };

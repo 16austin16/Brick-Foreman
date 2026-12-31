@@ -4,7 +4,8 @@
 
 **Better**
 - Map changes can also set how the map loads and how much detail it keeps from far away: the streaming distances of the whole world, and the level of detail, streaming mode and render fidelity of buildings and other things. Before, you had to change those in Studio yourself.
-- The Agents page shows agents that are working first, then work that is being checked or needs you, and what has not started yet at the end. The list beside the chat has the same order.
+- **Update now** first lets your agents finish their step and pauses them. Then the app closes, a window shows while the new version installs, and the app opens again, where the agents go on by themselves. You can cancel, or not wait for them. Before, the app just disappeared for a while. If you close the app yourself while an update is ready, Windows shows a message that it is being installed. A copy built from the source code has the button too, when a newer build waits.
+- The Agents page shows work that is being checked first, then agents that are working, then what needs you, and what has not started yet at the end. The list beside the chat has the same order.
 - The Admin page uses the whole window: controls, feedback and notes are cards side by side, and new notes are written next to the list.
 
 ## 0.1.0 beta 7, 30 December 2026

@@ -24,7 +24,7 @@ const cleanup: (() => void)[] = [];
 after(() => cleanup.reverse().forEach((f) => f()));
 type Script = (o: RunOptions, use: (tool: string, args: any) => Promise<string>, stopped: Promise<void>) => Promise<unknown>;
 
-function setup(script: Script, o: { friends?: any; maxAgents?: number; vf?: any; review?: boolean; draw?: any; blender?: any; gone?: Set<string>; lead?: Runner } = {}) {
+function setup(script: Script, o: { friends?: any; maxAgents?: number; vf?: any; review?: boolean; draw?: any; blender?: any; gone?: Set<string>; lead?: Runner; push?: (r: RunOptions, text: string) => boolean } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'rgm-'));
   const cfg = loadConfig({ dataDir: join(root, 'data'), libraryDir: join(root, 'library'), gamesDir: join(root, 'games'), maxAgents: o.maxAgents ?? 2, review: o.review ?? false });
   const db = openDb(join(cfg.dataDir, 't.db')); const runs: RunOptions[] = [];
@@ -36,7 +36,7 @@ function setup(script: Script, o: { friends?: any; maxAgents?: number; vf?: any;
     const use = async (n: string, a: any) => r.tools.find((t) => t.name === n)!.run(a) as Promise<string>;
     const lead = !r.tools.some((t) => ['submit_for_review', 'finish_check'].includes(t.name)); // the stand-in orchestrator only listens
     const done = (lead ? Promise.resolve() : script(r, use, stopped)).then((): RunResult => ({ ok: true, stopped: wasStopped, undelivered: [] }), (e): RunResult => ({ ok: false, stopped: wasStopped, error: e.message, undelivered: [] }));
-    return { push: () => false, stop, done };
+    return { push: (text) => o.push?.(r, text) ?? false, stop, done };
   };
   const vf = o.vf ?? { openTab: async () => { throw new Error('Vertex Forge is not open'); } };
   const engine = new Engine({ friends: o.friends, cfg, db, runner, trends: {} as any, vf, blender: o.blender, draw: o.draw, models: () => ({ claude: CLAUDE_MODELS, codex: [] }) });
@@ -916,6 +916,24 @@ test('a pause also holds work that is with the Reviewer, and resuming goes on wi
   x.engine.setSettings({ review: true }); slow = true; const c = x.add(id, 'C'); await wait(() => checks() === 5 && t(c).status === 'checking'); await tool('pause_agents', { ids: [c] }); x.db.update('tasks', c, { inbox: '["Make it blue"]' }); await wait(() => !x.engine.busy()); const n = makes(); x.engine.setSettings({ review: false }); await tool('resume_agents', { ids: [c] }); await wait(() => makes() === n + 1); assert.match(x.runs.at(-1)!.prompt, /Make it blue/); await x.until(c, 'review');
 });
 
+test('before an update everybody finishes their step and pauses, and goes on by themselves afterwards or when it is called off', async () => {
+  let slow = true, hears = true; const told: string[] = [], ends = new Map<string, () => void>(), x = setup(async (o, use, stopped) => {
+    if (o.system.includes('You are the Reviewer')) { if (slow) return void await stopped; return void await use('finish_check', { ok: true, report: 'Checked', fixes: '' }); }
+    if (/Task \d+: (Quick)/.test(o.prompt) || !slow) { write(o, `${basename(o.cwd)}.txt`, String(Math.random())); return void await use('submit_for_review', SUB); }
+    await Promise.race([stopped, new Promise<void>((ok) => { ends.set(o.cwd, ok); })]); // ends its turn without handing anything in
+  }, { review: true, maxAgents: 3, push: (o, text) => { told.push(text); if (/^\[App\] The app is about to be updated/.test(text) && hears && !/Deaf/.test(o.prompt)) setTimeout(() => ends.get(o.cwd)?.(), 30); return true; } });
+  const wait = async (f: () => unknown, why = '') => { for (let i = 0; i < 400 && !f(); i++) await new Promise((r) => setTimeout(r, 20)); assert.ok(f(), why); }, t = (n: number) => x.engine.task(n), saved = () => x.db.get<{ value: string }>(`SELECT value FROM settings WHERE key='easing'`)?.value;
+  const game = await x.engine.createGame('Updates'), id = game.id, a = x.add(id, 'Listens'), b = x.add(id, 'Deaf'), c = x.add(id, 'Quick'); await wait(() => t(c).status === 'checking' && ends.size === 2 && x.runs.some((r) => /You are the Reviewer/.test(r.system))); const d = x.add(id, 'Later'); assert.equal(t(d).status, 'queued');
+  x.engine.easeOff(); x.engine.easeOff(); assert.equal(told.filter((s) => /finish only the step/.test(s)).length, 2, 'each once'); await wait(() => t(a).status === 'stopped' && t(c).status === 'stopped'); await new Promise((r) => setTimeout(r, 60)); assert.match(t(a).line, /^Paused for the update/); assert.equal(t(a).error, null, 'no failure'); assert.deepEqual([t(b).status, t(d).status], ['running', 'queued'], 'nobody starts instead'); assert.deepEqual(x.engine.finishing(), ['Deaf']);
+  x.engine.chat(id, 'Hello?'); assert.equal((x.engine as any).lead.size, 0, 'what the owner writes meanwhile waits too');
+  x.engine.hurry(); await wait(() => !x.engine.finishing().length); assert.match(t(b).line, /^Paused for the update/); assert.deepEqual(JSON.parse(saved()!), { ids: [a, b, c], leads: [[id, false]] });
+  // The app opens again: the same three go on, and so does the orchestrator.
+  const n = x.runs.length, e = new Engine({ cfg: x.cfg, db: x.db, runner: (r) => { x.runs.push(r); return { push: () => false, stop: () => {}, done: new Promise(() => {}) }; }, trends: {} as any, vf: {} as any }); e.goOn(); await wait(() => x.runs.length === n + 4); const more = x.runs.slice(n);
+  assert.ok(more.some((r) => /You are the Reviewer/.test(r.system)) && more.some((r) => /Hello\?/.test(r.prompt)) && more.filter((r) => r.resume && r.prompt === 'Continue where you left off.').length === 2, more.map((r) => r.prompt.slice(0, 60)).join('|')); assert.equal(saved(), undefined); assert.equal(t(d).status, 'queued', 'still waits for a free place'); e.shutdown();
+  // Called off. One hears both messages in time, one has ended its turn already.
+  x.db.run(`UPDATE tasks SET status='denied'`); x.db.run('DELETE FROM settings WHERE key=?', 'easing'); (x.engine as any).easing = null; const f = x.add(id, 'Listens too'), g = x.add(id, 'Deaf two'); await wait(() => ends.size === 4); told.length = 0; x.engine.easeOff(); await wait(() => t(f).status === 'stopped'); slow = false; x.engine.goOn(); assert.ok(told.some((s) => /called off/.test(s))); await x.until(f, 'review'); assert.equal(t(g).status, 'running', 'never stopped');
+  hears = false; [...ends.values()].at(-1)!(); await x.until(g, 'failed'); assert.match(t(g).error!, /without handing anything in/, 'counts again as before'); assert.ok(![f, g].some((n) => (x.engine as any).eased.has(n)));
+});
 test('only a Modeler gets the project files of the modeling programs, also when it takes over a started task', async () => {
   const x = setup(async (o, _use, stopped) => { if (!o.system.includes('orchestrator of')) await stopped; }), game = await x.engine.createGame('Thin'), id = game.id, wait = async (f: () => unknown) => { for (let i = 0; i < 300 && !f(); i++) await new Promise((r) => setTimeout(r, 20)); assert.ok(f()); };
   const source = join(game.path, 'Assets', 'Source', 'Car.vforge'); mkdirSync(dirname(source), { recursive: true }); writeFileSync(source, 'car'); await git(game.path, 'add', '-A'); await git(game.path, 'commit', '-m', 'Car'); x.engine.chat(id, 'hi'); const tool = async (n: string, a: any = {}) => String(await x.runs[0].tools.find((t) => t.name === n)!.run(a));

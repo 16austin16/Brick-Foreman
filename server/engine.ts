@@ -78,6 +78,8 @@ const RULES = '[App] What is settled about the game changed.';
 const PLAN: Record<Provider, string> = { claude: 'Claude', codex: 'ChatGPT' };
 const WAITS = 'Waits for your usage to reset, then goes on by itself', SOON = 15 * 60_000;
 /** The line of a stopped task whose version was handed in, but not checked yet. Resuming it starts the check, not its agent. */
+/** Said to everybody at work before the app is updated. */
+const EASE = '[App] The app is about to be updated, and restarts for that.', PAUSED = 'Paused for the update. Goes on by itself afterwards', CLOSED = 'The app was closed while this was running';
 const HELD = 'Paused before the Reviewer was done. Resume it to go on with the check';
 const signedOutOf = (e?: string): Provider | null => e === SIGNED_OUT ? 'claude' : e === SIGNED_OUT_CODEX ? 'codex' : null;
 type Live = { handle: RunHandle; since: number; checking?: boolean; look?: Look };
@@ -123,7 +125,7 @@ export class Engine extends EventEmitter {
   constructor(d: Deps) {
     super(); this.d = d; this.settings = openSettings(d.db, d.cfg); this.styles = openStyles(d.cfg.libraryDir); this.models = openModels(d.cfg.libraryDir);
     // Work that was running when the app closed can be resumed by hand.
-    for (const t of d.db.all<Task>(`SELECT * FROM tasks WHERE status='running'`)) this.setTask(t.id, { status: 'stopped', line: 'The app was closed while this was running' });
+    for (const t of d.db.all<Task>(`SELECT * FROM tasks WHERE status='running'`)) this.setTask(t.id, { status: 'stopped', line: CLOSED });
     const kept = d.db.get<{ value: string }>(`SELECT value FROM settings WHERE key='paused'`); if (kept) Object.assign(this.rest, JSON.parse(kept.value));
     for (const t of d.db.all<Task>(`SELECT * FROM tasks WHERE status='checking' AND line<>?`, WAITS)) this.toOwner(t.id, 'The app was closed during the check, so the Reviewer has not finished looking at this version.');
   }
@@ -381,6 +383,7 @@ export class Engine extends EventEmitter {
   private runLead(gameId: number) {
     const game = this.game(gameId), held = this.unread(gameId).map((u) => u.text), prompt = held.join('\n\n');
     this.leadAgain.delete(gameId); if (!prompt || this.leaving.has(gameId)) return;
+    if (this.easing) { if (!this.easing.leads.has(gameId)) { this.easing.leads.set(gameId, false); this.keepEasing(); } return; }
     const boss = this.now(this.settings.get().ai.orchestrator, 'orchestrator');
     if (this.paused(boss)) { if (!this.rest.leads.includes(gameId)) { this.rest.leads.push(gameId); this.keepRest(); } return; }
     const { ai, maxAgents, crew } = this.settings.get(), since = Date.now(), { provider, model, effort } = boss, resume = (game.provider ?? 'claude') === provider ? game.session_id ?? undefined : undefined;
@@ -858,10 +861,10 @@ export class Engine extends EventEmitter {
     const left = new Map(this.settings.get().crew.map((k) => [k.id, k.count]));
     const take = (t: Task) => { const n = t.kind ? left.get(t.kind) : undefined; if (n === undefined) return true; left.set(t.kind!, n - 1); return n > 0; };
     for (const id of new Set([...this.live.keys(), ...this.starting])) { const t = this.task(id); if (t.status !== 'checking') take(t); }
-    return this.d.db.all<Task>(`SELECT * FROM tasks WHERE status='queued' ORDER BY urgent DESC, id`).filter((t) => !this.starting.has(t.id) && !this.live.has(t.id) && (JSON.parse(t.depends_on) as number[]).every((x) => ['approved', 'unneeded'].includes(this.task(x).status)) && !this.paused(this.maker(t).ai) && take(t));
+    return this.d.db.all<Task>(`SELECT * FROM tasks WHERE status='queued' ORDER BY urgent DESC, id`).filter((t) => !this.starting.has(t.id) && !this.live.has(t.id) && (JSON.parse(t.depends_on) as number[]).every((x) => ['approved', 'unneeded'].includes(this.task(x).status)) && !this.paused(this.maker(t).ai)).sort((a, b) => Number(this.back.has(b.id)) - Number(this.back.has(a.id))).filter(take);
   }
   tick() {
-    if (this.ticking) return; this.ticking = true;
+    if (this.ticking || this.easing) return; this.ticking = true;
     try {
       for (const t of this.startable()) {
         if (this.live.size + this.starting.size >= this.settings.get().maxAgents) break;
@@ -920,7 +923,8 @@ export class Engine extends EventEmitter {
     }
     // Changed between Vertex Forge and Blender halfway: the scene does not come along, but what was exported does.
     const moved = t.role === 'modeler' && !existsSync(this.sourceFile(t.id, inBlender ? 'blend' : 'vforge')) && existsSync(this.sourceFile(t.id, inBlender ? 'vforge' : 'blend')) ? `\n\nThe owner changed the modeling program to ${inBlender ? 'Blender' : 'Vertex Forge'}. Your scene there is empty and only the tools for it work now. If you already exported a .glb for this task, open that and carry on from it.` : '';
-    if (this.task(t.id).status !== 'queued') { if (tab) await this.d.vf.closeTab(tab, this.sourceFile(t.id)); return; } // stopped meanwhile
+    if (this.task(t.id).status !== 'queued' || this.easing) { if (tab) await this.d.vf.closeTab(tab, this.sourceFile(t.id)); return; } // stopped meanwhile, or the app is about to be updated
+    this.eased.delete(t.id); this.back.delete(t.id);
     this.setTask(t.id, { status: 'running', inbox: '[]', notes: '[]', error: null, line: 'Reading the brief' });
     this.event(t, 'start', `${t.session_id ? 'Picked the work up again' : 'Started'} on ${this.runsOn(who.ai)}`);
 
@@ -985,7 +989,7 @@ export class Engine extends EventEmitter {
     handle.done.then(async (r) => {
       const letGo = async () => { await this.d.desk?.leave(t.id); this.d.tests?.saves.start(slotOf(t.game_id, { task: t.id })); }, more = r.error === OUT_OF_STEPS && !(run.submitted || run.already || run.cannot) && run.didAnything && (this.more.get(t.id) ?? 0) < MAX_MORE;
       // With new steps it goes on in the same Studio window, or a long test would start over.
-      const kept = more && !this.moving.has(t.id) && this.task(t.id).status === 'running' && !!this.d.desk?.holds(t.id); if (!kept) await letGo(); await blender?.close();
+      const kept = more && !this.moving.has(t.id) && this.task(t.id).status === 'running' && !this.easing && !!this.d.desk?.holds(t.id); if (!kept) await letGo(); await blender?.close();
       if (tab) await this.d.vf.closeTab(tab, this.sourceFile(t.id)).catch((e) => this.event(t, 'problem', `Could not put its Vertex Forge tab away: ${e.message}`));
       // A pause can cut off a check. When its agent is then only written to, and changes nothing, that version still counts.
       const still = run.submitted || run.already || run.cannot || r.error || r.stopped ? null : await this.stillThere(t.id).catch(() => null);
@@ -994,14 +998,14 @@ export class Engine extends EventEmitter {
       if (run.submitted) this.more.delete(t.id); const onward = more && !waiting;
       if (r.error === OUT_OF_STEPS) r.error = run.submitted || run.already || run.cannot || waiting ? undefined : 'It used up the steps of one run before handing anything in. Its files and conversation are kept, and it goes on when you resume it';
       const unread = !!r.error && !run.didAnything; // it failed before reading anything, so it gets the same messages again
-      const box = [...(unread ? inbox : []), ...(onward ? [`[App] The steps of one run were used up, so this is a new one. Go on where you stopped, and hand the work in when it is done.${kept ? ' Your Studio window is still open, just as you left it, also when the game is playing in it.' : ''}`] : []), ...r.undelivered.filter((x) => !x.startsWith(RULES) && !x.startsWith(AGAIN) && !x.startsWith(NEWER)), ...JSON.parse(now.inbox)], late = r.undelivered.filter((x) => x.startsWith(RULES));
+      const box = [...(unread ? inbox : []), ...(onward ? [`[App] The steps of one run were used up, so this is a new one. Go on where you stopped, and hand the work in when it is done.${kept ? ' Your Studio window is still open, just as you left it, also when the game is playing in it.' : ''}`] : []), ...r.undelivered.filter((x) => !x.startsWith(RULES) && !x.startsWith(AGAIN) && !x.startsWith(NEWER) && !x.startsWith(EASE)), ...JSON.parse(now.inbox)], late = r.undelivered.filter((x) => x.startsWith(RULES));
       this.waits.get(t.id)?.done('');
       let goes = false; const f: Partial<Task> = { inbox: JSON.stringify(box), ...(late.length ? { notes: JSON.stringify([...late, ...JSON.parse(now.notes || '[]')]) } : {}), run_ms: now.run_ms + Date.now() - run.startedAt, cost: now.cost + this.used({ who: 'agent', name: who.name, session: now.session_id, game: game.id, task: t.id }, who.ai, run.startedAt, r.used), ...(unread ? { session_id: t.session_id, provider: t.provider } : {}) };
       this.live.delete(t.id);
       const move = this.moving.get(t.id), tooLate = !!move && (run.submitted || !!run.already || !!waiting); this.moving.delete(t.id);
       if (now.status === 'running') {
         if (move && !tooLate) Object.assign(f, move);
-        else if (r.stopped && !tooLate) Object.assign(f, { status: 'stopped', line: run.submitted && !waiting && !box.length && this.settings.get().review ? HELD : 'Stopped' });
+        else if (r.stopped && !tooLate) Object.assign(f, { status: 'stopped', line: run.submitted && !waiting && !box.length && this.settings.get().review ? HELD : this.easing?.ids.has(t.id) ? PAUSED : 'Stopped' });
         else if (r.lost && unread) { Object.assign(f, { status: 'queued', session_id: t.session_id, provider: '', line: 'Starting again from what is saved' }); this.event(t, 'start', 'Its old conversation is no longer on this PC, so it carries on from its files and your messages'); }
         else if (r.error && r.limit) { const next = this.maker(now).ai, goes = !this.paused(next); Object.assign(f, { status: 'queued', line: goes ? `Goes on with ${PLAN[next.provider]}` : WAITS }); this.event(t, 'step', goes ? `Your ${this.spent(provider)}, so it goes on with ${PLAN[next.provider]} from the files and what was said` : `Your ${this.spent(provider)}. Its files and conversation are kept, and it goes on by itself when the usage is back`); }
         else if (onward) { this.more.set(t.id, (this.more.get(t.id) ?? 0) + 1); Object.assign(f, { status: 'queued', line: 'Goes on with new steps' }); goes = kept; this.event(t, 'step', 'This is a long task, so it goes on with new steps'); }
@@ -1011,6 +1015,7 @@ export class Engine extends EventEmitter {
         else if (run.already) { Object.assign(f, { status: 'unneeded', line: run.already, error: null }); this.event(t, 'submit', 'Nothing had to change'); await this.locked(game.id, () => g.dropWorktree(game.path, dir, t.id)).catch((e) => this.event(t, 'problem', `Its working copy could not be removed: ${e.message}`)); }
         else if (run.submitted) Object.assign(f, this.settings.get().review ? { status: 'checking', line: 'The Reviewer is about to look at it' } : { status: 'review', line: 'Ready for your review' });
         else if (run.cannot) { Object.assign(f, { status: 'stopped', line: `Could not do it: ${run.cannot}`, error: null }); this.event(t, 'problem', `Stopped, because it cannot do this: ${run.cannot}`); }
+        else if (this.eased.has(t.id)) Object.assign(f, this.easing ? { status: 'stopped', line: PAUSED } : { status: 'queued' }); // told to stop here; without the pause the update was called off just now
         else if (still) { const checked = !!still.report || !this.settings.get().review; Object.assign(f, checked ? { status: 'review', line: 'Ready for your review' } : { status: 'checking', line: 'The Reviewer is about to look at it' }); this.event(t, 'step', `Changed nothing since version ${still.version}, so that one ${checked ? 'waits for you' : 'goes to the Reviewer'}`); }
         else { const said = run.lastSaid.replace(/\s+/g, ' ').trim(), last = said.length > 400 ? `${said.slice(0, 400)}...` : said; Object.assign(f, { status: 'failed', error: `The agent ended without handing anything in.${last ? ` The last thing it said: "${last}"` : ''} Resume it or send it a message.`, line: last ? `Handed nothing in. It said: ${last}` : 'Ended without handing anything in' }); }
       }
@@ -1278,6 +1283,7 @@ export class Engine extends EventEmitter {
   }
   /** Ends in any case: when the Reviewer goes silent, its check starts again once, and after that the owner decides without it. */
   private startCheck(taskId: number, tries = 0) {
+    if (this.easing) { this.easing.ids.add(taskId); this.keepEasing(); return this.setTask(taskId, { status: 'stopped', line: HELD }); }
     const w = this.watch, status = () => this.d.db.get<Task>('SELECT * FROM tasks WHERE id=?', taskId);
     let give = (_: 'quiet' | 'long' | 'again' | 'ended') => {}; const given = new Promise<'quiet' | 'long' | 'again' | 'ended'>((ok) => { give = ok; });
     const k: Look = { since: Date.now(), quiet: 0, all: 0, ending: 0, over: false, give: (why) => { if (k.over) return; k.over = true; const l = this.live.get(taskId); if (l?.look === k) { this.live.delete(taskId); l.handle.stop(); } give(why); } };
@@ -1579,7 +1585,7 @@ export class Engine extends EventEmitter {
     this.deliver(taskId, `Message from the ${from}: ${text}`);
   }
   stop(taskId: number, by: 'owner' | 'orchestrator' = 'owner') {
-    const t = this.task(taskId), l = this.live.get(taskId);
+    const t = this.task(taskId), l = this.live.get(taskId); if (this.easing?.ids.delete(taskId)) this.keepEasing();
     if (l) { const m = this.moving.get(taskId); if (m) Object.assign(m, { status: 'stopped', line: 'Stopped' }); if (l.look) l.look.skipped = true; l.handle.stop(); }
     else if (['queued', 'waiting'].includes(t.status)) { this.setTask(taskId, { status: 'stopped', line: 'Stopped' }); if (!this.starting.has(taskId)) void this.d.desk?.leave(taskId); } // between two runs its Studio window may still be open
     else if (t.status === 'checking' && t.line === WAITS) this.toOwner(taskId, 'You skipped the check, so the Reviewer has not looked at this version.');
@@ -1587,8 +1593,48 @@ export class Engine extends EventEmitter {
     this.event(t, by, by === 'owner' ? 'Stopped by you' : 'Paused by the orchestrator');
   }
   /** A pause also holds work that is with the Reviewer: otherwise it could come back and start its agent again. */
-  private holdCheck(taskId: number) {
-    this.setTask(taskId, { status: 'stopped', line: HELD }); this.live.get(taskId)?.handle.stop(); this.event(this.task(taskId), 'orchestrator', 'Paused by the orchestrator, before the Reviewer was done');
+  private holdCheck(taskId: number, says = 'Paused by the orchestrator, before the Reviewer was done') {
+    this.setTask(taskId, { status: 'stopped', line: HELD }); this.live.get(taskId)?.handle.stop(); this.event(this.task(taskId), 'orchestrator', says);
+  }
+  // ---------------------------------------------------------------- a stop before an update
+  /** Who was at work then and goes on by itself afterwards. Kept in the database until they do. */
+  private easing: { ids: Set<number>; /** Orchestrators, and whether they were cut off. */ leads: Map<number, boolean>; timer: NodeJS.Timeout } | null = null;
+  /** Agents that were told to end their turn, so ending it without handing anything in is right. */
+  private eased = new Set<number>();
+  /** Those that were at work before the update get their places back before anybody new starts. */
+  private back = new Set<number>();
+  private keepEasing() { this.d.db.run('INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', 'easing', JSON.stringify({ ids: [...this.easing!.ids], leads: [...this.easing!.leads] })); }
+  /** Nobody starts any more, and everybody at work is asked to come to a good stopping point. Who takes longer than `most` is stopped. */
+  easeOff(most = 5 * 60_000) {
+    if (this.easing) return; const all = this.d.db.all<Task>(`SELECT * FROM tasks WHERE status='running' OR (status='checking' AND line<>?)`, WAITS);
+    this.easing = { ids: new Set(all.map((t) => t.id)), leads: new Map(), timer: setTimeout(() => this.hurry(), most) }; this.easing.timer.unref(); this.keepEasing();
+    for (const t of all) {
+      if (t.status === 'checking') { this.holdCheck(t.id, 'Paused for an update of the app, before the Reviewer was done'); continue; }
+      this.eased.add(t.id); this.live.get(t.id)?.handle.push(`${EASE} Come to a good stopping point now: finish only the step you are in the middle of, start nothing new, and save your work${t.role === 'modeler' ? ', the project file too' : ''}. Do not hand in anything unfinished; if all of it is done already, hand it in. Then end your turn with one short sentence. After the update you go on from there with everything you know now.`);
+      this.event(t, 'step', 'Was asked to finish its step and pause, because the app is about to be updated');
+    }
+  }
+  /** Stops everybody who is still at work. They go on afterwards too. */
+  hurry() {
+    if (!this.easing) return; clearTimeout(this.easing.timer);
+    for (const [id, h] of this.lead) { this.easing.leads.set(id, true); h.stop(); } this.keepEasing(); for (const h of [...this.studying(), ...[...this.live.values()].map((l) => l.handle)]) h.stop();
+  }
+  /** Who is still finishing something. */
+  finishing(): string[] {
+    return [...[...new Set([...this.live.keys(), ...this.starting])].map((id) => this.task(id).title), ...[...this.lead.keys()].map((id) => `the orchestrator of ${this.game(id).name}`), ...this.studying().map(() => 'learning from a project'), ...([...this.painting.values()].some((n) => n > 0) ? ['a picture that is being made'] : [])];
+  }
+  /** After the update, or when it was called off. */
+  goOn() {
+    const was = this.easing, row = this.d.db.get<{ value: string }>(`SELECT value FROM settings WHERE key='easing'`); if (was) clearTimeout(was.timer); this.easing = null; if (!row) return;
+    const { ids, leads } = JSON.parse(row.value) as { ids: number[]; leads: [number, boolean][] }; this.d.db.run(`DELETE FROM settings WHERE key='easing'`);
+    const again = (id: number, tries: number) => { // a check that was stopped just now needs a moment to end
+      const t = this.d.db.get<Task>('SELECT * FROM tasks WHERE id=?', id); if (t?.status !== 'stopped' || this.easing || ![PAUSED, HELD, CLOSED].includes(t.line)) return;
+      try { if (t.line !== HELD) this.back.add(id); this.resume(id); this.event(t, 'step', was ? 'Goes on, because the update was called off' : 'Goes on after the update'); } catch { if (tries) setTimeout(() => again(id, tries - 1), 500).unref(); }
+    };
+    this.ticking = true; // all of them get their places back before anybody new starts
+    for (const id of ids) if (this.eased.has(id) && this.live.get(id)?.handle.push('[App] The update was called off. Go on with your work.')) this.eased.delete(id); else again(id, 40);
+    for (const [id, cut] of leads) if (this.d.db.get('SELECT 1 FROM games WHERE id=?', id)) { if (cut) this.hold(id, `[App] ${was ? 'You were stopped for an update of the app that was then called off' : 'The app was updated in the middle of your work'}. Look at what is done already, and go on where you stopped.`, false); if (!this.lead.has(id)) this.runLead(id); else this.leadAgain.add(id); }
+    this.ticking = false; this.tick();
   }
   resume(taskId: number) {
     const t = this.task(taskId);
