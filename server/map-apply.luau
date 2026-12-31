@@ -3,7 +3,11 @@ local HttpService = game:GetService("HttpService")
 local world: any = game:GetService("Workspace")
 local fromStore: (id: string) -> (any, any) = (function() __STORE__
 end)()
-local FIELDS = { Color = true, Material = true, Transparency = true, Reflectance = true, CanCollide = true, CastShadow = true, Size = true, Name = true }
+local FIELDS = { Color = true, Material = true, Transparency = true, Reflectance = true, CanCollide = true, CastShadow = true, Size = true, Name = true, LevelOfDetail = true, ModelStreamingMode = true, RenderFidelity = true }
+local WORLD = { StreamingTargetRadius = true, StreamingMinRadius = true, StreamingIntegrityMode = true, StreamOutBehavior = true, PredictiveStreamingMode = true, StreamingEnabled = true }
+local CHOICES = { Material = "Material", LevelOfDetail = "ModelLevelOfDetail", ModelStreamingMode = "ModelStreamingMode", RenderFidelity = "RenderFidelity", StreamingIntegrityMode = "StreamingIntegrityMode", StreamOutBehavior = "StreamOutBehavior", PredictiveStreamingMode = "PredictiveStreamingMode" }
+-- what can have a setting; everything else belongs to parts
+local HAS = { LevelOfDetail = "Model", ModelStreamingMode = "Model", RenderFidelity = "MeshPart" }
 
 local function v3(v: any): Vector3 return Vector3.new(v[1], v[2], v[3]) end
 local function frame(v: any): CFrame return CFrame.new(table.unpack(v)) end
@@ -23,12 +27,28 @@ local function ground(lo: Vector3, hi: Vector3)
 	later(function() terrain:PasteRegion(kept, a, true) end)
 end
 
-local function setAll(inst: any, props: any)
+local function value(k: string, v: any): any
+	if k == "Color" then return Color3.new(v[1], v[2], v[3]) elseif k == "Size" then return v3(v) end
+	return if CHOICES[k] then (Enum :: any)[CHOICES[k]][v] else v
+end
+local function has(inst: any, k: string): boolean return inst:IsA(HAS[k] or "BasePart") end
+-- The things inside something that a setting is for, each with what it gets.
+local function inside(inst: any, props: any, was: any): { any }
+	local all = {}
+	for _, p in inst:GetDescendants() do
+		local mine, fits = {}, false
+		for k, v in pairs(props) do if has(p, k) then mine[k], fits = v, true end end
+		for k, v in pairs(was or {}) do if (k ~= "Name" and not has(p, k)) or p[k] ~= value(k, v) then fits = false end end
+		if fits then table.insert(all, { p, mine }) end
+	end
+	return all
+end
+local function setAll(inst: any, props: any, fields: any?)
 	for k, v in pairs(props) do
-		if FIELDS[k] then
+		if (fields or FIELDS)[k] then
 			local old = inst[k]
 			later(function() inst[k] = old end)
-			inst[k] = if k == "Color" then Color3.new(v[1], v[2], v[3]) elseif k == "Size" then v3(v) elseif k == "Material" then (Enum.Material :: any)[v] else v
+			inst[k] = value(k, v)
 		end
 	end
 end
@@ -126,7 +146,20 @@ local function target(op: any, ours: ((path: { string }) -> any)?): (any, string
 		for _, p in whole(inst) do if p:IsA("LuaSourceContainer") and p:GetAttribute("GameMakerPath") then return nil, name .. " has scripts of the game in it, which must not run twice" end end
 		local why = if op.scale then cannotStretch(inst, op.scale) else nil
 		if why then return nil, name .. " " .. why end
+		for k in pairs(op.properties or {}) do if HAS[k] == "Model" and not inst:IsA("Model") then return nil, name .. " is a " .. inst.ClassName .. ", and only a model has " .. k end end
+		if op.properties and op.properties.RenderFidelity then
+			local mesh = false
+			for _, p in whole(inst) do mesh = mesh or p:IsA("MeshPart") end
+			if not mesh then return nil, name .. " has no MeshPart in it, and only those have RenderFidelity" end
+		end
 		return inst
+	end
+	if op.op == "set" and op.inside then
+		local new = op.was ~= nil
+		for k in pairs(op.properties) do new = new or HAS[k] ~= nil end
+		if new and #inside(inst, op.properties, op.was) == 0 then return nil, "nothing inside " .. name .. " can get this change" .. (if op.was then ", or nothing there is like \"was\" says" else "") end
+	elseif op.op == "set" then
+		for k in pairs(op.properties) do if HAS[k] and not has(inst, k) then return nil, name .. " is a " .. inst.ClassName .. ", which has no " .. k .. ". With inside = true it goes to every " .. HAS[k] .. " in it" end end
 	end
 	local up = inst
 	while up and up ~= root do
@@ -258,7 +291,15 @@ return function(change: any, tell: ((number) -> ())?, undo: ((() -> ()) -> ())?,
 			-- the copy belongs to the map: nothing keeps it the same as the model from now on
 			for _, p in whole(new) do for k in pairs(p:GetAttributes()) do if string.find(k, "^GameMaker") or string.find(k, "^BrickForeman") then p:SetAttribute(k, nil) end end end
 			if op.scale then stretch(new, op.scale) end
-			if op.properties then for _, p in whole(new) do if p:IsA("BasePart") then setAll(p, op.properties) end end end
+			if op.properties then
+				for _, x in inside(new, op.properties, nil) do
+					for k in HAS do if HAS[k] == "Model" then x[2][k] = nil end end -- those are for the copy as a whole
+					setAll(x[1], x[2])
+				end
+				local own = {}
+				for k, v in pairs(op.properties) do if has(new, k) then own[k] = v end end
+				setAll(new, own)
+			end
 			new:PivotTo(frame(op.cf))
 			fresh(new, into())
 		elseif op.op == "store" then
@@ -279,7 +320,8 @@ return function(change: any, tell: ((number) -> ())?, undo: ((() -> ()) -> ())?,
 				fresh(new, into())
 			end
 		elseif op.op == "set" then
-			if op.inside then for _, p in inst:GetDescendants() do if p:IsA("BasePart") then setAll(p, op.properties) end end else setAll(inst, op.properties) end
+			if op.inside then for _, x in inside(inst, op.properties, op.was) do setAll(x[1], x[2]) end else setAll(inst, op.properties) end
+		elseif op.op == "world" then setAll(world, op.properties, WORLD)
 		elseif op.op == "part" then
 			local new: any = Instance.new(if op.shape == "Wedge" then "WedgePart" elseif op.shape == "CornerWedge" then "CornerWedgePart" else "Part")
 			new.Name = op.name

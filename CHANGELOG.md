@@ -1,5 +1,10 @@
 # What's new
 
+## Next version
+
+**Better**
+- Map changes can also set how the map loads and how much detail it keeps from far away: the streaming distances of the whole world, and the level of detail, streaming mode and render fidelity of buildings and other things. Before, you had to change those in Studio yourself.
+
 ## 0.1.0 beta 7, 30 December 2026
 
 **New**

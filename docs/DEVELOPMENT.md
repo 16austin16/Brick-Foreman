@@ -68,6 +68,8 @@ Code: `server/desk.ts`; tests: `test/desk.test.ts`. Each agent gets its own Stud
 
 **Models in map changes:** a `copy` step may take one of the game's own models from ReplicatedStorage and stretch it. Copies lose the plugin's marks, so they belong to the map. In test copies map changes come before the models, so `test-place.luau` makes a missing one on demand (`modelAt`), and the key of the change contains the models it uses (`withModels`). In the owner's place the models have to be there first: the plugin adds them before the change, or says which are missing.
 
+**Streaming and detail in map changes:** `set` also changes LevelOfDetail, ModelStreamingMode and RenderFidelity, and with `path = "Workspace"` the streaming settings of the world (step `world` in `map-apply.luau`). Scripts of a running game may not write most of these, but plugins may. Studio's Undo does not keep track of RenderFidelity, so the owner is told; test copies take it back themselves.
+
 **Large map changes** are worked out two files at a time (four were slower than one), with 180 seconds for each. While Studio puts them in, it says how far it is, and the app waits as long as that number moves, up to 12 minutes.
 
 ## Importing a game
