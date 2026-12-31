@@ -3,7 +3,7 @@
 ## Next version
 
 **New**
-- A tour of every page, which says what each one is for and fills it with an example game. It opens once by itself, also after this update, can be skipped at any time, and is always in **Settings**, **About**.
+- A tour of every page, which says what each one is for and fills it with an example game. It also shows with pictures how to turn on the Studio plugin, connect your place and use its panel. It opens once by itself, also after this update, can be skipped at any time, and is always in **Settings**, **About**.
 - When a version you sent back is ready again, its review starts with what you asked to change last time, with the pictures you added. Earlier requests are below it.
 - In a copy built from the source code, the bar for a newer build has a **What's new** list with what changed since the build that is open.
 - The chat shows code blocks, with colors for Luau and other languages and a **Copy** button, as wide as the chat. Links, italics, crossed-out words, lists inside lists, checklists, heading sizes and dividers show as they should too, also in briefs, summaries and release notes. The orchestrator knows what it can use. A link opens in your browser after the app has shown you its whole address.

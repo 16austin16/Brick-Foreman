@@ -66,7 +66,7 @@ function App({ tour, begin, seen, kept }: { tour: OnTour | null; begin: () => vo
   const badge: Record<Page, ReactNode> = { chat: asks.length ? <b className="badge ask">{asks.length}</b> : null, agents: working ? <b className="badge">{working}</b> : null, review: toReview.length ? <b className="badge ask">{toReview.length}</b> : null, admin: null, library: null, trends: null, usage: null, roblox: null, numbers: null, settings: null };
   const place = useAct(), bar = useBar('nav'), due = !tour && !!set.data?.setupDone && !set.data.tourSeen, at = tour && TOUR[tour.step];
   useEffect(() => { if (due && !seen.current) { seen.current = true; begin(); } }, [due]);
-  const tourTo = (step: number) => { setCreating(false); tour!.go(step); const p = TOUR[step].page; if (p) go(p as Page); };
+  const tourTo = (step: number) => { setCreating(false); tour!.go(step); const { page: p, sub } = TOUR[step]; if (p) goTo(sub ? `${p}/${sub}` : p); };
   // Somebody who clicks on another page during the tour gets the words about that one.
   const was = useRef(route.page); useEffect(() => { if (was.current === route.page) return; was.current = route.page; if (at && at.page !== route.page && stepOf(route.page) >= 0) tour.go(stepOf(route.page)); }, [route]);
   const ring = (x: string) => at && (at.at ?? at.page) === x ? ' ringed' : '';

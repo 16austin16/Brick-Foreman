@@ -34,7 +34,23 @@ Agents play the game to test their work. Studio only allows that when you turn i
 
 This also lets other AI programs on your PC use Studio.
 
-Next, in Brick Foreman, open **Settings**, **Roblox Studio** and turn on **Syncing**. From then on, work you approve goes into your open place by itself. Restart Studio if it was open, and allow what it asks for the Brick Foreman plugin.
+### Turn on the Studio plugin
+
+A small plugin puts the work you approve into your open place.
+
+![Settings, Roblox Studio, with the Turn on button next to Syncing](../web/sample/plugin-on.webp)
+
+1. In Brick Foreman, open **Settings**, **Roblox Studio** and click **Turn on** next to **Syncing**.
+2. Restart Studio if it was open.
+3. Studio asks whether the plugin may connect to localhost and change scripts. Allow both.
+
+A place you open with **Open game in Studio** is connected already. For a place that you build in online, do this once in Studio:
+
+![Studio with the Plugins tab open, and the panel of a place that is not connected](../web/sample/plugin-connect.webp)
+
+1. Open the **Plugins** tab and click **Brick Foreman**.
+2. Click **Choose a game**.
+3. Click **Connect** with the name of your game.
 
 ## 3. Start a game
 
@@ -100,7 +116,14 @@ Changed your mind later? Open the approved piece in Review and click **Undo this
 
 Click **Open game in Studio** at the bottom left, then press **Play** in Studio.
 
-If the **Brick Foreman** panel in Studio says that models or map changes are ready, click the button there to put them in, and save your place with **Ctrl+S**.
+Approved scripts go into your open place by themselves. Models and map changes can wait for your click in the **Brick Foreman** panel in Studio:
+
+![The panel with two new models and a map change](../web/sample/plugin-use.webp)
+
+1. **Add** puts approved models into the game. Their meshes and pictures are uploaded to your Roblox account.
+2. **Put it in** changes your map. Save a copy of your place first, as it reminds you.
+
+Then save your place with **Ctrl+S**.
 
 Does your game save things, like money? Use **Play as** below the button to start as a new player or as one with a full save. If there are none yet, ask the orchestrator to make some.
 
