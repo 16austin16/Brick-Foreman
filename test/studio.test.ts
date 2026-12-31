@@ -26,7 +26,7 @@ async function setup(port: number) {
   const root = mkdtempSync(join(tmpdir(), 'rgm-')), cfg = loadConfig({ dataDir: join(root, 'data'), libraryDir: join(root, 'library'), gamesDir: join(root, 'games') }), db = openDb(join(cfg.dataDir, 't.db'));
   const engine = new Engine({ cfg, db, runner: (() => {}) as any, trends: {} as any, vf: {} as any, rojo: findRojo() }), game = await engine.createGame('Sync Test'), rojo = findRojo();
   assert.ok(rojo, 'Rojo is needed for this test');
-  const open = async () => { const s = studio({ cfg, db, rojo, port, pluginsDir: join(root, 'plugins'), addModels: () => auto.on, onChange: () => {} }); await s.start(); return s; }, auto = { on: false };
+  const open = async () => { const s = studio({ cfg, db, rojo, port, pluginsDir: join(root, 'plugins'), addModels: () => auto.on, bring: async (id, ids) => { const { files, left } = await engine.fromStudio(id, (g) => s.take(g, ids)); return `${files.join()}|${left.map((l) => `${l.name}: ${l.why}`).join()}`; }, onChange: () => {} }); await s.start(); return s; }, auto = { on: false };
   cleanup.push(() => { db.close(); rmSync(root, { recursive: true, force: true, maxRetries: 5 }); });
   return { auto, db, root, game, open, engine, rojo: rojo! };
 }
@@ -62,7 +62,7 @@ test('the plugin keeps a place in step with the approved game and never takes aw
   const twoParts = kit(['Car_Hood', 'Body_Shell'], ['Paint', 'Glass.001']);
   const cone = model({ node: { translation: [0, 0, 0] } }), textured = model({ texture: true }), older = model({ node: { translation: [0, 2, 0] } });
   const app: Record<string, any> = {
-    fetch: async (url: string, key: string) => { requests++; try { const r = await fetch(url, { headers: { 'X-Game-Maker-Key': key } }); return `${r.status}\n${await r.text()}`; } catch { return ''; } },
+    fetch: async (url: string, key: string, method: string, body: string) => { requests++; try { const r = await fetch(url, { method, ...(method === 'POST' ? { body } : {}), headers: { 'X-Game-Maker-Key': key } }); return `${r.status}\n${await r.text()}`; } catch { return ''; } },
     encode: encodeURIComponent, forget: () => { rmSync(join(x.root, 'data', 'uploads-user-42.json')); return ''; }, auto: (on: boolean) => { x.auto.on = on; return ''; }, note: () => s.state().connected.map((c) => c.note).join(), requests: () => String(requests),
     write: async (f: string, t: string) => { put(f, t); await commitAll(dir, 'w'); return ''; }, remove: async (f: string) => { rmSync(join(dir, f)); await commitAll(dir, 'r'); return ''; },
     place: async (t: string) => { put('Assets/Placements.json', t); await commitAll(dir, 'pl'); return ''; },
@@ -72,12 +72,13 @@ test('the plugin keeps a place in step with the approved game and never takes aw
     parts: async (name: string, list: string) => { put(`Assets/Models/${name}/${name}.glb`, twoParts); put(`Assets/Models/${name}/${name}.parts.json`, list); await commitAll(dir, 'pt'); return ''; }, uploaded: () => Object.values(uploaded(join(x.root, 'data')).all()).sort().join(),
     need: async (n: string, yes: boolean) => { try { await s.need(x.game as any, [n], yes); return s.state().connected.map((c) => c.unneeded.join()).join(); } catch (e: any) { return e.message; } }, waits: () => s.state().connected.map((c) => c.waiting.join()).join(),
     maps: () => s.state().connected.map((c) => c.maps.join()).join(), print: (t: string) => fingerprint(t), imported: () => { x.db.update('games', x.game.id, { imported: JSON.stringify({ at: Date.now() + 1 }) }); return ''; },
+    offers: async () => (await s.edits(x.game as any)).map((o) => `${o.how} ${o.file}`).join(), file: (f: string) => readFileSync(join(dir, f), 'utf8'), choose: async () => { const l = await s.edits(x.game as any); return (await x.engine.fromStudio(x.game.id, (g) => s.take(g, l.map((o) => o.id), Object.fromEntries(l.map((o) => [o.id, o.seen]))))).files.join(); },
     state: () => s.state().connected.map((c) => [c.edited.join(), ...(c.models ? [c.models] : []), c.game].join('/')).join(), close: () => { s.stop(); return ''; }, open: async () => { s = await x.open(); return ''; },
   };
   const names = Object.keys(app), lua = await LuauState.createAsync(Object.fromEntries(names.map((n) => [`app_${n}`, app[n]])));
   const code = `${read('./json.luau')}
 local app = { ${names.map((n) => `${n} = app_${n}`).join(', ')} }
-local host = { json = json, encode = app.encode, fetch = function(u, k) local r = app.fetch(u, k) if r == "" then return nil end local at = string.find(r, "\\n", 1, true) return string.sub(r, at + 1), tonumber(string.sub(r, 1, at - 1)) end }
+local host = { json = json, encode = app.encode, fetch = function(u, k, m, b) local r = app.fetch(u, k, m, b) if r == "" then return nil end local at = string.find(r, "\\n", 1, true) return string.sub(r, at + 1), tonumber(string.sub(r, 1, at - 1)) end }
 local function fake(...) ${read('./fake-studio.luau')} end
 local env, calls, services, make = fake(host)
 local p = {}

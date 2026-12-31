@@ -8,7 +8,7 @@ import { execFile } from 'node:child_process';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { keyOf, modelsBefore } from './models.ts';
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
-import { createServer, type ServerResponse } from 'node:http';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import type { Config } from './config.ts';
 import type { Db, Game } from './db.ts';
@@ -20,12 +20,14 @@ import { mapChanges, type MapChange } from './mapchange.ts';
 import { placementsIn, type Placement } from './placing.ts';
 import { withAnimations } from './animation.ts';
 import { NO_ROJO } from './rojo.ts';
+import { fingerprint, workOut, writeScript, type Edit, type Offer } from './edits.ts';
+export { fingerprint };
 
 export const STUDIO_PORT = 4879;
 const FILE = 'BrickForeman.lua', OLD_FILE = 'RobloxGameMaker.lua'; // the app's name until 28 December 2026
 interface Version { rev: string; /** What changed scripts were before, see earlier(). */ before: string[]; items: Item[]; skipped: string[]; models: { name: string; key: string; path: string; /** It was in the game before it was imported. */ old?: boolean; /** So was it, but its file changed since. */ changed?: boolean; /** It goes in as parts: where each one goes. */ to?: string[][] }[]; /** Left out when the file cannot be read: then nothing is moved. */ placed?: Placement[]; maps: MapChange[]; problems: string[] }
 interface Seen { at: number; edited: string[]; models: number; /** Which ones; an older plugin only says how many. */ waiting: string[]; /** Approved map changes that are not in the place yet. */ maps: string[]; note: string }
-export interface StudioState { /** Approved models go in without a click. */ addModels: boolean; /** Games that saved something while a version was tried. */ testData: number[]; installed: boolean; problem: string; connected: { game: number; edited: string[]; models: number; waiting: string[]; maps: string[]; /** The owner said the game does not need these. */ unneeded: string[]; note: string }[] }
+export interface StudioState { /** Approved models go in without a click. */ addModels: boolean; /** Games that saved something while a version was tried. */ testData: number[]; installed: boolean; problem: string; connected: { game: number; edited: string[]; models: number; waiting: string[]; maps: string[]; /** Scripts changed there that can come into the app. */ ready: number; /** So can these, but the app never put them there, so nobody knows which one is newer. */ unsure: number; /** The owner said the game does not need these. */ unneeded: string[]; note: string }[] }
 
 /** A place file that says nothing about its lighting counts as an old "Compatibility" one, and Studio shows a message about that each time.
  *  So places get Roblox's current lighting, unless the game chose its own. Syncing leaves this out: plugins may not set it. */
@@ -80,8 +82,6 @@ export async function outside<T>(dir: string, out: string, project: object, buil
   clear(); mkdirSync(at, { recursive: true });
   try { symlinkSync(resolve(dir), link, 'junction'); writeFileSync(file, JSON.stringify(project)); return await build(file); } finally { try { clear(); } catch (e: any) { console.error(`Clearing ${at}: ${e.message}`); } }
 }
-/** The same as the plugin's: tells whether two scripts are the same without sending them. */
-export function fingerprint(s: string) { const b = Buffer.from(s.replace(/\r\n?/g, '\n')); let h = 5381; for (const x of b) h = (h * 33 + x) % 4294967296; return `${b.length}:${h}`; }
 /** What scripts of an imported game were before approved work changed them. A script in the place that still is one of these was not edited by the owner. */
 async function earlier(x: Game): Promise<string[]> {
   if (!x.imported) return [];
@@ -92,7 +92,7 @@ async function earlier(x: Game): Promise<string[]> {
 
 /** Games that are tried before they are approved reach their test data here. */
 export const testUrl = (port: number) => `http://localhost:${port}/test-data`;
-export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; pluginsDir?: string; addModels?: () => boolean; /** Uploads for this game's place are under way elsewhere. */ holds?: (id: number) => boolean; onChange: () => void }) {
+export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; pluginsDir?: string; addModels?: () => boolean; /** Uploads for this game's place are under way elsewhere. */ holds?: (id: number) => boolean; /** Brings scripts that were changed in Studio into the game's files, and says how it went. */ bring?: (id: number, ids: string[]) => Promise<string>; onChange: () => void }) {
   const { cfg, db } = d, port = d.port ?? STUDIO_PORT, dir = d.pluginsDir ?? process.env.GAME_MAKER_PLUGINS ?? join(process.env.LOCALAPPDATA ?? '', 'Roblox', 'Plugins'), target = join(dir, FILE);
   const saved = db.get<{ value: string }>(`SELECT value FROM settings WHERE key='studio'`);
   /** key: only our own plugin may read the games. id: tells games of different copies of this app apart. */
@@ -187,14 +187,31 @@ export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; p
     try { return await read(m.path); } catch (e: any) { throw new Error(`${m.name} cannot be added: ${e.message}`); }
   }
 
+  /** Scripts the owner changed in Studio, as the plugin last sent them. */
+  const edits = new Map<number, Map<string, Edit>>(), /** What came back into the files already: the place may take the app's version over these. */ taken = new Map<number, Set<string>>();
+  /** Keeps what is still changed there, and says what has to be sent. */
+  function wanted(id: number, texts: string): string[] {
+    const had = edits.get(id) ?? new Map<string, Edit>(), list = texts.split('\n').map((l) => l.split('\t')).filter((l) => l.length === 3 && l[0]).slice(0, 50), now = new Map<string, Edit>(), send: string[] = [];
+    for (const [path, base, print] of list) { const e = had.get(path); if (e && e.base === base && fingerprint(e.source) === print) now.set(path, e); else send.push(path); }
+    if (now.size !== had.size) d.onChange(); edits.set(id, now); return send.slice(0, 10);
+  }
+  const bodyOf = async (req: IncomingMessage) => { const parts: Buffer[] = []; let n = 0; for await (const p of req) { n += p.length; if (n > 2_000_000) throw new Error('That is too long'); parts.push(p); } return JSON.parse(Buffer.concat(parts).toString('utf8')); };
+
   const json = (res: ServerResponse, code: number, v: unknown) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(v)); };
   const same = (a: unknown) => typeof a === 'string' && a.length === own.key.length && timingSafeEqual(Buffer.from(a), Buffer.from(own.key));
-  const server = createServer(async (req, res) => {
+  const server = createServer({ maxHeaderSize: 131_072 }, async (req, res) => { // the plugin sends its lists in the address
     try {
       if (!req.headers.origin && /^(localhost|127\.0\.0\.1):\d+$/.test(req.headers.host ?? '') && /^\/test-data(\?|$)/.test(req.url ?? '')) return await saves.answer(req, res);
       // Websites send an Origin and other programs do not know the key.
       if (req.headers.origin || !/^(localhost|127\.0\.0\.1):\d+$/.test(req.headers.host ?? '') || !same(req.headers['x-game-maker-key'])) return json(res, 403, { error: 'This plugin belongs to another copy of Brick Foreman. Set up syncing again in its Settings.' });
       const url = new URL(req.url!, 'http://localhost'), q = url.searchParams;
+      if (req.method === 'POST' && (url.pathname === '/edit' || url.pathname === '/bring')) {
+        const x = game(q.get('game')); if (!x) return json(res, 404, { error: 'This place belongs to a game that is not in this copy of Brick Foreman', unknown: true });
+        const b = await bodyOf(req), of = edits.get(x.id) ?? new Map<string, Edit>();
+        if (url.pathname === '/bring') { if (!d.bring) return json(res, 404, { error: 'Not found' }); const said = await d.bring(x.id, [...of.keys()]); return json(res, 200, { said }); }
+        if (![b.path, b.base, b.source].every((v) => typeof v === 'string') || b.path.length > 1000 || b.base.length > 40 || (of.size >= 500 && !of.has(b.path))) return json(res, 400, { error: 'That is not a script' });
+        of.set(b.path, { path: b.path, base: b.base, source: b.source.replace(/\r\n?/g, '\n') }); edits.set(x.id, of); d.onChange(); return json(res, 200, { ok: true });
+      }
       if (req.method !== 'GET') return json(res, 405, { error: 'Only reading is possible' });
       if (url.pathname === '/games') return json(res, 200, { games: db.all<Game>('SELECT * FROM games ORDER BY id DESC').map((x) => ({ id: mark(x.id), name: x.name })) });
       const x = game(q.get('game')); if (!x) return json(res, 404, { error: 'This place belongs to a game that is not in this copy of Brick Foreman', unknown: true });
@@ -207,7 +224,8 @@ export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; p
         const now: Seen = { at: Date.now(), edited: (q.get('edited') ?? '').split('\n').filter(Boolean).slice(0, 50), models: Math.max(0, Number(q.get('models')) || 0), waiting: (q.get('waiting') ?? '').split('\n').filter((n) => give.models.some((m) => m.name === n)), maps: (q.get('maps') ?? '').split('\n').filter((n) => v.maps.some((m) => m.name === n)), note: (q.get('note') ?? '').slice(0, 300) };
         if (q.get('rev') === give.rev && now.models === now.waiting.length) remember(x.id, q.get('owner') ?? '', give.models.filter((m) => !now.waiting.includes(m.name)));
         seen.set(x.id, now); last.set(x.id, now); if (!old || JSON.stringify({ ...old, at: 0 }) !== JSON.stringify({ ...now, at: 0 })) d.onChange();
-        return json(res, 200, q.get('rev') === give.rev ? { rev: give.rev, auto } : { rev: give.rev, auto, name: x.name, before: v.before, items: v.items, skipped: v.skipped, problems: v.problems, models: give.models.map(({ name, key, old, changed, to, path }) => ({ name, key, size: statSync(path, { throwIfNoEntry: false })?.size ?? 0, ...(old ? { old } : {}), ...(changed ? { changed } : {}), ...(to ? { to } : {}) })), placed: v.placed, maps: v.maps.map(({ name, key, about, says }) => ({ name, key, about, says })) });
+        const texts = q.get('texts'), send = texts === null ? [] : wanted(x.id, texts);
+        return json(res, 200, q.get('rev') === give.rev ? { rev: give.rev, auto, send } : { rev: give.rev, auto, send, taken: [...taken.get(x.id) ?? []], name: x.name, before: v.before, items: v.items, skipped: v.skipped, problems: v.problems, models: give.models.map(({ name, key, old, changed, to, path }) => ({ name, key, size: statSync(path, { throwIfNoEntry: false })?.size ?? 0, ...(old ? { old } : {}), ...(changed ? { changed } : {}), ...(to ? { to } : {}) })), placed: v.placed, maps: v.maps.map(({ name, key, about, says }) => ({ name, key, about, says })) });
       }
       const key = q.get('key') ?? '', part = q.get('part') ?? '';
       if (url.pathname === '/map') { const m = (await version(x)).maps.find((y) => y.name === q.get('name') && y.key === key); return m ? json(res, 200, { name: m.name, key: m.key, changes: m.changes }) : json(res, 404, { error: 'That map change is no longer the same. Try again.' }); }
@@ -221,7 +239,7 @@ export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; p
   });
   server.on('error', (e: any) => { problem = e.code === 'EADDRINUSE' ? `Another program uses port ${port}, which syncing needs. If a second copy of this app is open, close it.` : e.message; d.onChange(); });
   // Studio closed, or the place was: nobody says goodbye, so notice the silence.
-  const watch = setInterval(() => { let gone = false; for (const [id, s] of seen) if (Date.now() - s.at > 9000) { seen.delete(id); last.set(id, s); gone = true; } if (gone) d.onChange(); }, 3000); watch.unref();
+  const watch = setInterval(() => { let gone = false; for (const [id, s] of seen) if (Date.now() - s.at > 9000) { seen.delete(id); edits.delete(id); last.set(id, s); gone = true; } if (gone) d.onChange(); }, 3000); watch.unref();
 
   return {
     /** Starts answering, and brings an installed plugin up to date with this version of the app. */
@@ -234,7 +252,18 @@ export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; p
     stop() { clearInterval(watch); server.close(); server.closeAllConnections(); },
     /** For work that must not go on next to the owner's Studio: a place that was busy for a moment still counts. */
     missing, open: (id: number) => seen.has(id) || Date.now() - (last.get(id)?.at ?? 0) < 60_000,
-    state: (): StudioState => ({ addModels: !!d.addModels?.(), installed: installed(), problem, testData: saves.games(), connected: [...seen].map(([id, { at: _, ...s }]) => { const v = versions.get(id); return { game: id, ...s, unneeded: v ? offered(id, v).out : [] }; }) }),
+    state: (): StudioState => ({ addModels: !!d.addModels?.(), installed: installed(), problem, testData: saves.games(), connected: [...seen].map(([id, { at: _, ...s }]) => { const v = versions.get(id); return { game: id, ...s, ready: [...edits.get(id)?.values() ?? []].filter((e) => e.base).length, unsure: [...edits.get(id)?.values() ?? []].filter((e) => !e.base).length, unneeded: v ? offered(id, v).out : [] }; }) }),
+    /** What the scripts changed in Studio would change in the game's files. */
+    async edits(x: Game): Promise<Offer[]> { if (!d.rojo) throw new Error(NO_ROJO); return (await workOut(d.rojo, x.path, [...edits.get(x.id)?.values() ?? []])).map(({ text: _, ...o }) => o); },
+    /** Writes them into the files, for the caller to put into git. seen: what the owner looked at, by script. Without it only what is certain goes in. */
+    async take(x: Game, ids: string[], seen?: Record<string, string>): Promise<{ files: string[]; left: { name: string; why: string }[] }> {
+      if (!d.rojo) throw new Error(NO_ROJO); const all = edits.get(x.id), list = await workOut(d.rojo, x.path, ids.map((i) => all?.get(i)).filter((e) => !!e)), files: string[] = [], left: { name: string; why: string }[] = [], here = taken.get(x.id) ?? new Set<string>();
+      for (const o of list) {
+        const why = o.how === 'cannot' ? o.why : !seen && o.how === 'choose' ? 'Look at it in the app and choose.' : seen && seen[o.id] !== o.seen ? 'It changed while you were looking. Look at it again.' : ''; if (why) { left.push({ name: o.name, why }); continue; }
+        writeScript(join(x.path, o.file), o.text); files.push(o.file); here.add(fingerprint(all!.get(o.id)!.source));
+      }
+      taken.set(x.id, here); return { files, left };
+    },
     /** Says which models the game needs in its place, or takes that back. Nothing is removed from Studio or from the game's files. */
     async need(x: Game, names: string[], needed: boolean) {
       const v = await version(x), no = unneeded(x.id), stands = new Set(v.placed?.map((p) => p.model));

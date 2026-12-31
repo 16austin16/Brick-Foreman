@@ -63,7 +63,7 @@ services.HttpService = {
 	UrlEncode = function(_, s) return host.encode(s) end,
 	JSONDecode = function(_, s) return json.decode(s) end,
 	JSONEncode = function(_, t) return json.encode(t) end,
-	RequestAsync = function(_, r) assert(r.Method == "GET") local body, code = host.fetch(r.Url, r.Headers["X-Game-Maker-Key"]) if not body then error("HttpError: ConnectFail") end return { Body = body, StatusCode = code } end,
+	RequestAsync = function(_, r) assert(r.Method == "GET" or (r.Method == "POST" and r.Body)) local body, code = host.fetch(r.Url, r.Headers["X-Game-Maker-Key"], r.Method, r.Body or "") if not body then error("HttpError: ConnectFail") end return { Body = body, StatusCode = code } end,
 }
 services.RunService = { IsRunning = function() return false end }
 services.ScriptEditorService = { GetEditorSource = function(_, i) return i.Source end, UpdateSourceAsync = function(_, i, f) i.Source = f(i.Source) end }

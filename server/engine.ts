@@ -795,6 +795,16 @@ export class Engine extends EventEmitter {
       const paths = [...now.keys()]; await g.git(game.path, 'add', '--', ...paths); if ((await g.git(game.path, 'status', '--porcelain', '--', ...paths)).trim()) await g.git(game.path, 'commit', '-m', `Notes: ${paths.map((p) => basename(p)).join(', ')}`, '--', ...paths);
     });
   }
+  /** Scripts the owner changed in Studio become part of the approved game, as one step in its history. */
+  fromStudio(gameId: number, take: (game: Game) => Promise<{ files: string[]; left: { name: string; why: string }[] }>) {
+    const game = this.game(gameId); return this.locked(gameId, async () => {
+      await keepUp(game); const { files, left } = await take(game); if (!files.length) return { files, left };
+      await g.git(game.path, 'add', '--', ...files); if ((await g.git(game.path, 'status', '--porcelain', '--', ...files)).trim()) await g.git(game.path, 'commit', '-m', `Changed in Studio: ${files.map((f) => basename(f)).join(', ')}`, '--', ...files);
+      this.say(gameId, 'app', `Your changes from Studio are in the game: ${files.map((f) => basename(f)).join(', ')}.`);
+      this.notifyLead(gameId, `[App] The owner changed these scripts in Studio, and the changes are in the approved game now: ${files.join(', ')}. Agents that start from now on work with them. When an agent that is already working hands in one of these files, both changes are put together. Do not undo what the owner changed.`);
+      this.changed(gameId); return { files, left };
+    });
+  }
   /** One after the other, each sent only once. Stops at the first problem, as the next ones would likely meet it too. */
   private async sellAll(gameId: number, rows: SellRow[]) {
     const out: string[] = [];

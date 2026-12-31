@@ -27,7 +27,7 @@ const code = join(app, 'resources', 'app'), top = readdirSync(code).sort().join(
 if (existsSync(join(code, 'node_modules', CLAUDE))) throw new Error('The Claude program is still inside');
 const [file] = (await installer({
   prepackaged: app, projectDir: root, win: ['nsis'], x64: true, publish: 'never',
-  config: { appId: name === 'Brick Foreman' ? 'local.brick-foreman' : 'local.brick-foreman-test', productName: name, extraMetadata: { version }, directories: { output: join(out, 'build') }, electronVersion: read('node_modules/electron/package.json').version, npmRebuild: false, compression: 'normal',
+  config: { appId: name === 'Brick Foreman' ? 'local.brick-foreman' : 'local.brick-foreman-test', productName: name, extraMetadata: { version, ...(name !== 'Brick Foreman' && { name: 'brick-foreman-test' }) }, directories: { output: join(out, 'build') }, electronVersion: read('node_modules/electron/package.json').version, npmRebuild: false, compression: 'normal',
     win: { icon: join(root, 'desktop', 'icon.ico') }, nsis: { oneClick: true, perMachine: false, include: join(root, 'desktop', 'installer.nsh'), artifactName: 'Brick-Foreman-Setup-${version}.exe', shortcutName: name, differentialPackage: false, deleteAppDataOnUninstall: false, runAfterFinish: true } },
 })).filter((f) => f.endsWith('.exe'));
 const to = join(out, `Brick-Foreman-Setup-${version}.exe`); cpSync(file, to); rmSync(join(out, 'build'), { recursive: true, force: true });

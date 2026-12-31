@@ -301,14 +301,16 @@ export function roblox({ db, dataDir, build, changed, animations: motions, untou
       })().finally(() => reading.delete(id)));
       try { return { needs: null, numbers: await reading.get(id)! }; } catch (e: any) { if (e.needs) return { needs: 'permission', numbers: null }; throw e; }
     },
+    /** The owner's own number on Roblox, or 0. */
+    async me(): Promise<number> { if (key && !owner) await this.use(key, true); return Number(owner) || 0; },
     /** One entry of a data store of the published game. Only ever read. */
     async read(id: number, what: Where): Promise<unknown> { return (await this.entry(id, what))?.value; },
     /** All of one entry. For a change the key also has to be allowed to write it, which is checked before anything is offered to the owner. */
     async entry(id: number, { store, key: entry, scope }: Where, change = false): Promise<Entry | undefined> {
-      const u = saved(game(id)).universe; if (!u) throw new Error('This game is not on Roblox yet, so it has not saved anything.'); if (!key) throw new Error('The owner has not saved a Roblox API key yet. It is made on the Roblox page of the app.');
+      const u = saved(game(id)).universe; const no = (needs: string, text: string) => Object.assign(new Error(text), { needs }); if (!u) throw no('link', 'This game is not on Roblox yet, so it has not saved anything.'); if (!key) throw no('key', 'The owner has not saved a Roblox API key yet. It is made on the Roblox page of the app.');
       const may = () => allows(DATA, 'read') && (!change || allows(DATA, 'update')); if (!may()) await this.use(key, true); // it may have been given more permissions
-      if (!allows(DATA, 'read')) throw new Error("The owner's Roblox API key may not read saved data. Tell them: in the Creator Hub, open the API key, add the API System universe-datastores, choose this game, and tick only \"read\" under universe-datastores.objects. Then ask again. Nothing has to be changed in the app.");
-      if (!may()) throw new Error("The owner's Roblox API key may read saved data but not change it. Tell them: in the Creator Hub, open the API key and tick \"update\" under universe-datastores.objects for this game. Then ask again. Nothing has to be changed in the app.");
+      if (!allows(DATA, 'read')) throw no('read', "The owner's Roblox API key may not read saved data. Tell them: in the Creator Hub, open the API key, add the API System universe-datastores, choose this game, and tick only \"read\" under universe-datastores.objects. Then ask again. Nothing has to be changed in the app.");
+      if (!may()) throw no('update', "The owner's Roblox API key may read saved data but not change it. Tell them: in the Creator Hub, open the API key and tick \"update\" under universe-datastores.objects for this game. Then ask again. Nothing has to be changed in the app.");
       try { const v = await call('read the saved data', 'GET', entryAt(u, store, scope, entry)); return { value: v.value, revision: String(v.revisionId ?? ''), etag: v.etag, users: v.users, attributes: v.attributes }; } catch (x: any) { if (x.status === 404) return undefined; throw x; }
     },
     /** Saves a new value, once, and only over the version it was made from. Roblox clears who and what an entry is marked with unless that is sent along. */

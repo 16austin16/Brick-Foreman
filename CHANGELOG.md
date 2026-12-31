@@ -5,6 +5,9 @@
 - The library has check boxes, so you can save, add to a game, share, approve or remove several things at once.
 - When you restart the servers, now or with a planned update, you can write a message for the players in them.
 - The Studio panel shows the file name of each map change, such as 01-CityHill, next to what it does.
+- New page: Notes. It shows the notes you write in your own game's admin menu. You can add notes from the app, tick them off, and send the ones you choose to the orchestrator.
+- Scripts you change in Studio can come back into the app. It shows what you changed, and puts it together with what agents changed in the same file. Restart Studio once to get the new panel.
+- Clearer wording in the app, the installer and the uninstaller, which now says that your games stay.
 - Fixed: picking another test player while Studio was still open could keep the save of the one before.
 
 ## 0.1.0 beta 3, 30 December 2026

@@ -2,7 +2,7 @@
 -- Installed by the app (Settings, Roblox Studio). It only acts in places that belong to one of your games there:
 -- those carry the attribute GameMakerGame on ServerStorage. Everywhere else it does nothing until you connect the place.
 --   * Scripts, folders and other things from the game's files go in by themselves.
---   * A script you changed here is left alone until you say otherwise.
+--   * A script you changed here is left alone until you say otherwise. The app hears about it, so that you can bring it in there.
 --   * Approved models are put where the game says. One you moved, or took out, stays as you left it until the game has a new place for it.
 --   * Models are added when you click "Add models", because Roblox stores their meshes in your account.
 --   * Approved changes to the map wait until you click "Put it in". Each is one step in Undo.
@@ -35,6 +35,11 @@ local NOT_HERE = "GameMakerModelsNotHere" -- on ServerStorage: the owner said th
 local rev = ""
 local latest: any = nil -- the newest version of the game the app sent
 local edited: { string } = {} -- scripts changed here, not overwritten
+local leftover: { string } = {} -- of these, the ones the game no longer has
+local scripts: { [any]: { path: string, s: string } } = {} -- every script of the game in this place, with the app's text
+local looks = 0 -- how often the app was asked
+local brought, broughtAt = "", 0 -- how the last bringing in went, and when
+local own: { [any]: { path: string, text: string, print: string, still: boolean } } = {} -- the ones that differ. still: nobody typed since the last look
 local waiting: { any } = {} -- models that are not in the place yet
 local auto = false -- the owner wants them to go in without a click
 local rounds = 0 -- how often the app answered. A copy for a test loses its mark within the first moments, before anything goes in by itself
@@ -78,6 +83,17 @@ local function get(path: string, query: { [string]: string }?): (any, string?)
 	return data
 end
 
+local function post(path: string, body: any): (any, string?)
+	local ok, res = pcall(function()
+		return HttpService:RequestAsync({ Url = BASE .. path .. "?game=" .. HttpService:UrlEncode(tostring(ServerStorage:GetAttribute(MARK))), Method = "POST", Headers = { ["X-Game-Maker-Key"] = KEY, ["Content-Type"] = "application/json" }, Body = HttpService:JSONEncode(body) })
+	end)
+	if not ok then return nil, "Cannot reach Brick Foreman: " .. tostring(res) end
+	local ok2, data = pcall(function() return HttpService:JSONDecode((res :: any).Body) end)
+	if not ok2 or type(data) ~= "table" then return nil, "Brick Foreman gave an answer this plugin cannot read." end
+	if data.error then return nil, tostring(data.error) end
+	return data
+end
+
 -- ------------------------------------------------------------------ reading and writing scripts
 local function lines(s: string): string
 	return (string.gsub(string.gsub(s, "\r\n", "\n"), "\r", "\n"))
@@ -97,6 +113,34 @@ local function writeSource(inst: any, s: string)
 	-- through the editor, so a script that is open shows the new text too
 	local ok = pcall(function() ScriptEditorService:UpdateSourceAsync(inst, function() return s end) end)
 	if not ok or readSource(inst) ~= s then inst.Source = s end
+end
+-- which scripts of the game are different here now
+local function findEdits()
+	local now, list = {}, {}
+	for inst, app in pairs(scripts) do
+		if inst.Parent == nil then continue end
+		local text = readSource(inst)
+		if text ~= app.s then
+			local was = own[inst]
+			if was and was.text == text then was.still = true now[inst] = was
+			else now[inst] = { path = app.path, text = text, print = fingerprint(text), still = false } end
+			table.insert(list, (string.gsub(app.path, ":%w+", "")))
+		end
+	end
+	for _, p in leftover do table.insert(list, p) end
+	table.sort(list)
+	own, edited = now, list
+end
+-- the app is told where they are, what they were and what they are, and then asks for the texts it does not have
+local function editsText(): string
+	local list, some, size = {}, {}, 0
+	for inst, e in pairs(own) do if e.still then table.insert(list, e.path .. "\t" .. tostring(inst:GetAttribute(SOURCE) or "") .. "\t" .. e.print) end end
+	table.sort(list)
+	for _, l in list do -- it all goes into one address, so the rest comes later
+		size += #l
+		if #some < 50 and size < 6000 then table.insert(some, l) end
+	end
+	return table.concat(some, "\n")
 end
 
 -- ------------------------------------------------------------------ putting the game's files in place
@@ -129,9 +173,11 @@ local function sync(v: any, force: boolean): boolean
 	local problems: { string } = {}
 	local before: { [string]: boolean } = {} -- scripts as they were before approved work changed them
 	for _, f in v.before or {} do before[f] = true end
+	local taken: { [string]: boolean } = {} -- texts from here that the app has in its version now
+	for _, f in v.taken or {} do taken[f] = true end
 	local gone: { [string]: string } = {}
 	pcall(function() gone = HttpService:JSONDecode(ServerStorage:GetAttribute(GONE) or "{}") end)
-	edited = {}
+	leftover, scripts = {}, {}
 
 	local function setProps(inst: Instance, item: any, path: string)
 		for name, p in pairs(item.p or {}) do
@@ -152,15 +198,14 @@ local function sync(v: any, force: boolean): boolean
 					local ours = inst:GetAttribute(PATH) ~= nil
 					if inst:GetAttribute(PATH) ~= here then inst:SetAttribute(PATH, here); changed = true end
 					if item.s then
+						scripts[inst] = { path = here, s = item.s }
 						local current, last = readSource(inst), inst:GetAttribute(SOURCE)
 						if current == item.s then
 							if last ~= fingerprint(item.s) then inst:SetAttribute(SOURCE, fingerprint(item.s)); changed = true end
-						elseif force or (last ~= nil and last == fingerprint(current)) or (last == nil and before[fingerprint(current)]) then
+						elseif force or (last ~= nil and last == fingerprint(current)) or (last == nil and before[fingerprint(current)]) or taken[fingerprint(current)] then
 							writeSource(inst, item.s)
 							inst:SetAttribute(SOURCE, fingerprint(item.s))
 							changed = true
-						else
-							table.insert(edited, plainPath)
 						end
 					end
 					if item.h and inst:GetAttribute(PRINT) ~= item.h then
@@ -181,6 +226,7 @@ local function sync(v: any, force: boolean): boolean
 					if item.s then
 						(made :: any).Source = item.s
 						made:SetAttribute(SOURCE, fingerprint(item.s))
+						scripts[made] = { path = here, s = item.s }
 					end
 					made:SetAttribute(PATH, here)
 					if item.h then made:SetAttribute(PRINT, item.h) end
@@ -223,7 +269,7 @@ local function sync(v: any, force: boolean): boolean
 						gone[mine] = nil
 						changed = true
 					else
-						if c:IsA("LuaSourceContainer") then table.insert(edited, (string.gsub(mine, ":%w+", "")) .. " (no longer in the game)") end
+						if c:IsA("LuaSourceContainer") then table.insert(leftover, (string.gsub(mine, ":%w+", "")) .. " (no longer in the game)") end
 						tidy(c, mine)
 					end
 				else
@@ -239,6 +285,7 @@ local function sync(v: any, force: boolean): boolean
 		changed = true
 	end
 	keepWorld = false
+	findEdits()
 	for _, p in problems do warn("[Brick Foreman] Could not set " .. p) end
 	return changed
 end
@@ -871,9 +918,25 @@ render = function()
 	elseif ServerStorage:GetAttribute(NOT_HERE) and not busy then
 		row("TextButton", "The models from before the import are here").Activated:Connect(function() ServerStorage:SetAttribute(NOT_HERE, nil) findModels() render() end)
 	end
+	if brought ~= "" then row("TextLabel", brought) end
 	if #edited > 0 then
-		row("TextLabel", "Changed here, so not updated", true)
+		row("TextLabel", "Scripts changed here", true)
 		row("TextLabel", table.concat(edited, "\n"))
+		if next(own) then
+			row("TextLabel", "Only this place has these changes. Bring them into the app, so that agents work with them too.")
+			row("TextButton", "Bring them into the app").Activated:Connect(function()
+				if busy then note = "Click that again when the models are in." render() return end
+				busy = true -- no rounds in between, which would only send what is not being typed
+				findEdits()
+				for inst, e in pairs(own) do
+					local _, err = post("/edit", { path = e.path, base = tostring(inst:GetAttribute(SOURCE) or ""), source = e.text })
+					if err then busy, brought, broughtAt = false, err, looks render() return end
+				end
+				local v, err = post("/bring", {})
+				busy, brought, broughtAt = false, if v then tostring(v.said) else err or "", looks
+				render()
+			end)
+		end
 		row("TextButton", "Replace with the app's version").Activated:Connect(function()
 			if latest and not busy then
 				if not record("Use the app's version", function() return sync(latest, true) end) then note = "Studio was busy with another change. Click again." end
@@ -894,6 +957,7 @@ render = function()
 	row("TextButton", "Disconnect this place").Activated:Connect(function()
 		ServerStorage:SetAttribute(MARK, nil)
 		rev, latest, edited, waiting, changed, maps, missing, due, note, nextMap = "", nil, {}, {}, {}, {}, {}, false, "", nil
+		leftover, scripts, own = {}, {}, {}
 		render()
 	end)
 end
@@ -921,13 +985,16 @@ tick = function()
 	if type(mark) ~= "string" or busy or asking then return end
 	asking = true
 	local before = rev .. note .. assumed .. "/" .. #changed .. "/" .. #waiting .. #edited .. "/" .. #missing .. "/" .. #maps
+	looks += 1
+	if brought ~= "" and looks - broughtAt > 15 then brought = "" render() end
+	if looks % 3 == 0 then findEdits() end
 	local mapNames = {}
 	for _, m in maps do table.insert(mapNames, m.name) end
 	local names = {}
 	for i = 1, math.min(#waiting, 150) do names[i] = waiting[i].name end
 	local said = note
 	if auto and said == "" then for _, m in waiting do if refused[m.key] then said = m.name .. " could not go in by itself: " .. refused[m.key] end end end
-	local v, err = get("/sync", { game = mark, place = tostring(game.PlaceId), rev = rev, edited = table.concat(edited, "\n"), models = tostring(#waiting), waiting = table.concat(names, "\n"), owner = select(3, owner()), maps = table.concat(mapNames, "\n"), note = said })
+	local v, err = get("/sync", { game = mark, place = tostring(game.PlaceId), rev = rev, edited = table.concat(edited, "\n"), models = tostring(#waiting), waiting = table.concat(names, "\n"), texts = editsText(), owner = select(3, owner()), maps = table.concat(mapNames, "\n"), note = said })
 	asking = false
 	if ServerStorage:GetAttribute(MARK) ~= mark or busy then return end
 	if v then
@@ -965,6 +1032,9 @@ tick = function()
 		for _, m in maps do if m.name == nextMap.name and m.key == nextMap.key then still = m end end
 		nextMap = nil
 		if still then putMap(still) else render() end
+	end
+	for _, path in v and v.send or {} do
+		for inst, e in pairs(own) do if e.path == path and e.still then post("/edit", { path = path, base = tostring(inst:GetAttribute(SOURCE) or ""), source = e.text }) end end
 	end
 	if v then addByItself() end
 end

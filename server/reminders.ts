@@ -20,7 +20,7 @@ export function reminders(d: { db: Db; now?: () => number; /** Into the game's c
   return {
     look, coming, all: () => all('1'), start() { look(); timer = setInterval(look, 10_000); timer.unref(); }, stop() { clearInterval(timer); },
     set(game: number, text: string, at: number): Reminder {
-      text = text.trim(); if (!text || text.length > 300) throw new Error('Say in 1 to 300 characters what it is about'); if (!Number.isSafeInteger(at) || at <= now()) throw new Error(`That time is over. It is ${clock(now())} now`); if (at > now() + 2 * 366 * 86_400_000) throw new Error('Choose a time within two years');
+      text = text.trim(); if (!text || text.length > 300) throw new Error('Say in 1 to 300 characters what it is about'); if (!Number.isSafeInteger(at) || at <= now()) throw new Error(`That time has already passed. It is ${clock(now())} now`); if (at > now() + 2 * 366 * 86_400_000) throw new Error('Choose a time within two years');
       if (coming(game).length >= MOST) throw new Error(`There are ${MOST} reminders already. Remove some first`); const id = db.run('INSERT INTO reminders(game_id, text, at, created) VALUES(?,?,?,?)', game, text, at, now()); d.changed(); return all('r.id=?', id)[0];
     },
     /** Takes it away, whether it was shown or not. */

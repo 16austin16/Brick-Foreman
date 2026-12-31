@@ -127,13 +127,17 @@ Agents that write code can play the game in Roblox Studio before you see it. The
 
 `leadTools` in `server/engine.ts`. It creates tasks, and changes those that never started (`change_task`, also what goes first). It pauses and resumes agents and removes added kinds of agent when the owner asks. Changes to notes (`change_notes`, only .md and .txt) and reading saved data (`read_saved_data`) are cards the owner answers first. Reading uses Open Cloud's data store entries with the owner's own key, only GET, one entry at a time, and the owner's yes counts for one store in one game until it is given back. Roblox cannot limit a key to one store, so that limit is the app's.
 
+## The game's own notes
+
+`server/notes.ts` shows the notes admins write in the game's own menu. They stay in the game's data store; the app keeps only where they are (`notes-<game>` in `settings`) and which ones went to the orchestrator. The place is guessed from the code and confirmed by the owner. What a note looks like is worked out from the ones that are there, so a new one has the same fields; if every note has a field the app does not know, it only reads. Each change is written over exactly the version that was read, and starts again if the game saved a newer one. Text for other admins has to go through Roblox's filter, which only a running game can ask for, so they get a stand-in for it. Nothing reaches the AI before the owner sends a note to the orchestrator.
+
 ## Studio syncing
 
 Settings > Roblox Studio > Turn on adds a small plugin (`BrickForeman.lua`) to Studio's plugin folder. From then on "Open game in Studio" opens one lasting place, `<game folder>/<name>.rbxl`, which is yours to edit and save.
 
-- Only approved work syncs, and only from the app to Studio.
+- Only approved work goes into the place. Scripts the owner changed there come back when they say so (`server/edits.ts`): the plugin sends the text of a changed script with the fingerprint of what the app last put there. If the file still is that version, the new text goes in. If the file changed too, git merges the two from the version in the history that has the fingerprint. When both changed the same lines, or that version is unknown, the owner chooses. Each time is one step in the game's history.
 - A place is connected through the attribute `GameMakerGame` on ServerStorage. Other places can be connected from the Brick Foreman panel; the plugin does nothing in the rest.
-- Scripts you changed in Studio are listed, not overwritten. Things you delete from Workspace stay deleted.
+- Scripts you changed in Studio are listed, not overwritten. The plugin looks for changes every third round, and sends a script once nobody typed in it between two looks. Things you delete from Workspace stay deleted.
 - Models an imported game had already count as in the place. They are known by their contents and by name (`modelsBefore` in `server/models.ts`), so one whose file changed later is listed as changed, not as new, and nothing happens to it until the owner clicks. A model with a parts list is offered like a new one, because the list says where it goes.
 - Models are uploaded to the owner's Roblox account, or the group that owns the game, when they click Add. Roblox needs that to save meshes in a place. With the setting `addModels` (off at first) the plugin does this by itself after an approval. It then leaves alone what the owner made, tries a refused model only once, and adds one model per round, so scripts still come in between.
 - Up to six shapes and pictures are uploaded at the same time (`AT_ONCE` in `server/studio-plugin.luau`). Roblox has a limit per minute it does not name; when it answers that, all of them wait and try again. The numbers of everything uploaded are kept in `data/uploads-<owner>.json`, because plugin settings of local plugins get lost.

@@ -8,6 +8,6 @@ import { data, ROOT } from './home.mjs';
 const next = join(dirname(ROOT), 'next');
 let again = false;
 if (app.isPackaged && existsSync(next) && app.requestSingleInstanceLock()) {
-  try { cpSync(next, ROOT, { recursive: true }); rmSync(next, { recursive: true, force: true }); again = !existsSync(next); } catch (e) { appendFileSync(join(data, 'app.log'), `The new version could not be put in place: ${e.message}\n`); }
+  try { cpSync(next, ROOT, { recursive: true }); rmSync(next, { recursive: true, force: true }); again = !existsSync(next); } catch (e) { appendFileSync(join(data, 'app.log'), `The new version could not be installed: ${e.message}\n`); }
 }
 if (again) { app.relaunch(); app.exit(0); } else await import('./main.mjs');

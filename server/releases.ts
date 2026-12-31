@@ -37,7 +37,7 @@ export function releases(d: { db: Db; now?: () => number; /** Why this could not
       if (!['no', 'old', 'all'].includes(p.restart) || ![0, 1, 7].includes(p.every)) throw new Error('Choose what should happen'); if (!p.publish && p.restart === 'no') throw new Error('Choose to publish, to restart, or both');
       if (p.restart === 'no') p.minutes = 0; if (!Number.isInteger(p.minutes) || p.minutes < 0 || p.minutes > 60) throw new Error('Choose between 1 and 60 minutes');
       const note = p.minutes ? restartNote(b?.message) : ''; if (note) p.message = note;
-      if (!Number.isSafeInteger(p.at) || p.at <= now()) throw new Error('Choose a time that is still to come'); if (p.at > now() + 366 * 86_400_000) throw new Error('Choose a time within a year');
+      if (!Number.isSafeInteger(p.at) || p.at <= now()) throw new Error('Choose a time in the future'); if (p.at > now() + 366 * 86_400_000) throw new Error('Choose a time within a year');
       const no = d.hinders(id, p.publish, !!p.here); if (no) throw new Error(no); put(id, { ...get(id), plan: p });
     },
     cancel(id: number) { put(id, { ...get(id), plan: null }); },
