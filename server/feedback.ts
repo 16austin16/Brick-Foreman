@@ -21,7 +21,7 @@ const TEXT = ['text', 'message', 'msg', 'body', 'content', 'feedback'], SHOWN = 
 /** The messages in what is saved for one player, or null when it is something else. */
 function listOf(value: unknown): Item[] | null {
   const l = Array.isArray(value) ? value : isMap(value) ? !Object.keys(value).length ? [] : Object.values(value).find((v) => Array.isArray(v) && v.length && v.every(isMap)) ?? null : null; if (!Array.isArray(l)) return null;
-  return l.every((m) => isMap(m) && field(m, ['id', 'guid', 'uid'], isId) && field(m, [...SHOWN, ...TEXT], isText)) ? l : null;
+  const fits = l.filter((m) => isMap(m) && field(m, ['id', 'guid', 'uid'], isId) && field(m, [...SHOWN, ...TEXT], isText)); return fits.length || !l.length ? fits : null; // one that is damaged does not hide the others
 }
 const idOf = (m: Item) => String(m[field(m, ['id', 'guid', 'uid'], isId)!]), repliesOf = (m: Item) => field(m, ['replies', 'answers', 'responses'], (v) => Array.isArray(v) || (isMap(v) && !Object.keys(v).length)); // an empty table comes back without a kind
 function readable(m: Item, player: string, me: number): Message {

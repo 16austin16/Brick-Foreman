@@ -339,12 +339,16 @@ export function roblox({ db, dataDir, build, changed, animations: motions, sound
     async keys(id: number, { store, scope, prefix }: { store: string; scope: string; prefix: string }, most: number): Promise<{ keys: string[]; more: boolean }> {
       const u = saved(game(id)).universe, no = (needs: string, text: string) => Object.assign(new Error(text), { needs }); if (!u) throw no('link', 'This game is not on Roblox yet, so it has not saved anything.'); if (!key) throw no('key', 'There is no Roblox API key yet.');
       const may = () => allows(DATA, 'read') && allows(DATA, 'list'); if (!may()) await this.use(key, true); if (!may()) throw no('list', 'The Roblox API key may not list saved data.');
-      const keys: string[] = [], e = encodeURIComponent; let page = '';
-      do {
-        const v = await call('read the saved data', 'GET', `/cloud/v2/universes/${u}/data-stores/${e(store)}${scope && scope !== 'global' ? `/scopes/${e(scope)}` : ''}/entries?maxPageSize=100&filter=${e(`id.startsWith("${prefix}")`)}${page ? `&pageToken=${e(page)}` : ''}`).catch((x) => { if (x.status === 404) return {}; throw x; });
-        for (const x of v.dataStoreEntries ?? []) { const name = String(x.id ?? decodeURIComponent(String(x.path ?? '').split('/entries/')[1] ?? '')); if (name.startsWith(prefix)) keys.push(name); } page = String(v.nextPageToken ?? '');
-      } while (page && keys.length < most);
-      return { keys: keys.slice(0, most), more: !!page || keys.length > most };
+      // Roblox answers a filtered list with nothing at all, and no error, when the address leaves the scope out (reported in July 2025, still so in 2026). So the scope is always named, and an empty list is asked for again without the filter.
+      const list = async (filter: boolean) => {
+        const keys: string[] = [], e = encodeURIComponent; let page = '', asked = 0;
+        do {
+          const v = await call('read the saved data', 'GET', `/cloud/v2/universes/${u}/data-stores/${e(store)}/scopes/${e(scope || 'global')}/entries?maxPageSize=256${filter ? `&filter=${e(`id.startsWith("${prefix}")`)}` : ''}${page ? `&pageToken=${e(page)}` : ''}`).catch((x) => { if (x.status === 404) return {}; throw x; });
+          for (const x of v.dataStoreEntries ?? []) { const name = String(x.id ?? decodeURIComponent(String(x.path ?? '').split('/entries/')[1] ?? '')); if (name.startsWith(prefix)) keys.push(name); } page = String(v.nextPageToken ?? '');
+        } while (page && keys.length < most && ++asked < 40);
+        return { keys: keys.slice(0, most), more: !!page || keys.length > most };
+      };
+      const found = await list(true); return found.keys.length ? found : list(false);
     },
     /** A message to every running server. The game has to listen for it. */
     async broadcast(id: number, topic: string, message: string): Promise<void> {

@@ -1,5 +1,11 @@
 # What's new
 
+## Next version
+
+**Fixed**
+- The Feedback tab on the Admin page could stay empty although players had sent feedback. Roblox answers the way the app asked for the list with nothing, and no error. The app now asks differently, and says so when it really finds no feedback.
+- One damaged message hid all other feedback of that player.
+
 ## 0.1.0 beta 11, 31 December 2026
 
 **New**
