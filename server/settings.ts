@@ -22,7 +22,7 @@ export type Who = 'orchestrator' | 'scripter' | 'modeler' | 'reviewer';
 /** effort '' leaves the thinking time to the model's own default. */
 export interface Ai { provider: Provider; model: string; effort: string; /** Waits until its own plan is back instead of going on with the other account. */ stay?: boolean }
 /** A kind of agent the owner (or the orchestrator for them) added: a Scripter or Modeler with its own speciality and model. */
-export interface Kind extends Ai { id: string; name: string; role: Role; about: string; /** How many of them may work at the same time. */ count: number; /** Its work always goes to the model on this PC. The Scripter's account does what that cannot do. */ pc?: boolean }
+export interface Kind extends Ai { id: string; name: string; role: Role; about: string; /** How many of them may work at the same time. */ count: number; /** Its work always goes to the model on this PC. The Scripter's account does what that cannot do. */ pc?: boolean; /** It plays the game as somebody who knows nothing about it (server/player.ts). */ blind?: boolean }
 export interface Settings { local: LocalSet; /** The API key beside the plan, and its monthly amount. */ credit: Credit; maxAgents: number; /** Studio windows agents may have open at the same time; 0: as many as fit in this PC's memory. */ maxStudios: number; /** Approved models go into the owner's connected place without a click, which uploads them to their Roblox account. Off until the owner turns it on. */ addModels: boolean; /** From this percentage of a plan on, nothing of it is used any more until it resets; 0: use all of it. */ stopAt: Record<Provider, number>; /** So many percent of the ChatGPT plan are only for making pictures: agents stop that much earlier. 0: none. */ paintKeep: number; crew: Kind[]; ai: Record<Who, Ai>; review: boolean; /** Agents may try their work in Roblox Studio. */ studio: boolean; /** Agents may use free models and sounds from the Creator Store. */ store: boolean; /** Agents that write code keep their summaries short. */ brief: boolean; /** When the plan of one account is used up, the other one goes on until it is back. */ switchOver: boolean; /** Agents may make pictures with OpenAI's image model, on the ChatGPT plan. */ paint: boolean; modeling: Modeling; /** Where the owner said a program is. */ folders: Partial<Record<Modeling, string>>; setupDone: boolean; /** The tour of the pages was finished or skipped. It opens by itself until then. */ tourSeen: boolean }
 export interface Model { id: string; name: string; about: string; efforts: string[] }
 export const MAX_AGENTS = 20, MAX_KINDS = 20;
@@ -47,7 +47,8 @@ function cleanKind(k: Kind): Kind {
   if (k.role !== 'modeler' && k.role !== 'scripter') throw new Error('Choose whether it makes models or writes code');
   if (!Number.isInteger(k.count) || k.count < 1 || k.count > MAX_AGENTS) throw new Error(`Choose between 1 and ${MAX_AGENTS} of them`);
   if (k.pc === true && k.role !== 'scripter') throw new Error('The AI on this PC only writes code');
-  return { id: k.id, name, about, role: k.role, count: k.pc === true ? Math.min(k.count, 2) : k.count, ...cleanAi(k), ...(k.pc === true ? { pc: true } : {}) };
+  if (k.blind === true && (k.role !== 'scripter' || k.pc === true)) throw new Error(k.pc === true ? 'The AI on this PC cannot play the game' : 'Only an agent that does not make models can play the game');
+  return { id: k.id, name, about, role: k.role, count: k.pc === true ? Math.min(k.count, 2) : k.count, ...cleanAi(k), ...(k.pc === true ? { pc: true } : {}), ...(k.blind === true ? { blind: true } : {}) };
 }
 
 /** From this percentage of a plan on, agents and the orchestrator leave it alone. 0: they use all of it. */

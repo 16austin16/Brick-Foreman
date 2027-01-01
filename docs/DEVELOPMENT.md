@@ -197,10 +197,20 @@ Being tried out: only for the admins of the sharing service and the accounts in 
 
 - **Who gets it:** `local()` in `server/engine.ts`. Only Scripters, from the percentage `local.from` of the plan on (0: always, 100: when it is used up), or when that plan is paused. Careful tasks, trailers, agents that never switch, and work that is under way with the owner's account stay there. A task it got stuck on, or that the Reviewer returned twice, goes to the owner's account for good (`rest.notLocal`). When the model does not start, everything goes there for ten minutes.
 - **An agent of its own:** one of the owner's agents with `pc: true` (`Kind` in `server/settings.ts`). Its tasks always go there, whatever `from` says. The orchestrator makes one with the model `this-pc` in `save_agent`. Its provider and model are those of the Scripter, whose account does what the model cannot.
-- **How it runs:** Claude Code does the work as always, with a folder of its own (`data/local/claude`) and no account. It talks to a small server in `local.ts`, which asks for a secret, takes pictures out (the model only reads words, and the Reviewer is told so by `CAN_DO`) and passes the rest on. The program itself has the same secret.
+- **How it runs:** Claude Code does the work as always, with a folder of its own (`data/local/claude`) and no account. It talks to a small server in `local.ts`, which asks for a secret, takes pictures out when the model cannot see them (then it is told so, and so is the Reviewer, by `CAN_DO`) and passes the rest on. A model sees when its `mmproj` file lies in the folder: `lookIn` matches it by name, or takes the only one beside the only model. When the program does not start with it, it starts without (`blinded`). The program itself has the same secret.
 - **When:** it starts with the first task and ends three minutes after the last. `data/local/running.json` has its process number, so one that was left behind when the app was cut off is ended at the next start.
 - It costs nothing, so its runs are written down with a price of 0. "Tokens saved" on the Usage page (`saved` in `server/usage.ts`) adds up their tokens, without the tasks in `rest.notLocal`. Its price is an estimate: as many tokens at what the owner's own Scripters cost on Claude.
 - `test/local.test.ts` uses a stand-in for llama.cpp and Claude Code.
+
+## Playing blind
+
+`server/player.ts`; tests: `test/player.test.ts`. An agent with `blind: true` (`Kind` in `server/settings.ts`) plays the game as the made-up person in its brief. The task keeps how in `plays` (`Play`), so removing the agent later changes nothing.
+
+- **What it is told** is `PLAYER` and `playBrief`, nothing else: not the title of the task, no settled rules, no files, no teammates, no note of the owner about the agent. Changed rules are not sent to it, and a summary of a long run gets `playBrief` again. Everything new that is pushed to all running agents has to leave out tasks with `plays`.
+- **What it can do** are the tools of `playerTools`. They use the usual Studio tools, but errors of those go to the owner as a `problem`, because they name things of the game. The agent runs in an empty folder (`data/play/<task>`) and its gate refuses every file tool.
+- The mouse counts in pixels of the last picture; `spot` turns that into the size of the player's screen.
+- Minutes count only while the game runs (`Clock`).
+- It ends with `leave_game`: no review, nothing goes into the game, status `unneeded`. The diary are events of the kind `diary`, which `get_task` gives the orchestrator.
 
 ## Friends
 

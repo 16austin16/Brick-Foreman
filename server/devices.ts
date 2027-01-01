@@ -56,6 +56,31 @@ export async function switchDevice(use: Use, side: Side, device: Device, upright
   if (!owners && HOW.test(got.was)) owners = got.was; return got;
 }
 
+/** All of the player's screen, also beside a notch and under the top bar, which is what a picture shows. Counted like AbsolutePosition, so its top left corner is not 0, 0. */
+const AREA = `local G = game:GetService("GuiService")
+local v, top = workspace.CurrentCamera.ViewportSize, G:GetGuiInset().Y
+local ok, r = pcall(function() return G:GetInsetArea(Enum.ScreenInsets.None) end)
+local x, y, w, h = 0, -top, v.X, v.Y
+if ok and r and r.Width > 0 then x, y, w, h = r.Min.X, r.Min.Y, r.Width, r.Height end`;
+export interface Area { x: number; y: number; w: number; h: number }
+export const screenArea = async (use: Use): Promise<Area> => read(await use('execute_luau', { datamodel_type: 'Client', code: `${AREA}\nreturn game:GetService("HttpService"):JSONEncode({ x = x, y = y, w = w, h = h })`, timeout: 10 }, 20_000));
+/** On a device with a notch Studio counts the mouse from another corner than AbsolutePosition, and misses what it is told to click by name. Tried in Studio on 1 January 2027. This turns everything into places that are hit. */
+export async function aimed<T extends { x?: number; y?: number; instance_path?: string }>(use: Use, actions: T[]): Promise<T[]> {
+  const names = [...new Set(actions.flatMap((a) => a.instance_path ? [a.instance_path] : []))]; if (!names.length && !actions.some((a) => a.x !== undefined)) return actions;
+  const got = read(await use('execute_luau', { datamodel_type: 'Client', timeout: 10, code: `${AREA}
+local H, at = game:GetService("HttpService"), {}
+for i, path in H:JSONDecode(${JSON.stringify(JSON.stringify(names))}) do
+	local it = game
+	for n, part in string.split((string.gsub(path, "^game%.", "")), ".") do
+		if it then it = if n == 1 and part == "LocalPlayer" then game.Players.LocalPlayer elseif it == game.Players and part == "LocalPlayer" then it.LocalPlayer else it:FindFirstChild(part) end
+	end
+	local p = if it and it:IsA("GuiObject") then it.AbsolutePosition + it.AbsoluteSize / 2 elseif it and it:IsA("PVInstance") then workspace.CurrentCamera:WorldToScreenPoint(it:GetPivot().Position) else nil
+	at[i] = if p then { p.X, p.Y } else false
+end
+return H:JSONEncode({ dx = -x, dy = -y - top, at = at })` }, 20_000)) as { dx: number; dy: number; at: ([number, number] | false)[] };
+  return actions.map((a) => { const p = a.instance_path ? got.at[names.indexOf(a.instance_path)] : a.x !== undefined && a.y !== undefined ? [a.x, a.y] : false; if (!p) return a; const { instance_path: _, ...rest } = a; return { ...rest, x: Math.round(p[0] + got.dx), y: Math.round(p[1] + got.dy) } as T; });
+}
+
 const CHECK = (side: Side, touch: boolean, pad: boolean) => `local H, G = game:GetService("HttpService"), game:GetService("GuiService")
 local v, inset = workspace.CurrentCamera.ViewportSize, G:GetGuiInset()
 local root = ${side === 'Client' ? 'game:GetService("Players").LocalPlayer.PlayerGui' : 'game:GetService("StarterGui")'}

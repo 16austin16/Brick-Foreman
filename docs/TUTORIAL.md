@@ -153,10 +153,23 @@ Agents use up your Claude or ChatGPT plan. In **Settings**, **Agents** you choos
 - You can let agents **stop at a percentage** of your plan, so some is left for you.
 - **AI on this PC** writes code with a free model on your own graphics card, from a percentage of your plan on. It is slower and makes more mistakes, but the Reviewer still checks everything. To set it up:
   1. Download the newest Windows version of [llama.cpp](https://github.com/ggml-org/llama.cpp/releases) for your graphics card (the one with CUDA for NVIDIA), and unpack it into a new folder.
-  2. Put a model beside it, as a `.gguf` file. With a graphics card of 12 GB and 64 GB of memory, Qwen4 35B A3B in the size Q4_K_M worked well for us. A model that does not fit the card is very slow, unless its name has an A with a number, like A3B.
+  2. Put a model beside it, as a `.gguf` file. With a graphics card of 12 GB and 64 GB of memory, Qwen4 35B A3B in the size Q4_K_M worked well for us. A model that does not fit the card is very slow, unless its name has an A with a number, like A3B. If the place you got it from has a file whose name begins with `mmproj`, put it there too: with it the model can look at pictures.
   3. On the **Agents** page, click **Set up** next to **AI on this PC**, choose the folder, turn it on, and click **Try it**.
   4. Choose when scripting moves to it. The app starts and ends the model by itself. While it works it fills the graphics card, so turn it off before you play a big game.
   5. To decide yourself what it does, click **Add an agent** there. Then tell the orchestrator, for example: "Give this to the Local Scripter". Small, clear tasks suit it best.
+
+## Let somebody play who knows nothing
+
+You know your game too well to see what is unclear in it. An agent can play it as a made-up person who sees it for the first time.
+
+1. In **Settings**, **Agents**, add an agent and choose **Plays the game blind**. Your orchestrator can do that for you too.
+2. Tell the orchestrator who should play: "Let Ava play on a phone. She is 9, loves animals, gets bored quickly and has 80 Robux." One task is one person. It can also start with one of your test players, for somebody who has played before.
+3. When the person leaves the game, open the task in **Agents** and read the diary. The orchestrator reads it too and tells you what several of them have in common.
+
+- The player sees only the screen. Your files, rules, prices, chat and other tasks stay hidden, so do not put hints into the description of the person.
+- Nothing real is paid in Studio, so what is bought with Robux may not arrive. The player writes down what they would have paid for.
+- It looks at many pictures, which uses a lot of your plan. Try one person before you send eight.
+- These are made-up people. They show you what is confusing, annoying or badly timed, not what real players will spend.
 
 ## When something goes wrong
 

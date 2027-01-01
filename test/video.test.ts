@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { checkScreen, switchDevice } from '../server/devices.ts';
+import { aimed, checkScreen, screenArea, switchDevice } from '../server/devices.ts';
 import { openDb } from '../server/db.ts';
 import { Engine } from '../server/engine.ts';
 import { checkSteps, record } from '../server/video.ts';
@@ -65,4 +65,11 @@ test('an agent hands in a phone picture and a video, and old videos go after a m
   assert.deepEqual(pics.map((p: any) => [p.name, p.on ?? '', !!p.video]), [['The shop', 'small phone', false], ['Gate', '', true]]); assert.deepEqual(films(), [pics[1].video], 'the one it replaced is gone'); assert.ok(said.some((x) => /This is now a small phone \(Samsung Galaxy A06\), with a view of 718 by 339/.test(x)));
   engine.oldVideos(Date.now() + 40 * 86_400_000); assert.equal(films().length, 1, 'still waiting for the owner'); db.update('tasks', id, { status: 'approved' }); engine.oldVideos(); assert.equal(films().length, 1); engine.oldVideos(Date.now() + 40 * 86_400_000); assert.equal(films().length, 0); assert.ok(existsSync(join(shots, pics[1].shot)));
   await desk.shutdown(); db.close();
+});
+
+test('on a phone with a notch a click by name or place is moved to where Studio really clicks', async () => {
+  const code: string[] = [], use = (async (_: string, a: any) => { code.push(a.code); return [{ type: 'text', text: JSON.stringify(/w = w/.test(a.code) ? { x: -62, y: -78, w: 874, h: 401 } : { dx: 62, dy: 20, at: [[234, 89.75], false] }) }]; }) as any;
+  assert.deepEqual(await screenArea(use), { x: -62, y: -78, w: 874, h: 401 });
+  assert.deepEqual(await aimed(use, [{ action: 'mouseButtonClick', instance_path: 'LocalPlayer.PlayerGui.Shop.Buy' }, { action: 'moveTo', x: 10, y: 5 }, { action: 'wait' }, { action: 'moveTo', instance_path: 'Nowhere' }] as any[]), [{ action: 'mouseButtonClick', x: 296, y: 110 }, { action: 'moveTo', x: 72, y: 25 }, { action: 'wait' }, { action: 'moveTo', instance_path: 'Nowhere' }]);
+  code.length = 0; await aimed(use, [{ action: 'wait' }] as any[]); assert.equal(code.length, 0);
 });

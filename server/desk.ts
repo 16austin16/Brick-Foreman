@@ -59,6 +59,9 @@ const NOT_THERE = /No Roblox Studio instances are connected/i;
 /** Closes the player list, and a player's menu opened from it. The short wait lets it leave the screen. */
 const LIST_AWAY = `local S = game:GetService("StarterGui") if S:GetCoreGuiEnabled(Enum.CoreGuiType.PlayerList) then S:SetCoreGuiEnabled(Enum.CoreGuiType.PlayerList, false) task.wait(0.15) end return "ok"`;
 /** Roblox Studio for agents. Each gets a window of its own with its own version in it, never one of the owner's. They play at the same time, and wait only when this PC is short of memory. */
+export const LOST = 'Studio did not answer. That can happen when another window closes at the same moment. Look at the game first, because some of it may have been done, then do only the rest.';
+/** How long keys and clicks may take: what they wait for themselves, and about a second for each. */
+export const inputTime = (actions: { wait_time_ms?: number; text?: string }[] = []) => 10_000 + actions.reduce((n, a) => n + (a.wait_time_ms ?? 1000 + (a.text?.length ?? 0) * 100), 0);
 export function studioDesk(d: DeskDeps) {
   type Turn = Seat & { since: number; last: number; over?: boolean; closing?: Promise<void>; link?: Link; window?: Window; id?: string; file?: string; script?: string; /** The Studio its window was started with. */ version?: string | null; calls: number; /** The windows of a test with several players. */ many?: Together; /** Windows that a test with several players adds. */ extra?: number; starting?: boolean; /** Runs in the window before it closes. */ parting?: string; /** Until when it is booked, and since when. */ booked?: number; bookedFrom?: number };
   type Waiter = Seat & { since: number; go: () => void; no: (e: Error) => void };
@@ -168,6 +171,8 @@ export function studioDesk(d: DeskDeps) {
             const said = await t.link!.call('list_roblox_studios', {}, 15_000).catch(() => []); if (said.some((x) => x.type === 'text' && x.text.includes(id))) break; }
         }
       }, side = (args as { datamodel_type?: string }).datamodel_type;
+      // A key or click that is under way while another Studio window closes is never answered, but everything after it works. So nobody waits a minute for it.
+      const hands = name === 'user_mouse_input' || name === 'user_keyboard_input'; if (hands) ms ??= inputTime((args as any).actions);
       const go = async (): Promise<Content[]> => {
         if (!t.many) return send(t.id!); const { server, players, at } = t.many;
         if (name === 'start_stop_play') { const m = t.many; t.many = undefined; await finish(t.link, t.window, m); t.extra = 0; next(); return [{ type: 'text', text: 'The test with several players is over, and their windows are closed.' }]; }
@@ -177,7 +182,7 @@ export function studioDesk(d: DeskDeps) {
       };
       // Roblox's own player list lies over the game and takes clicks meant for it. It is in no picture, so an agent could not even see why nothing happens.
       const click = name === 'user_mouse_input' && (!t.many || t.many.players[t.many.at]) ? () => t.link!.call('execute_luau', { datamodel_type: 'Client', code: LIST_AWAY, timeout: 5, studio_id: t.many ? t.many.players[t.many.at] : t.id! }, 8_000).then(() => {}, () => {}) : null;
-      t.calls++; try { await click?.(); return await go(); } catch (e) { if (mine(task) !== t) throw new Error(why.get(task) ?? 'Studio was closed.'); throw e; } finally { t.calls--; t.last = Date.now(); }
+      t.calls++; try { await click?.(); return await go(); } catch (e: any) { if (mine(task) !== t) throw new Error(why.get(task) ?? 'Studio was closed.'); if (hands && /timed out/i.test(e?.message ?? '')) throw new Error(LOST); throw e; } finally { t.calls--; t.last = Date.now(); }
     },
     /** Plays with several players at once, each in a window of its own. Waits until there is room for all of them. Ends like any other test. */
     async together(task: number, players: number, onWait?: (why: string) => void) {
