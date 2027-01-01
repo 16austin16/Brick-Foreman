@@ -119,7 +119,7 @@ function TaskPage({ t, ask, tick, again, big }: { t: PhoneTask | undefined; ask:
 }
 
 const Gate = ({ title, children }: { title: string; children: ReactNode }) => <main className="gate"><img src="./icon.png" alt="" width="72" height="72" /><h1>{title}</h1>{children}</main>;
-const WHY: Record<string, string> = { cancelled: 'The sign-in was cancelled.', banned: 'This account cannot be used here.', provider: 'The sign-in page gave an answer that could not be used. Try again.', notyet: 'This account cannot use the phone page yet. It is being tried out.' };
+const WHY: Record<string, string> = { cancelled: 'The sign-in was cancelled.', banned: 'This account cannot be used here.', provider: 'Discord or GitHub did not answer properly just now. Try again in a moment.', notyet: 'This account cannot use the phone page yet. It is being tried out.' };
 
 function App() {
   const [now, setNow] = useState<Now>({ at: 'starting' }), [games, setGames] = useState<Games>([]), [id, setId] = useState<number>(() => Number(localStorage.getItem('game')) || 0), [hash, setHash] = useState(location.hash.slice(1)), [why] = useState(WHY[location.hash.slice(1)] ?? '');

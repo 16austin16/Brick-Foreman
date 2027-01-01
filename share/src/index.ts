@@ -56,6 +56,15 @@ async function begin(env: Env, name: string, url: URL): Promise<Response> {
   return redirect(to.href, setCookie(b64(new TextEncoder().encode(JSON.stringify(trip))), 600));
 }
 
+/** Asks GitHub or Discord. They turn a service like this away for a moment now and then, because it shares its address with many others, so it asks up to three times. */
+async function ask(what: string, url: string, init: RequestInit): Promise<any> {
+  for (let n = 1; ; n++) {
+    let why = 'no answer', wait = n * 700;
+    try { const r = await fetch(url, { ...init, signal: AbortSignal.timeout(8000) }), v = await r.json().catch(() => null); if (r.status !== 429 && r.status < 500 && v) return v; why = String(r.status); wait = Math.min(3000, Math.max(wait, 1000 * (Number(r.headers.get('Retry-After')) || 0))); } catch { /* the same as no answer */ }
+    if (n === 3) throw new Error(`${what}: ${why}, three times`); await new Promise((ok) => setTimeout(ok, wait));
+  }
+}
+
 async function callback(env: Env, name: string, url: URL, req: Request): Promise<Response> {
   const p = provider(env, name); if (!p?.id || !p.secret) return page('Not available', 'This way of signing in is not set up.', 404);
   let trip: Trip | null = null;
@@ -66,11 +75,10 @@ async function callback(env: Env, name: string, url: URL, req: Request): Promise
   const code = url.searchParams.get('code'); if (!code) return home({ error: 'cancelled' });
   let who: { id: unknown; name: unknown; handle: unknown };
   try {
-    const t: any = await fetch(p.token, { method: 'POST', headers: { Accept: 'application/json', 'User-Agent': 'brick-foreman-share' },
-      body: new URLSearchParams({ client_id: p.id, client_secret: p.secret, code, grant_type: 'authorization_code', redirect_uri: `${url.origin}/signin/${name}/callback`, code_verifier: trip.verifier }) }).then((r) => r.json());
+    const t = await ask('token', p.token, { method: 'POST', headers: { Accept: 'application/json', 'User-Agent': 'brick-foreman-share' },
+      body: new URLSearchParams({ client_id: p.id, client_secret: p.secret, code, grant_type: 'authorization_code', redirect_uri: `${url.origin}/signin/${name}/callback`, code_verifier: trip.verifier }) });
     if (typeof t.access_token !== 'string') throw new Error(`no token: ${t.error ?? 'unknown'}`);
-    const r = await fetch(p.me, { headers: { Authorization: `Bearer ${t.access_token}`, Accept: 'application/json', 'User-Agent': 'brick-foreman-share' } }); if (!r.ok) throw new Error(`who: ${r.status}`);
-    who = p.who(await r.json()); if (!/^\d{1,25}$/.test(String(who.id)) || typeof who.name !== 'string' || typeof who.handle !== 'string') throw new Error('who: unexpected answer');
+    who = p.who(await ask('who', p.me, { headers: { Authorization: `Bearer ${t.access_token}`, Accept: 'application/json', 'User-Agent': 'brick-foreman-share' } })); if (!/^\d{1,25}$/.test(String(who.id)) || typeof who.name !== 'string' || typeof who.handle !== 'string') throw new Error('who: unexpected answer');
   } catch (e: any) { console.error(`${name}: ${e.message}`); return home({ error: 'provider' }); }
   const now = Date.now(), handle = String(who.handle).slice(0, 60);
   // A name that somebody gave up can belong to another person now, who then gets it alone.
