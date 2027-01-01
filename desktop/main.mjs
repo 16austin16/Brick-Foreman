@@ -77,7 +77,7 @@ async function start() {
 
   ipcMain.handle('pick-folder', async (e, start, why) => {
     if (e.sender !== win.webContents || !e.senderFrame?.url.startsWith(`${origin}/`)) return null;
-    const r = await dialog.showOpenDialog(win, { ...(why === 'program' ? { title: 'Which folder is the program in?', buttonLabel: 'Use this folder' } : why === 'learn' ? { title: 'Which project should be studied?', buttonLabel: 'Learn from this' } : why === 'backup' ? { title: 'Where should the backups go?', buttonLabel: 'Back up here' } : why === 'import' ? { title: 'Which folder is the game in?', buttonLabel: 'Choose this folder' } : { title: 'Where should the game be saved?', buttonLabel: 'Save here' }), defaultPath: existsSync(start) ? start : undefined, properties: ['openDirectory', 'createDirectory'] });
+    const r = await dialog.showOpenDialog(win, { ...(why === 'program' ? { title: 'Which folder is the program in?', buttonLabel: 'Use this folder' } : why === 'learn' ? { title: 'Which project should be studied?', buttonLabel: 'Learn from this' } : why === 'local' ? { title: 'Which folder are llama.cpp and the model in?', buttonLabel: 'Use this folder' } : why === 'backup' ? { title: 'Where should the backups go?', buttonLabel: 'Back up here' } : why === 'import' ? { title: 'Which folder is the game in?', buttonLabel: 'Choose this folder' } : { title: 'Where should the game be saved?', buttonLabel: 'Save here' }), defaultPath: existsSync(start) ? start : undefined, properties: ['openDirectory', 'createDirectory'] });
     return r.canceled ? null : r.filePaths[0];
   });
 

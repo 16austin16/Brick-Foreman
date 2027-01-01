@@ -4,13 +4,15 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
+import { besideOf } from './api.ts';
+
 /** For a model made by somebody else: says where a picture beside it is, and nothing else is ever fetched for it. */
 export type Beside = (name: string) => string | null;
 /** 3D view of a .glb: drag to turn, wheel or two fingers to zoom. It comes from an address, or is there already as data. The figure is the height of a Roblox player, for scale. */
 export default function Viewer({ url = '', data, beside }: { url?: string; data?: ArrayBuffer; beside?: Beside }) {
   const box = useRef<HTMLDivElement>(null), wireRef = useRef<(on: boolean) => void>(() => {}), manRef = useRef<(on: boolean) => void>(() => {});
   const [state, setState] = useState<'loading' | 'ok' | string>('loading'), [wire, setWire] = useState(false), [man, setMan] = useState(true), [size, setSize] = useState('');
-  const besideRef = useRef(beside); besideRef.current = beside;
+  const besideRef = useRef(beside); besideRef.current = beside ?? besideOf(url);
   useEffect(() => {
     const el = box.current!; setState('loading'); setWire(false);
     let dead = false, stale = true;

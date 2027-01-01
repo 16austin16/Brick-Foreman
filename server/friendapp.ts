@@ -1,6 +1,6 @@
 // What the app of a linked friend may ask for, and nothing else: how the work on a game is going, what was made for it, and its approved code.
 // Only for games the owner ticked for this friend, checked again for every request, and only to look. There is no way here to the settings, accounts, keys,
-// usage, saved data of players or anything else on this PC, and nothing here changes anything.
+// usage, saved data of players or anything else on this PC, and nothing here changes anything. The one thing a friend can leave behind is a message (friendtalk.ts).
 import { createReadStream, existsSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, extname, join } from 'node:path';
@@ -15,8 +15,10 @@ import { phoneApp, type PhoneGame, type PhoneMessage, type PhoneReview, type Pho
 import type { HeardSound } from './sounds.ts';
 import { texturesOf } from './uploads.ts';
 
-export interface FriendGame { id: number; name: string; working: number; ready: number }
-export interface FriendWork { id: number; name: string; now: number; /** What the orchestrator does now. */ line: string | null; busy: boolean; tasks: PhoneTask[]; settled: string[]; /** Null: this stays with the owner of the game. */ messages: PhoneMessage[] | null }
+export interface FriendGame { id: number; name: string; working: number; ready: number; /** Its place on Roblox, to play it. */ place?: number | null }
+/** One version of finished work. */
+export interface FriendVersion { id: number; task: number; version: number; status: string; created: number }
+export interface FriendWork { id: number; name: string; now: number; /** What the orchestrator does now. */ line: string | null; busy: boolean; tasks: (PhoneTask & { role?: 'scripter' | 'modeler' })[]; /** Missing from an app that is older. */ reviews?: FriendVersion[]; settled: string[]; /** Null: this stays with the owner of the game. */ messages: PhoneMessage[] | null }
 export type FriendReview = Omit<PhoneReview, 'open'>;
 export interface FriendTask { brief: string; review: number | null; events: { id: number; kind: string; text: string; image: string | null; pictures: string[]; created: number }[] }
 export interface FriendModel { id: string; name: string; about: string; guide: string; tags: string[]; pictures: string[]; /** To turn it in 3D. */ glb: string; size: number; /** With everything that belongs to it. */ bytes: number; /** It can be worked on with Vertex Forge or Blender. */ editable: boolean; /** What it is called in the game. */ file: string; /** Another version has another one. */ key?: string; /** Here only: it is in this owner's library already, under this name. */ saved?: string }
@@ -33,7 +35,7 @@ const KEYS = /(?:https?:\/\/)?[\w.:-]+\/api\/(?:v\d+\/)?webhooks\/[^\s"'`)]+|\b(
 const NAMED = /((?:api[-_ ]?key|secret|password|passwd|token|x-api-key|authorization)["'\]]*\s*[:=]\s*["'`](?:Bearer )?)([A-Za-z0-9+/_=.-]{20,})(?=["'`])/gi;
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-export function friendApp(d: { db: Db; engine: Engine; dataDir: string; libraryDir: string }): FriendAsk {
+export function friendApp(d: { db: Db; engine: Engine; dataDir: string; libraryDir: string; /** Keeps what a friend writes. */ hear?: (who: Seen, b: any) => object }): FriendAsk {
   const { db, engine } = d, inner = phoneApp({ db, engine, dataDir: d.dataDir }), home = homedir();
   /** Paths of this PC and anything that looks like a key are taken out of every text that leaves. */
   const away: [RegExp, string][] = []; const folder = (path: string, as: string): [RegExp, string] => [new RegExp(path.split(/[\\/]+/).filter(Boolean).map(esc).join('[\\\\/]+'), 'gi'), as];
@@ -67,14 +69,16 @@ export function friendApp(d: { db: Db; engine: Engine; dataDir: string; libraryD
   const picture = (path: string) => { const m = /^\/models\/([a-z0-9-]+)\/([\w][\w.-]*)$/.exec(path); return m && PIC.test(m[2]) ? join(d.libraryDir, 'models', m[1], 'pictures', m[2]) : null; };
 
   const can: Record<string, (who: Seen, b: any) => unknown> = {
-    games: (who): FriendGame[] => who.games().map((id) => { const g = engine.game(id), s = engine.state(id); return { id, name: clean(g.name), working: s.tasks.filter((t) => t.busy).length, ready: s.tasks.filter((t) => t.status === 'review' && !t.busy).length }; }),
+    games: (who): FriendGame[] => who.games().map((id) => { const g = engine.game(id), s = engine.state(id); let place: number | null = null; try { const p = JSON.parse(g.roblox ?? '{}').place; if (Number.isSafeInteger(p)) place = p; } catch { /* not on Roblox */ } return { id, name: clean(g.name), place, working: s.tasks.filter((t) => t.busy).length, ready: s.tasks.filter((t) => t.status === 'review' && !t.busy).length }; }),
     async game(who, b): Promise<FriendWork> {
-      const id = may(who, b.game), g: PhoneGame = await inner('game', { game: id }), chat = who.chat();
-      return { ...out(who, id, { id, name: g.name, now: g.now, line: chat ? g.line : null, busy: g.busy, tasks: g.tasks, settled: (engine.state(id).decisions as { text: string }[]).map((r) => r.text) }), messages: chat ? out(who, id, g.messages, true) : null };
+      const id = may(who, b.game), g: PhoneGame = await inner('game', { game: id }), chat = who.chat(), s = engine.state(id), role = new Map(s.tasks.map((t) => [t.id, t.role])), on = new Set(g.tasks.map((t) => t.id)), reviews = s.reviews.filter((r) => on.has(r.task_id)).slice(-800).map((r): FriendVersion => ({ id: r.id, task: r.task_id, version: r.version, status: r.status, created: r.created }));
+      return { ...out(who, id, { id, name: g.name, now: g.now, line: chat ? g.line : null, busy: g.busy, tasks: g.tasks.map((t) => ({ ...t, role: role.get(t.id) })), reviews, settled: (s.decisions as { text: string }[]).map((r) => r.text) }), messages: chat ? out(who, id, g.messages, true) : null };
     },
     async task(who, b): Promise<FriendTask> { const t = ofTask(who, b.task), v = await inner('task', { task: t.id }); return out(who, t.game_id, { ...v, review: db.get<{ id: number }>('SELECT id FROM reviews WHERE task_id=? ORDER BY id DESC LIMIT 1', t.id)?.id ?? null }); },
     async review(who, b): Promise<FriendReview> { const { id, t } = ofReview(who, b.review), { open: _, ...v }: PhoneReview = await inner('review', { review: id }); for (const f of v.files) if (f.status !== 'D' && PIC.test(f.path)) name(who, t.game_id, `/review/${id}/${f.path}`); return out(who, t.game_id, v); }, // also the textures beside a model
     async diff(who, b) { const { id, t } = ofReview(who, b.review), path = String(b.path ?? ''); if (noCode(path)) throw new UserError('This file stays with your friend.'); return out(who, t.game_id, await inner('code', { review: id, path })); },
+    /** A message, also about one piece of work. */
+    say(who, b) { if (!d.hear) throw new UserError('Messages are turned off here.'); return d.hear(who, b); },
     /** To listen to, before they are approved. */
     async sounds(who, b): Promise<HeardSound[]> { const { id, t } = ofReview(who, b.review), l: HeardSound[] = await inner('sounds', { review: id }); for (const s of l) for (const x of s.takes) name(who, t.game_id, `/sounds/${x.key}.wav`); return out(who, t.game_id, l); },
     async assets(who, b): Promise<FriendAssets> {

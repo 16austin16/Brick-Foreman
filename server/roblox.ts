@@ -19,7 +19,7 @@ export interface OnlineCopy { file: string; version: number; why?: string }
 /** A version of the place as Roblox keeps it. live: it was published. */
 export interface SavedPlace { version: number; at: number; live: boolean }
 export interface RobloxPage {
-  linked: { universe: number; place: number } | null; title: string; about: string; icon: string | null; /** Roblox does not show the new icon yet. */ iconWait: boolean; images: Art[]; /** Made by agents and approved. */ made: { name: string; url: string; square: boolean; /** Meant for the Roblox page; the others can still be the icon of a pass or product. */ page: boolean; /** It was, and the owner took it off the list. */ away?: boolean }[];
+  linked: { universe: number; place: number } | null; /** Put there by this app, but built there since; that can be undone. */ moved: boolean; title: string; about: string; icon: string | null; /** Roblox does not show the new icon yet. */ iconWait: boolean; images: Art[]; /** Made by agents and approved. */ made: { name: string; url: string; square: boolean; /** Meant for the Roblox page; the others can still be the icon of a pass or product. */ page: boolean; /** It was, and the owner took it off the list. */ away?: boolean }[];
   info: { by: string; players: number; visits: number; favorites: number; updated: string } | null; visibility: 'public' | 'private' | null;
   /** What would be pushed: the place kept for Studio, or one built from the files when there is none. */
   place: { from: 'studio' | 'files'; saved: number | null; models: number }; pushed: { at: number; version: number } | null; /** Built in its place on Roblox, so publishing from here would replace that; possible is false when there is no map here to replace it with. */ online: { possible: boolean; /** The newest version saved there, and whether players have it. null: not known. */ saved: SavedPlace | null; /** The key may fetch it, so it can be published from here. */ may: boolean } | null;
@@ -47,7 +47,7 @@ export interface Store { passes: ForSale[]; products: ForSale[]; /** The key may
 export interface Sell { kind: 'pass' | 'product'; item?: number; name?: string; about?: string; price?: number; onSale?: boolean; icon?: string }
 /** needs: what is missing before Roblox gives any numbers. */
 export type NumbersPage = { needs: 'link' | 'key' | 'permission'; numbers: null } | { needs: null; numbers: Numbers };
-interface Saved { universe?: number; place?: number; /** Made by this app, so there was nothing of the owner's to replace. */ made?: boolean; group?: Group; title?: string; about?: string; icon?: string; images?: string[]; /** The icon that went to Roblox last, and which one Roblox showed before it. */ sent?: { icon: string; at: number; was: string }; pushed?: { at: number; version: number } }
+interface Saved { universe?: number; place?: number; /** Made by this app, so there was nothing of the owner's to replace. */ made?: boolean; /** So was this one, but the owner builds in its place on Roblox since. */ moved?: boolean; group?: Group; title?: string; about?: string; icon?: string; images?: string[]; /** The icon that went to Roblox last, and which one Roblox showed before it. */ sent?: { icon: string; at: number; was: string }; pushed?: { at: number; version: number } }
 interface Deps { /** The place in the game's folder was never saved by the owner. */ untouched?: (g: Game) => boolean; db: Db; dataDir: string; build: (game: number) => Promise<string>; changed: () => void; ask?: typeof fetch; wait?: number; /** The game's own animations, which the owner puts on Roblox. */ animations?: Sending<Motion>; /** The same for sounds made from code. */ sounds?: Sending<MadeSound>; trailers?: (game: number) => RobloxPage['trailers'] }
 
 const API = 'https://apis.roblox.com', EMPTY_PLACE = 95206881; // Roblox's own Baseplate, which a new game starts from
@@ -175,7 +175,7 @@ export function roblox({ db, dataDir, build, changed, animations: motions, sound
       }
       await finish('change the images', await call('change the images', 'PATCH', `/assets/v1/assets/${place}?updateMask=previews`, request({ assetId: String(place), previews: list }))); delete left.images;
     });
-    cache.clear(); keep(id, { universe, place, group, made: saved(game(id)).made, pushed: saved(game(id)).pushed, sent: saved(game(id)).sent, ...left }); return bad;
+    cache.clear(); keep(id, { universe, place, group, made: saved(game(id)).made, moved: saved(game(id)).moved, pushed: saved(game(id)).pushed, sent: saved(game(id)).sent, ...left }); return bad;
   }
   const iconUrl = (u: number) => `https://thumbnails.roblox.com/v1/games/icons?universeIds=${u}&size=512x512&format=Png`, same = (url: string) => /-([0-9a-f]{32})\//.exec(url)?.[1] ?? url; // one picture has another address for every size
   /** The icon to show: Roblox checks a new one first and shows none or the old one until then, so the owner's own stays up. */
@@ -225,7 +225,7 @@ export function roblox({ db, dataDir, build, changed, animations: motions, sound
     },
     async page(id: number): Promise<RobloxPage> {
       const g = game(id), s = saved(g), from = studioPlace(g), mine = (x: string): Art => ({ id: x, url: x.startsWith('file:') ? `/art/${id}/${x.slice(5)}` : null });
-      const off = away(id), out: RobloxPage = { linked: s.universe ? { universe: s.universe, place: s.place! } : null, title: s.title ?? g.name, about: s.about ?? '', icon: s.icon ? mine(s.icon).url : null, iconWait: false, images: (s.images ?? []).map(mine), made: madeHere(g).map(({ file, ...x }) => x.page && off.has(mark(file)) ? { ...x, page: false, away: true } : x), info: null, visibility: null,
+      const off = away(id), out: RobloxPage = { linked: s.universe ? { universe: s.universe, place: s.place! } : null, moved: !!s.moved, title: s.title ?? g.name, about: s.about ?? '', icon: s.icon ? mine(s.icon).url : null, iconWait: false, images: (s.images ?? []).map(mine), made: madeHere(g).map(({ file, ...x }) => x.page && off.has(mark(file)) ? { ...x, page: false, away: true } : x), info: null, visibility: null,
         place: { from: from ? 'studio' : 'files', saved: from ? statSync(from).mtimeMs : null, models: gameModels(g.path).length }, pushed: s.pushed ?? null, online: onlinePlace(g) && { possible: !g.imported || !!from, saved: null, may: mayFetch() }, key: keyInfo, busy: busy.get(id) ?? '', problem: problem.get(id) ?? '', group: s.group ?? null, animations: motions ? await motions.list(id).catch(() => []) : [], sounds: noises ? await noises.list(id).catch(() => []) : [], trailers: trailers?.(id) ?? [], unsent: !!s.universe && (s.title !== undefined || !!s.icon || !!s.images), known: !s.universe };
       if (!s.universe) return out;
       const u = s.universe, [info, icon, shown, own, order, last] = await Promise.all([look(`https://games.roblox.com/v1/games?universeIds=${u}`).then((r) => r.data?.[0]?.id === 0 ? null : r.data?.[0], () => null), look(iconUrl(u), s.sent ? 10_000 : undefined).then((r) => r.data?.[0], () => null),
@@ -287,6 +287,11 @@ export function roblox({ db, dataDir, build, changed, animations: motions, sound
       if (!root) throw new Error('Roblox did not say which place this game starts in. Use its roblox.com link.'); problem.delete(id); keep(id, { universe, place: root });
     },
     unlink(id: number) { if (busy.has(id)) throw new Error('This game is being sent right now'); const { title, about } = saved(game(id)); problem.delete(id); keep(id, { title, about }); },
+    /** Where the owner builds a game that this app put on Roblox: in its place there, or in the file on this PC, which is then sent there. */
+    buildOnline(id: number, on: boolean) {
+      if (busy.has(id)) throw new Error('This game is being sent right now'); const { made, moved, ...s } = saved(game(id)); if (!s.universe || !s.place) throw new Error('This game is not on Roblox yet'); if (on ? !made : !moved) return;
+      problem.delete(id); keep(id, { ...s, ...(on ? { moved: true } : { made: true }) });
+    },
     addArt(id: number, path: string, square: boolean): Art {
       game(id); if (!/\.(png|jpe?g)$/i.test(path) || !statSync(path, { throwIfNoEntry: false })?.isFile()) throw new Error('Choose a .png or .jpg picture'); if (statSync(path).size > 20e6) throw new Error('That picture is over 20 MB');
       const size = imageSize(readFileSync(path)); if (!size) throw new Error('That picture could not be read'); if (square && size[0] !== size[1]) throw new Error(`The icon has to be square, best 512 by 512. This one is ${size[0]} by ${size[1]}.`);

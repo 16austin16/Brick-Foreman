@@ -115,7 +115,7 @@ export function friendLines(d: { db: Db; may: () => boolean; /** A request to th
         for (const f of now) if (mineOf(f.id).ended) await tell(f.id).then(() => { now = now.filter((x) => x !== f); forget(f.id); }, () => {});
         const gone = list.filter((f) => !now.some((x) => x.id === f.id)); looked = Date.now(); error = '';
         for (const f of now) { if (f.state === 'linked' && f.theirs && mine[f.id] && !mine[f.id].key) put(f.id, { ...mineOf(f.id), key: f.theirs }); // only for a link this app asked for itself
-          if (f.state === 'asks' && !told.has(f.id)) d.note(`${f.name} wants to link with you`, 'Open Friends in Brick Foreman to say yes or no.'); if (f.state === 'linked' && list.some((x) => x.id === f.id && x.state === 'asked')) d.note(`${f.name} said yes`, 'You find each other under Friends now.'); told.add(f.id); }
+          if (f.state === 'asks' && !told.has(f.id)) d.note(`${f.name} wants to link with you`, 'Open Settings, Friends in Brick Foreman to say yes or no.'); if (f.state === 'linked' && list.some((x) => x.id === f.id && x.state === 'asked')) d.note(`${f.name} said yes`, 'Their games are in your list of games now.'); told.add(f.id); }
         for (const f of gone) { if (mine[f.id] && !mine[f.id].key) forget(f.id); else if (mine[f.id]) put(f.id, { ...mineOf(f.id), games: [], chat: false }); d.gone?.(f.id); } // their key stays noted, in case the link comes back with another one
         const other = JSON.stringify(list) !== JSON.stringify(now); list = now; save('friends', list); match(); if (other) d.changed();
       } catch (e: any) { if (error !== e.message) { error = e.message; d.changed(); } throw e; }

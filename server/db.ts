@@ -50,6 +50,7 @@ export function openDb(file: string) {
   CREATE TABLE IF NOT EXISTS told(session TEXT PRIMARY KEY, said TEXT, at INT);
   CREATE TABLE IF NOT EXISTS token_reads(session TEXT PRIMARY KEY, key TEXT, days TEXT);
   CREATE TABLE IF NOT EXISTS store_finds(id TEXT PRIMARY KEY, kind TEXT, name TEXT, creator TEXT, mark TEXT, parts INT, scripts INT, found INT);
+  CREATE TABLE IF NOT EXISTS friend_talk(link INT, mine INT, uid TEXT, text TEXT, about TEXT, created INT, sent INT, read INT, heard INT, PRIMARY KEY(link, mine, uid));
   CREATE TABLE IF NOT EXISTS reminders(id INTEGER PRIMARY KEY, game_id INT, text TEXT, at INT, created INT, fired INT);
   CREATE TABLE IF NOT EXISTS trend_snaps(id INTEGER PRIMARY KEY, created INT, players TEXT);`);
   // Columns that came later, for databases made by an earlier version.

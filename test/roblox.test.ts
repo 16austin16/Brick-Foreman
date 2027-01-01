@@ -126,6 +126,9 @@ test('a linked game is edited in its place on Roblox, one this app made there st
   assert.deepEqual(editOnline(onlinePlace(g())!), ['--task', 'EditPlace', '--placeId', '200', '--universeId', '100']);
   x.db.update('games', id, { imported: '{"at":1}' }); assert.deepEqual((await r.page(id)).online, { possible: false, saved: null, may: false }, 'there is no map here to publish'); writeFileSync(join(x.path, 'obby.rbxl'), 'a copy'); assert.deepEqual((await r.page(id)).online, { possible: true, saved: null, may: false });
   r.unlink(id); assert.equal(onlinePlace(g()), null); x.db.update('games', id, { roblox: JSON.stringify({ universe: 100, place: 200, made: true }) }); assert.equal(onlinePlace(g()), null); assert.equal((await r.page(id)).online, null);
+  // Its owner can go on in the place on Roblox, and back again.
+  r.buildOnline(id, true); assert.deepEqual(onlinePlace(g()), { universe: 100, place: 200 }); let p = await r.page(id); assert.ok(p.moved && p.online); r.buildOnline(id, false); assert.equal(onlinePlace(g()), null); assert.equal((await r.page(id)).moved, false);
+  r.unlink(id); assert.throws(() => r.buildOnline(id, true), /not on Roblox yet/); await r.link(id, 'https://www.roblox.com/games/200/Old-Game'); r.buildOnline(id, false); assert.ok(onlinePlace(g()), 'one that was there before this app never becomes a file here');
 });
 
 test('servers restart as the owner chose, and a planned update publishes once and then restarts', async () => {

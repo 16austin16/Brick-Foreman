@@ -22,7 +22,7 @@ export interface RunOptions {
 }
 export interface RunResult { ok: boolean; stopped: boolean; error?: string; /** The conversation to go on with is gone: Claude Code clears away old ones by itself. */ lost?: boolean; /** Of the whole session, earlier runs included. */ used?: Total; /** It ended because the plan's usage is used up. */ limit?: Limit; undelivered: string[] }
 /** When it is back, if they said so, and the one kind of model it is about. */
-export interface Limit { resets: number | null; only?: Family; /** It was the API key: at the owner's own amount, or with nothing left on it. */ key?: 'amount' | 'empty' }
+export interface Limit { resets: number | null; only?: Family; /** It was the API key: at the owner's own amount, or with nothing left on it. */ key?: 'amount' | 'empty'; /** It was the model on this PC: it did not start, got stuck on this task, or the owner turned it off. */ local?: 'down' | 'task' | 'off' }
 type Family = 'opus' | 'sonnet' | 'fable';
 export const family = (s: string) => /opus|sonnet|fable/i.exec(s)?.[0].toLowerCase() as Family | undefined;
 export const USED_UP = /(?:hit|reached) your [\w ,-]{0,40}limit|usage limit (?:has been )?(?:reached|exceeded)|out of (?:extra )?usage/i;

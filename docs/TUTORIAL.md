@@ -121,7 +121,7 @@ Approved scripts go into your open place by themselves. Models and map changes c
 ![The panel with two new models and a map change](../web/sample/plugin-use.webp)
 
 1. **Add** puts approved models into the game. Their meshes and pictures are uploaded to your Roblox account.
-2. **Put it in** changes your map. Save a copy of your place first, as it reminds you.
+2. **Put it in** changes your map. Save a copy of your place first, as it reminds you. With several map changes, **Add all** puts them in one after another.
 
 Then save your place with **Ctrl+S**.
 
@@ -151,6 +151,11 @@ Agents use up your Claude or ChatGPT plan. In **Settings**, **Agents** you choos
 - **Fewer agents at once** use your plan more slowly.
 - **Stronger models** do better work but use more. Strong ones pay off most for 3D models.
 - You can let agents **stop at a percentage** of your plan, so some is left for you.
+- **AI on this PC** writes code with a free model on your own graphics card, from a percentage of your plan on. It is slower and makes more mistakes, but the Reviewer still checks everything. To set it up:
+  1. Download the newest Windows version of [llama.cpp](https://github.com/ggml-org/llama.cpp/releases) for your graphics card (the one with CUDA for NVIDIA), and unpack it into a new folder.
+  2. Put a model beside it, as a `.gguf` file. With a graphics card of 12 GB and 64 GB of memory, Qwen4 35B A3B in the size Q4_K_M worked well for us. A model that does not fit the card is very slow, unless its name has an A with a number, like A3B.
+  3. On the **Agents** page, click **Set up** next to **AI on this PC**, choose the folder, turn it on, and click **Try it**.
+  4. Choose when scripting moves to it. The app starts and ends the model by itself. While it works it fills the graphics card, so turn it off before you play a big game.
 
 ## When something goes wrong
 

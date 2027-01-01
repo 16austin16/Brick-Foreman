@@ -5,7 +5,7 @@
 --   * A script you changed here is left alone until you say otherwise. The app hears about it, so that you can bring it in there.
 --   * Approved models are put where the game says. One you moved, or took out, stays as you left it until the game has a new place for it.
 --   * Models are added when you click "Add models", because Roblox stores their meshes in your account.
---   * Approved changes to the map wait until you click "Put it in". Each is one step in Undo.
+--   * Approved changes to the map wait until you click "Put it in", or "Add all". Each is one step in Undo.
 --   * Models a game had before you imported it count as already in your place.
 -- It only talks to the app on this computer and never sends your place anywhere.
 
@@ -51,6 +51,9 @@ local maps: { any } = {} -- approved changes to the map that are not in this pla
 local sureMap = "" -- the one the owner clicked once
 local first: { [string]: boolean } = {} -- models a map change waits for
 local nextMap: any = nil -- the one that goes in as soon as nothing else is being added
+local sureAll = false -- the owner clicked "Add all" once
+local all: { [string]: string } = {} -- the map changes that go in one after another: their names, and the version the owner agreed to
+local stopped = "" -- why they stopped before the last one. Stays in the panel until the owner goes on
 local missing: { string } = {} -- placed in the game, but not in this place
 local due = false -- models still have to be put in the world
 local keepWorld = false -- the owner just connected a place of their own: its map is theirs
@@ -437,10 +440,23 @@ local function lacking(d: any): { any }
 end
 -- What the owner made is never replaced by itself: such a model waits for a click.
 local function free(m: any): boolean return not refused[m.key] and not m.owners and (m.others or 0) == 0 end
-local function putMap(m: any)
+-- The next one of those, in the order of their numbers. One that changed since was not agreed to, and the others may build on it.
+local function nextOfAll(): any
+	for _, m in maps do
+		if all[m.name] == m.key then return m end
+		if all[m.name] then
+			all, note = {}, m.name .. " changed meanwhile, so it and the map changes after it did not go in."
+			stopped = note
+			return nil
+		end
+	end
+	return nil
+end
+local putMap: (m: any) -> ()
+putMap = function(m: any)
 	if busy then nextMap, sureMap = m, "" render() return end
 	nextMap = nil
-	busy, sureMap, note = true, "", "Changing the map, " .. m.name .. ": " .. m.about
+	busy, sureMap, sureAll, stopped, note = true, "", false, "", "Changing the map, " .. m.name .. ": " .. m.about
 	render()
 	local d, err = get("/map", { game = ServerStorage:GetAttribute(MARK) :: string, name = m.name, key = m.key, knows = "2" })
 	local need, wait = if d then lacking(d) else {}, auto
@@ -457,9 +473,20 @@ local function putMap(m: any)
 		note = if not ok then m.name .. ": the map was not changed: " .. tostring(done) elseif not done then "Studio was busy with another change. Click again." else ""
 	end
 	busy = false
-	if note ~= "" then warn("[Brick Foreman] " .. note) end
 	findMaps()
+	if all[m.name] and not nextMap then
+		all[m.name] = nil
+		if note ~= "" then
+			local left = 0
+			for _, x in maps do if all[x.name] then left += 1 end end
+			if left > 0 then note ..= " It stopped there: " .. (if left == 1 then "the map change after it is" else "the " .. left .. " map changes after it are") .. " not in yet, because " .. (if left == 1 then "it" else "they") .. " may build on this one." end
+			all, stopped = {}, if left > 0 then note else ""
+		end
+	end
+	if note ~= "" then warn("[Brick Foreman] " .. note) end
+	local follows = if note == "" and not nextMap then nextOfAll() else nil
 	render()
+	if follows then return putMap(follows) end
 end
 
 -- ------------------------------------------------------------------ models
@@ -888,6 +915,26 @@ render = function()
 			row("TextButton", if #changed == 1 then "Add the changed model" else "Add " .. #changed .. " changed models").Activated:Connect(function() addModels(changed) end)
 		end
 	end
+	if #maps == 0 then stopped = "" end
+	if stopped ~= "" and stopped ~= note then row("TextLabel", stopped) end
+	local open = {}
+	for _, m in maps do if all[m.name] ~= m.key and not (nextMap and nextMap.name == m.name) then table.insert(open, m) end end
+	if #open > 1 and not next(all) then
+		row("TextLabel", #open .. " map changes are approved", true)
+		if sureAll then
+			local says = {}
+			for _, m in open do table.insert(says, m.name .. " " .. m.says) end
+			row("TextLabel", "Save a copy of your place first: File, Download a Copy. They go in one after another:\n" .. table.concat(says, "\n") .. "\nEach is one step in Undo until you close Studio.")
+			row("TextButton", "I have a copy, put them all in").Activated:Connect(function()
+				sureAll, all = false, {}
+				for _, m in open do all[m.name] = m.key end
+				putMap(open[1])
+			end)
+			row("TextButton", "Not now").Activated:Connect(function() sureAll = false render() end)
+		else
+			row("TextButton", "Add all " .. #open .. " map changes").Activated:Connect(function() sureAll, sureMap = true, "" render() end)
+		end
+	end
 	for _, m in maps do
 		row("TextLabel", "Map change " .. m.name .. ": " .. m.about, true) -- the name of its file, which is what agents call it
 		if sureMap == m.name then
@@ -895,9 +942,10 @@ render = function()
 			row("TextButton", "I have a copy, change my map").Activated:Connect(function() putMap(m) end)
 			row("TextButton", "Not now").Activated:Connect(function() sureMap = "" render() end)
 		else
-			row("TextLabel", if nextMap and nextMap.name == m.name then (if next(first) then "Goes into your map as soon as the models it uses are in." else "Goes into your map as soon as this model is done.") else "Approved, but not in this place yet. Your map only changes when you click Put it in.")
-			if not (nextMap and nextMap.name == m.name) then
-				row("TextButton", "Put it in").Activated:Connect(function() sureMap = m.name render() end)
+			local queued = all[m.name] == m.key
+			row("TextLabel", if nextMap and nextMap.name == m.name then (if next(first) then "Goes into your map as soon as the models it uses are in." else "Goes into your map as soon as this model is done.") elseif queued then "Goes into your map after the ones before it." else "Approved, but not in this place yet. Your map only changes when you click Put it in.")
+			if not queued and not (nextMap and nextMap.name == m.name) then
+				row("TextButton", "Put it in").Activated:Connect(function() sureMap, sureAll = m.name, false render() end)
 				row("TextButton", "My map already has this").Activated:Connect(function()
 					if busy then note = "Click that again when the models are in." render() return end
 					record("Map change " .. m.name .. " is here", function()
@@ -957,6 +1005,7 @@ render = function()
 	row("TextButton", "Disconnect this place").Activated:Connect(function()
 		ServerStorage:SetAttribute(MARK, nil)
 		rev, latest, edited, waiting, changed, maps, missing, due, note, nextMap = "", nil, {}, {}, {}, {}, {}, false, "", nil
+		all, sureAll, sureMap, stopped = {}, false, "", ""
 		leftover, scripts, own = {}, {}, {}
 		render()
 	end)
@@ -1027,6 +1076,10 @@ tick = function()
 	findModels()
 	findMaps()
 	if before ~= rev .. note .. assumed .. "/" .. #changed .. "/" .. #waiting .. #edited .. "/" .. #missing .. "/" .. #maps then render() end
+	if not busy and next(all) and (not nextMap or all[nextMap.name]) then
+		nextMap = nextOfAll()
+		if not nextMap then all = {} render() end
+	end
 	if nextMap and not busy then
 		local still = nil
 		for _, m in maps do if m.name == nextMap.name and m.key == nextMap.key then still = m end end

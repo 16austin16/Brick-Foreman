@@ -1,5 +1,18 @@
 # What's new
 
+## Next version
+
+**New**
+- **AI on this PC**, on the Agents page: a free model on your own graphics card writes code, so your plan lasts longer. You choose the percentage of your plan from which scripting tasks go to it, or let it do all of them, and where everything else stops. The app starts the model when a task needs it and ends it a few minutes later. The orchestrator, modeling, careful tasks and the Reviewer stay with your own account, and a task it gets stuck on goes back there. It needs llama.cpp, a model and a strong graphics card. [How to set it up](docs/TUTORIAL.md#save-on-usage)
+- Being tried out, and not open to everybody yet: the games of a **friend** are in your list of games now, and open in the same pages as your own. You can look at everything there, but not change it. You link with a friend in Settings, Friends. Both of you need this version.
+- You and a friend can **write to each other**, also right under a piece of work. What they say about your game can go to your orchestrator with one click. A message waits when their PC is off.
+- Several approved map changes at once: **Add all** in the Brick Foreman panel in Studio puts them in one after another. It asks once, each one stays its own step in Undo, and it stops if one does not fit, because the ones after it may build on it.
+- A game that was put on Roblox from this app can be built in its online place from then on: **Build in the online place from now on**, under "Connect an online place instead" and on the Roblox page. "Open game in Studio" opens that place then. You can switch back.
+
+**Better**
+- Pictures in the chat, in an agent's steps and in the library open big inside the app instead of in the browser, which could not show those of a friend's game.
+- "Connect an online place instead" takes the link of your game right there.
+
 ## 0.1.0 beta 13, 1 January 2027
 
 **New**

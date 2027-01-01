@@ -1,25 +1,33 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { DeskState } from '../../server/desk.ts';
 import type { ShareInfo } from '../../server/share.ts';
-import type { Game, Question, Review, Task } from '../../server/db.ts';
-export type { Game, Question, Review, Task };
+import type { Game, Question, Review as Row, Task } from '../../server/db.ts';
+/** asked: what a friend wanted changed before this version. */
+export type Review = Row & { asked?: string };
+export type { Game, Question, Task };
 export type { SellRow } from '../../server/engine.ts';
 export type { Trends, TrendGame, Chart, History } from '../../server/trends.ts';
 export type LiveTask = Task & { /** What the one doing it is called. */ agent: string; busy: boolean; since: number | null };
 export interface Message { id: number; role: 'user' | 'assistant' | 'app'; text: string; /** JSON list of the names of pasted pictures. */ pictures: string; /** 1: made for the game's Roblox page. */ page: number | null; created: number }
-export interface State { /** The owner paused the agents of every game; so many still finish a step. */ allPaused: { finishing: number } | null; game: Game; /** What runs the orchestrator now, also while the other account stands in. */ leadOn: { provider: Provider; model: string }; leadBusy: boolean; /** Messages of the owner the orchestrator did not get to read, while it is not working. */ unread: number; leadSince: number | null; leadText: string; /** What the orchestrator does right now, when it uses a tool. */ leadLine: { text: string; since: number } | null; maxAgents: number; idle: { key: string; name: string; about: string; runsOn: string }[]; now: number; /** Accounts whose usage is used up. */ paused: { /** The API key does the work meanwhile. */ key?: true; /** It is about the API key itself, not a plan. */ money?: true; provider: 'claude' | 'codex'; until: number; sure: boolean; only?: string; /** The owner's own percentage. */ at?: number; /** The rest is kept for pictures. */ pictures?: true; /** The other account does the work until then. */ /** Agents set to wait for it. */ stay?: string[]; by?: 'claude' | 'codex' }[]; studio: DeskState; messages: Message[]; tasks: LiveTask[]; reviews: Review[]; /** Versions that wait for the owner and changed the same files as another one that waits. */ together: { review: number; title: string; files: string[] }[]; questions: Question[]; decisions: { id: number; text: string }[]; /** The last clean-up of those, while it can be put back. */ cleaned: { id: number; at: number; changes: number } | null }
+export interface State { /** The AI on this PC is on and can take scripting. */ onPc?: boolean; /** A friend's game whose chat stays with them. */ noChat?: boolean; /** The owner paused the agents of every game; so many still finish a step. */ allPaused: { finishing: number } | null; game: Game; /** What runs the orchestrator now, also while the other account stands in. */ leadOn: { provider: Provider; model: string }; leadBusy: boolean; /** Messages of the owner the orchestrator did not get to read, while it is not working. */ unread: number; leadSince: number | null; leadText: string; /** What the orchestrator does right now, when it uses a tool. */ leadLine: { text: string; since: number } | null; maxAgents: number; idle: { key: string; name: string; about: string; runsOn: string }[]; now: number; /** Accounts whose usage is used up. */ paused: { /** The API key does the work meanwhile. */ key?: true; /** It is about the API key itself, not a plan. */ money?: true; provider: 'claude' | 'codex'; until: number; sure: boolean; only?: string; /** The owner's own percentage. */ at?: number; /** The rest is kept for pictures. */ pictures?: true; /** The other account does the work until then. */ /** Agents set to wait for it. */ stay?: string[]; by?: 'claude' | 'codex' }[]; studio: DeskState; messages: Message[]; tasks: LiveTask[]; reviews: Review[]; /** Versions that wait for the owner and changed the same files as another one that waits. */ together: { review: number; title: string; files: string[] }[]; questions: Question[]; decisions: { id: number; text: string }[]; /** The last clean-up of those, while it can be put back. */ cleaned: { id: number; at: number; changes: number } | null }
 import type { Provider } from '../../server/settings.ts';
 export type { Reminder } from '../../server/reminders.ts';
 export type { RulePlan } from '../../server/rules.ts';
 export interface AgentEvent { id: number; kind: string; text: string; image: string | null; created: number }
 export interface World { placed: { name: string; model: string; cf: number[]; scale: number; change: 'new' | 'moved' | ''; path: string | null }[]; gone: string[]; parts: { cf: number[]; size: number[]; color: number[]; see: number }[] }
-export interface ReviewFile { status: string; path: string; diff: string | null }
+export interface ReviewFile { status: string; path: string; diff: string | null; /** What changed in it is fetched when it is opened. */ ask?: boolean }
+/** A friend's game that is open, only to look at. */
+export interface Visit { friend: number; /** What the friend is called. */ name: string; game: number; gameName: string; place: number | null }
 
-/** Takes the place of the app while the tour shows an example game (sample.ts). */
-export interface Example { answer(path: string, body?: unknown): Promise<unknown>; /** The picture or model that stands for a file of the app. */ file(path: string): string | undefined }
+/** Takes the place of the app while the tour shows an example game (sample.ts), or while a friend's game is open (theirs.ts). */
+export interface Example { answer(path: string, body?: unknown): Promise<unknown>; /** The picture or model that stands for a file of the app. */ file(path: string): string | undefined; friend?: Visit; /** Where the pictures beside a model come from, when it is not the owner's. */ beside?(url: string): ((name: string) => string | null) | undefined }
 let shown: Example | null = null;
 export const setExample = (x: Example | null) => { shown = x; };
-export const exampleOn = () => !!shown;
+/** The tour shows its example, and not a friend's game. */
+export const exampleOn = () => !!shown && !shown.friend;
+/** The friend whose game is open, if one is. */
+export const looking = () => shown?.friend ?? null;
+export const besideOf = (url: string) => shown?.beside?.(url);
 /** Where a picture is loaded from. */
 export const pic = (path: string) => shown?.file(path) ?? path;
 /** The same for a 3D model. The example does not have all of them. */
@@ -36,7 +44,7 @@ export async function realApi<T = any>(path: string, body?: unknown): Promise<T>
 
 /** Sends one picture as it is, and gets back the name it is kept under. */
 export async function sendPicture(game: number, file: Blob): Promise<string> {
-  if (shown) await shown.answer('/pictures', {});
+  if (shown) await shown.answer(`/games/${game}/pictures`, {});
   const r = await fetch(`/api/games/${game}/pictures`, { method: 'POST', headers: { 'Content-Type': file.type }, body: file }).catch(() => { throw new Error('The app is not responding. Close it and open it again.'); });
   const v = await r.json().catch(() => ({})); if (!r.ok) throw new Error(v.error ?? `Error ${r.status}`); return v.name;
 }
@@ -57,7 +65,7 @@ export type { ClaudeInfo } from '../../server/claude.ts';
 export interface Account { state: 'checking' | 'in' | 'out' | 'signing-in' | 'unfinished' | 'missing' | 'installing'; percent: number | null; error: string }
 
 /** What the server tells the page about. */
-const KINDS = ['auth', 'roblox', 'settings', 'usage', 'credit', 'tokens', 'library', 'import', 'shares', 'studio', 'programs', 'poweroff', 'updating', 'backups', 'admin', 'change', 'event', 'delta', 'reminders', 'phone', 'friends'] as const;
+const KINDS = ['auth', 'roblox', 'settings', 'usage', 'credit', 'tokens', 'library', 'import', 'shares', 'studio', 'programs', 'poweroff', 'updating', 'backups', 'admin', 'change', 'event', 'delta', 'reminders', 'phone', 'friends', 'local'] as const;
 type Listener = (kind: typeof KINDS[number] | 'open' | 'lost', v: any) => void;
 const listeners = new Set<Listener>();
 let source: EventSource | null = null;
@@ -97,7 +105,7 @@ export const ROLE: Record<string, string> = { scripter: 'Scripter', modeler: 'Mo
 /** What to call a task's state, also while something is busy with it. */
 /** An agent that uses Studio, or stands in line for it, says so. */
 export const deskOf = (s: State, id: number) => s.studio.using.some((u) => u.task === id) ? { dot: 'running', text: 'Using Studio' } : s.studio.waiting.some((w) => w.task === id) ? { dot: 'waiting', text: 'Waiting for Studio' } : null;
-export const statusOf = (t: LiveTask) => STATUS[t.busy && t.status !== 'checking' ? 'running' : t.status];
+export const statusOf = (t: LiveTask) => shown?.friend && t.status === 'waiting' && !t.busy ? 'Waiting for an answer' : STATUS[t.busy && t.status !== 'checking' ? 'running' : t.status];
 export const STATUS: Record<string, string> = { queued: 'Up next', running: 'Working', checking: 'Being checked', waiting: 'Needs your answer', review: 'Ready for review', approved: 'Approved', undone: 'Undone', denied: 'Denied', unneeded: 'Already done', stopped: 'Stopped', failed: 'Hit a problem' };
 export type { ShareInfo };
 export type { Updating } from '../../server/updating.ts';

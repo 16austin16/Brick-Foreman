@@ -189,6 +189,16 @@ Being tried out: only for the admins of the sharing service and the accounts in 
 
 **What is left.** The page itself comes from the sharing service. Whoever controls that could send out a changed page and then act as a linked phone. That is one reason why a phone cannot do more than the list in `phoneapp.ts`. A phone that is open in somebody else's hands can be used by them until it is removed on the PC.
 
+## The AI on this PC
+
+`server/local.ts` runs a model of the owner's with llama.cpp, for agents that write code. The owner names a folder; `lookIn` finds `llama-server.exe` and the models in it. Only folders on a drive of this PC are taken, because what lies there is started as a program.
+
+- **Who gets it:** `local()` in `server/engine.ts`. Only Scripters, from the percentage `local.from` of the plan on (0: always), or when that plan is paused. Careful tasks, trailers, agents that never switch, and work that is under way with the owner's account stay there. A task it got stuck on, or that the Reviewer returned twice, goes to the owner's account for good (`rest.notLocal`). When the model does not start, everything goes there for ten minutes.
+- **How it runs:** Claude Code does the work as always, with a folder of its own (`data/local/claude`) and no account. It talks to a small server in `local.ts`, which asks for a secret, takes pictures out (the model only reads words) and passes the rest on. The program itself has the same secret.
+- **When:** it starts with the first task and ends three minutes after the last. `data/local/running.json` has its process number, so one that was left behind when the app was cut off is ended at the next start.
+- It costs nothing, so its runs are written down with a price of 0.
+- `test/local.test.ts` uses a stand-in for llama.cpp and Claude Code.
+
 ## Friends
 
 Two owners link their apps and look at each other's games. It only looks; working on one game together is a later step.
@@ -196,7 +206,9 @@ Two owners link their apps and look at each other's games. It only looks; workin
 - `share/src/links.ts`: who is linked with whom, and a meeting place for each link (a Durable Object, `Pair`). It passes on binary messages between the two apps and keeps none. For now both accounts have to be among `ADMINS` or `PHONES`.
 - `server/friends.ts`: the line to each friend, locked with the same code as the phone's (`server/tunnel.ts`). Each app has one key for this. A friend's key is noted when the link is made, and another key later is refused. Ending a link counts here at once, also when the service cannot be reached. The 25 digits on the page are the same on both sides when nobody sits in between.
 - `server/friendapp.ts`: everything a friend may ask for. Add to this list with care. Each question is checked against the games that are ticked for that friend at that moment. A file is only sent if an answer named it before, in a field where the app itself puts addresses. An address inside a text opens nothing. Paths on the PC, and what looks like a key, are taken out of texts and code. Some files never leave: `noCode()` has the list.
-- `server/friendcopy.ts`: what comes over. A model is checked like one from the public library before it is saved. The code of a friend's game lies in `data/friends/<link>/<game>`, only to read, and goes when the game is not shown any more.
+- `server/friendtalk.ts`: what the two write to each other, also about one piece of work. It is kept on both PCs. What cannot be sent yet waits until the friend is there. About one's own work only messages for games that are ticked count, with the names from the own database.
+- `web/src/theirs.ts`: turns a friend's game into what the usual pages ask for, so that they can show it. It answers their requests from the friend's app and refuses every change. `web/src/friends.tsx` has the settings, the messages and what a visit adds to the pages.
+- `server/friendcopy.ts`: what comes over. It also remembers the names of a friend's games, so they stay in the list while that PC is off. A model is checked like one from the public library before it is saved. The code of a friend's game lies in `data/friends/<link>/<game>`, only to read, and goes when the game is not shown any more.
 - `server/friendsays.ts`: brings every answer of the other app into the shape it should have, because that app may be changed or broken. A new kind of answer needs its entry here.
 - `web/src/friends.tsx`: the page.
 

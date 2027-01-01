@@ -3,7 +3,7 @@
 import type { FriendAssets, FriendGame, FriendReview, FriendTask, FriendWork } from './friendapp.ts';
 import type { HeardSound } from './sounds.ts';
 
-const STATUS = new Set(['queued', 'running', 'checking', 'waiting', 'review', 'approved', 'undone', 'denied', 'unneeded', 'stopped', 'failed']), ROLES = new Set(['user', 'assistant', 'app']);
+const STATUS = new Set(['queued', 'running', 'checking', 'waiting', 'review', 'approved', 'undone', 'denied', 'unneeded', 'stopped', 'failed']), ROLES = new Set(['user', 'assistant', 'app']), VERSION = new Set(['pending', 'approved', 'undone', 'denied', 'changes', 'replaced']);
 const obj = (v: unknown): any => v && typeof v === 'object' && !Array.isArray(v) ? v : {}, str = (v: unknown, most = 25_000) => typeof v === 'string' ? v.slice(0, most) : '', line = (v: unknown, most = 200) => str(v, most * 4).replace(/[\s\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').trim().slice(0, most);
 const num = (v: unknown) => typeof v === 'number' && Number.isFinite(v) ? v : 0, whole = (v: unknown) => Number.isSafeInteger(v) && (v as number) > 0 ? v as number : 0, when = (v: unknown) => Math.min(8e15, Math.max(0, num(v))), yes = (v: unknown) => v === true;
 const all = <T>(v: unknown, most: number, f: (x: any) => T | null): T[] => (Array.isArray(v) ? v.slice(0, most) : []).flatMap((x) => { const r = f(x); return r === null ? [] : [r]; });
@@ -11,11 +11,12 @@ const file = (v: unknown, kind = /^\/(?:shots|pasted|review|sounds|models|model)
 const bars = (v: unknown) => all(v, 400, (x) => typeof x === 'number' && x >= 0 && x <= 1 ? x : 0), sound = (v: unknown) => typeof v === 'string' && /^[\da-f]{16}$/.test(v) ? v : null;
 
 export const says = {
-  games: (v: unknown): FriendGame[] => all(v, 200, (x) => whole(x?.id) ? { id: x.id, name: line(x.name, 80) || 'A game', working: num(x.working), ready: num(x.ready) } : null),
+  games: (v: unknown): FriendGame[] => all(v, 200, (x) => whole(x?.id) ? { id: x.id, name: line(x.name, 80) || 'A game', working: num(x.working), ready: num(x.ready), place: whole(x.place) || null } : null),
   game(v: unknown): FriendWork {
     const g = obj(v);
     return { id: whole(g.id), name: line(g.name, 80) || 'A game', now: when(g.now), line: g.line === null ? null : line(g.line, 300), busy: yes(g.busy), settled: all(g.settled, 500, (x) => str(x, 4000) || null),
-      tasks: all(g.tasks, 400, (t) => whole(t?.id) ? { id: t.id, title: line(t.title), agent: line(t.agent, 60), status: STATUS.has(t.status) ? t.status : 'queued', busy: yes(t.busy), since: typeof t.since === 'number' ? when(t.since) : null, worked: when(t.worked), line: str(t.line, 400), error: typeof t.error === 'string' ? str(t.error, 800) : null, shot: file(t.shot), review: whole(t.review) || null } : null),
+      tasks: all(g.tasks, 400, (t) => whole(t?.id) ? { id: t.id, title: line(t.title), agent: line(t.agent, 60), status: STATUS.has(t.status) ? t.status : 'queued', busy: yes(t.busy), since: typeof t.since === 'number' ? when(t.since) : null, worked: when(t.worked), line: str(t.line, 400), error: typeof t.error === 'string' ? str(t.error, 800) : null, shot: file(t.shot), review: whole(t.review) || null, ...(t.role === 'scripter' || t.role === 'modeler' ? { role: t.role } : {}) } : null),
+      ...(Array.isArray(g.reviews) ? { reviews: all(g.reviews, 800, (r) => whole(r?.id) && whole(r.task) ? { id: r.id, task: r.task, version: num(r.version), status: VERSION.has(r.status) ? r.status : 'replaced', created: when(r.created) } : null) } : {}),
       messages: Array.isArray(g.messages) ? all(g.messages, 300, (m) => whole(m?.id) ? { id: m.id, role: ROLES.has(m.role) ? m.role : 'app', text: str(m.text), pictures: files(m.pictures), created: when(m.created) } : null) : null };
   },
   task(v: unknown): FriendTask { const t = obj(v); return { brief: str(t.brief), review: whole(t.review) || null, events: all(t.events, 1000, (e) => whole(e?.id) ? { id: e.id, kind: /^[a-z]{1,20}$/.test(e.kind) ? e.kind : 'text', text: str(e.text, 2000), image: file(e.image), pictures: files(e.pictures), created: when(e.created) } : null) }; },

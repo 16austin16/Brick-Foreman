@@ -22,8 +22,10 @@ const isPicture = (b: Buffer) => b.toString('latin1', 1, 4) === 'PNG' ? 'png' : 
 const right = (kind: string, as: string, b: Buffer) => kind === 'glb' ? rightModel(b) : kind === 'texture' || kind === 'picture' ? !!isPicture(b) : as === 'source.vforge' ? /^\s*\{\s*"format"\s*:\s*"vertex-forge"/.test(b.toString('latin1', 0, 80)) : as === 'source.blend' && (b.toString('latin1', 0, 7) === 'BLENDER' || b.readUInt32BE(0) === 0x28b52ffd || (b[0] === 0x1f && b[1] === 0x8b));
 const text = (v: unknown, most: number) => typeof v === 'string' ? v.slice(0, most) : '';
 
+/** The games of one friend, for the list of games. While they are away it is the list from the last time. */
+export interface FriendGames { friend: number; name: string; here: boolean; problem: string; games: FriendGame[] }
 export interface Copying { friend: number; game: number; item: string; name: string; done: number; of: number }
-export function friendCopies(d: { friends: Friends; models: Models; /** Where the code of friends is kept. */ dir: string; changed: () => void }) {
+export function friendCopies(d: { friends: Friends; models: Models; /** Where the code of friends is kept. */ dir: string; changed: () => void; /** Remembers which games friends had. */ last?: { read: () => Record<string, FriendGame[]>; write: (v: Record<string, FriendGame[]>) => void } }) {
   try { for (const x of readdirSync(d.dir)) if (/^part-[\da-f-]{36}$/.test(x)) rmSync(join(d.dir, x), { recursive: true, force: true }); } catch { /* nothing was left from before, or it is in use */ }
   let now: Copying | null = null; const taking = new Map<string, Promise<string>>(), busy = new Map<string, Promise<{ folder: string; files: number }>>();
   const who = (id: number) => { const f = d.friends.info().friends.find((x) => x.id === id); if (!f) throw new Error('You are not linked with this friend.'); return f; };
@@ -70,6 +72,13 @@ export function friendCopies(d: { friends: Friends; models: Models; /** Where th
     code: (friend: number, game: number) => once1(busy, `${friend} ${game}`, () => bring(friend, game)),
     /** The games a friend shows now. Code of any other leaves this PC. */
     async games(friend: number): Promise<FriendGame[]> { const l = says.games(await d.friends.ask(friend, 'games')), at = join(d.dir, number(friend)); if (existsSync(at)) for (const x of readdirSync(at)) { const id = Number(x.replace(/\.json$/, '')); if (Number.isSafeInteger(id) && id > 0 && !l.some((g) => g.id === id)) this.forget(friend, id); } return l; },
+    /** The games of every friend. One who is slow to answer does not hold up the others. */
+    async list(wait = 4000): Promise<FriendGames[]> {
+      const had = d.last?.read() ?? {}, on = d.friends.info().friends.filter((f) => f.state === 'linked'), got = await Promise.all(on.map(async (f): Promise<FriendGames> => {
+        const old = (had[f.id] ?? []).map((g) => ({ ...g, working: 0, ready: 0 })), base = { friend: f.id, name: f.name, here: f.here, problem: f.problem }; if (!f.here) return { ...base, games: f.problem ? [] : old };
+        let late: NodeJS.Timeout | undefined; try { return { ...base, games: await Promise.race([this.games(f.id), new Promise<FriendGame[]>((r) => { late = setTimeout(() => r(old), wait); })]) }; } catch { return { ...base, games: old }; } finally { clearTimeout(late); }
+      })), next = Object.fromEntries(got.filter((f) => f.games.length).map((f) => [f.friend, f.games.map(({ id, name, place }) => ({ id, name, place, working: 0, ready: 0 }))])); if (JSON.stringify(next) !== JSON.stringify(had)) d.last?.write(next); return got;
+    },
     /** Any other question about a game of a friend, with the answer in its proper shape. */
     look: async <K extends Exclude<Saying, 'assets' | 'games'>>(friend: number, what: K, b: object): Promise<ReturnType<(typeof says)[K]>> => says[what](await d.friends.ask(friend, what, b)) as ReturnType<(typeof says)[K]>,
     /** The friend's code leaves this PC when they are not linked any more, or do not show that game any more. */
