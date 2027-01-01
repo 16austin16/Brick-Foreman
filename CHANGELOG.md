@@ -3,7 +3,7 @@
 ## Not released yet
 
 **New**
-- An agent can **play your game blind**: as a made-up person who knows nothing about it. It sees only the screen, and has keys, a mouse (or a finger on a phone) and a diary for what it likes, skips, buys and why. It never gets your files, settled rules, prices, chat or other tasks. Add one in Settings, Agents, with "Plays the game blind", or ask your orchestrator, and say who should play: age, taste, patience and how many Robux they have. It walks around as an ordinary Roblox character, not as your own avatar. Nothing real is paid in Studio. [How to use it](docs/TUTORIAL.md#let-somebody-play-who-knows-nothing)
+- An agent can **play your game blind**: as a made-up person who knows nothing about it. It sees only the screen, and has keys, a mouse (or a finger on a phone) and a diary for what it likes, skips, buys and why. It never gets your files, settled rules, prices, chat or other tasks. Add one in Settings, Agents, with "Plays the game blind", or ask your orchestrator, and say who should play: age, taste, patience and how many Robux they have. It walks around as an ordinary Roblox character, not as your own avatar. It starts without your passes, and what it buys in the game works, but no real Robux move. [How to use it](docs/TUTORIAL.md#let-somebody-play-who-knows-nothing)
 - The **AI on this PC can look at pictures**, when the file for that lies beside the model (its name begins with mmproj). It then checks its own work on the screen too. Without the file, or when it does not load, everything stays as it was.
 
 **Fixed**

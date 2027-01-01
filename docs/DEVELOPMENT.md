@@ -210,6 +210,8 @@ Being tried out: only for the admins of the sharing service and the accounts in 
 - **What it can do** are the tools of `playerTools`. They use the usual Studio tools, but errors of those go to the owner as a `problem`, because they name things of the game. The agent runs in an empty folder (`data/play/<task>`) and its gate refuses every file tool.
 - The mouse counts in pixels of the last picture; `spot` turns that into the size of the player's screen.
 - `ORDINARY` gives the copy a plain character before it plays, so that the owner's own avatar does not distract the player. A game with its own `StarterCharacter` keeps that.
+- `storeOfItsOwn` makes every script of the copy ask `server/pretend-shop.luau` instead of `MarketplaceService`, because in Studio everybody is signed in as the owner, who owns all passes. It asks in a window like Roblox's, remembers passes until the game ends, and hands products to `ProcessReceipt`. Nothing that could buy reaches the real service.
+- `switches` in `Play` are attributes set before the game starts, for games that show their owner more.
 - Minutes count only while the game runs (`Clock`).
 - It ends with `leave_game`: no review, nothing goes into the game, status `unneeded`. The diary are events of the kind `diary`, which `get_task` gives the orchestrator.
 

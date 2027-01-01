@@ -1,15 +1,19 @@
 // An agent that plays the game as a made-up person who knows nothing about it. It gets no files, no rules, no names of things in the game and no word
 // about other work: only the picture on the screen, keys, the mouse and a diary. Everything it is told goes through here.
+import { readFileSync } from 'node:fs';
 import { z } from 'zod';
 import { type Area, DEVICES, type Device } from './devices.ts';
 import { LOST } from './desk.ts';
+import { luaText } from './testplace.ts';
 import { imageSize } from './images.ts';
 import type { Content } from './filetools.ts';
 import type { AppTool } from './runner.ts';
 
-export interface Play { /** What this person plays on. */ device: Device; /** The save it starts with, one of the game's test players. The agent is not told. */ save?: string; /** So long the game runs at most. */ minutes: number }
+export interface Play { /** What this person plays on. */ device: Device; /** The save it starts with, one of the game's test players. The agent is not told. */ save?: string; /** So long the game runs at most. */ minutes: number; /** Attributes of the copy, such as a game's own switch against its admin menu. */ switches?: Switch[] }
+export interface Switch { on: 'Workspace' | 'ServerStorage' | 'ReplicatedStorage'; name: string; value: string | number | boolean }
 export const playOf = (t: { plays?: string | null }): Play | null => { try { return t.plays ? JSON.parse(t.plays) : null; } catch { return null; } };
-export const PLAY = z.object({ device: z.enum(DEVICES).default('computer').describe('What this person plays on. Most players are on a phone'), test_player: z.string().max(100).optional().describe('Starts with the saves of this test player of the game, for someone who has played before. Leave out for a new player. The agent is not told'), minutes: z.number().int().min(5).max(60).default(30).describe('The game runs at most so long. The person may leave earlier') });
+export const PLAY = z.object({ device: z.enum(DEVICES).default('computer').describe('What this person plays on. Most players are on a phone'), test_player: z.string().max(100).optional().describe('Starts with the saves of this test player of the game, for someone who has played before. Leave out for a new player. The agent is not told'), minutes: z.number().int().min(5).max(60).default(30).describe('The game runs at most so long. The person may leave earlier'),
+  switches: z.array(z.object({ on: z.enum(['Workspace', 'ServerStorage', 'ReplicatedStorage']), name: z.string().regex(/^[A-Za-z_]\w{0,79}$/), value: z.union([z.boolean(), z.number(), z.string().max(200)]) })).max(10).optional().describe('Attributes set in the copy before the game starts. In Studio many games treat everybody as their owner and show an admin menu, free buttons or test tools, which no real player sees. Look in the code for the switch that turns that off, and set it here') });
 
 export const PLAYER = `You play a Roblox game as the made-up person in your brief, and you keep that person's diary. The people who make the game read it to learn what it is like for someone who sees it for the first time.
 
@@ -17,7 +21,7 @@ export const PLAYER = `You play a Roblox game as the made-up person in your brie
 - You know nothing about this game except what you see on the screen. Nobody explains anything to you. Do not guess at how it was made, and do not use what you may know about similar games unless this person would know it too.
 - You are not a tester. Do not go looking for faults, do not try everything, and do not finish anything only because it can be finished. If the person would walk past something, walk past it. If they would not understand a text or not read it at all, neither do you.
 - Write in the diary with write_diary while you play, about once a minute and whenever something changes what the person feels or wants: what they see, what they want, what they do and why. What they decide against counts as much as what they do, so write that too, with the reason in their own words. Be honest: bored, confused, annoyed, proud or excited, as they would be. Write it when it happens, not afterwards from memory.
-- All the money this person has for games is in your brief. Nothing real is paid here and what is paid for may not arrive, which is not the game's fault. When the person would really pay, press the button the way they would, close what Roblox itself shows, write down what it was, what it cost and what is left, and go on.
+- All the money this person has for games is in your brief. The window that asks whether to buy something for Robux does not know how much that is, so you keep count, and never buy what they cannot pay. When the person would really pay, buy it the way they would. Then write down what it was, what it cost and what is left.
 - Real time goes by in the game while you think, so the game waits for you more than for a person. Judge how long something takes by what had to be done for it, not by the clock.
 - When the game cannot be opened, a picture stays black or a key does nothing at all, that may be this PC and not the game. Write it down as that.
 - Stop when this person would stop, also after two minutes: because it got boring, annoying or too hard, because they have to go, or because they are satisfied. Then call leave_game and say why in their words. You are also told when the time is over.
@@ -42,8 +46,37 @@ if S.CharacterUseJumpPower then h.JumpPower = S.CharacterJumpPower else h.JumpHe
 m.Name = "StarterCharacter"
 m.Parent = S
 return "ok"`;
+/** The switches of the game itself. */
+export const setSwitches = (all: Switch[]) => `${all.map((s) => `game:GetService("${s.on}"):SetAttribute("${s.name}", ${typeof s.value === 'string' ? luaText(s.value) : String(s.value)})`).join('\n')}\nreturn "ok"`;
+const SHOP = 'BrickForemanTestShop';
+/** Everybody in Studio is signed in as the owner, who owns every pass. So this copy asks a stand-in for Roblox's store (server/pretend-shop.luau): the player starts with nothing, and what they buy arrives without a real Robux. */
+export const storeOfItsOwn = () => `local RS = game:GetService("ReplicatedStorage")
+if RS:FindFirstChild("${SHOP}") then return "there already" end
+local ask, n = 'require(game:GetService("ReplicatedStorage"):WaitForChild("${SHOP}"))', 0
+local Q = "[\\"']MarketplaceService[\\"']"
+for _, name in { "Workspace", "Players", "Lighting", "ReplicatedFirst", "ReplicatedStorage", "ServerScriptService", "ServerStorage", "StarterGui", "StarterPack", "StarterPlayer", "SoundService", "Teams" } do
+	for _, x in game:GetService(name):GetDescendants() do
+		if x:IsA("LuaSourceContainer") then
+			local was = (x :: any).Source
+			if string.find(was, "MarketplaceService", 1, true) then
+				local now = was
+				for _, p in { "game%s*:%s*GetService%s*%(%s*" .. Q .. "%s*%)", "game%s*:%s*GetService%s*" .. Q, "game%s*:%s*FindService%s*%(%s*" .. Q .. "%s*%)", "game%.MarketplaceService%f[^%w_]" } do now = string.gsub(now, p, function() return ask end) end
+				if now ~= was then (x :: any).Source = now n += 1 end
+			end
+		end
+	end
+end
+local m = Instance.new("ModuleScript")
+m.Name, m.Source = "${SHOP}", ${luaText(readFileSync(new URL('./pretend-shop.luau', import.meta.url), 'utf8').replace(/\r\n/g, '\n'))}
+local line = Instance.new("RemoteEvent")
+line.Name, line.Parent, m.Parent = "Line", m, RS
+for class, at in { Script = game:GetService("ServerScriptService"), LocalScript = game:GetService("StarterPlayer"):WaitForChild("StarterPlayerScripts") } do
+	local s = Instance.new(class)
+	s.Name, s.Source, s.Parent = "${SHOP}", ask, at
+end
+return "ok " .. n`;
 export interface PlayDeps {
-  play: Play; /** One of the app's own tools for Studio. */ use: (tool: string, args: object) => Promise<unknown>; /** The window is open and the game runs in it. */ open: () => boolean; /** Gives the player an ordinary look, once its copy is open. */ dress: () => Promise<unknown>;
+  play: Play; /** One of the app's own tools for Studio. */ use: (tool: string, args: object) => Promise<unknown>; /** The window is open and the game runs in it. */ open: () => boolean; /** Gives the player an ordinary look and no passes, once its copy is open. */ dress: () => Promise<unknown>;
   /** The player's whole screen, as the mouse counts it. */ screen: () => Promise<Area>;
   write: (text: string) => void; written: () => number; /** What went wrong on this PC, for the owner only. */ trouble: (text: string) => void; left: (why: string, minutes: number) => void | Promise<void>; wait?: (ms: number) => Promise<unknown>;
 }
@@ -68,7 +101,7 @@ export function playerTools(d: PlayDeps, clock: Clock): AppTool[] {
     { name: 'join_game', description: 'Start the game. It can take a few minutes until it is there.', schema: {}, run: async () => {
       if (clock.since && d.open()) return ['You are in the game already.', ...await see()].map((x) => typeof x === 'string' ? { type: 'text' as const, text: x } : x); const again = clock.before > 0 || !!clock.since || d.written() > 0; pause();
       if (++tries > 3) throw new Error('The game does not start on this PC. Write that in your diary and call leave_game.');
-      try { await d.use('open_studio', { ...(d.play.save ? { test_player: d.play.save } : {}) }); await Promise.resolve(d.use('studio_book', { minutes: d.play.minutes + 10 > 60 ? 60 : d.play.minutes + 10 })).catch(() => {}); if (d.play.device !== 'computer') await d.use('studio_device', { device: d.play.device, upright: false }); await d.dress().catch((e) => d.trouble(`The player keeps your own avatar: ${e.message}`)); await d.use('studio_play', { on: true }); }
+      try { await d.use('open_studio', { ...(d.play.save ? { test_player: d.play.save } : {}) }); await Promise.resolve(d.use('studio_book', { minutes: d.play.minutes + 10 > 60 ? 60 : d.play.minutes + 10 })).catch(() => {}); if (d.play.device !== 'computer') await d.use('studio_device', { device: d.play.device, upright: false }); await d.dress().catch((e) => d.trouble(`The player has your own avatar or your passes: ${e.message}`)); await d.use('studio_play', { on: true }); }
       catch (e: any) { d.trouble(e.message); throw new Error('The game did not start on this PC. That is not the game\'s fault. Call join_game once more.'); }
       clock.since = clock.seen = Date.now(); size = null; tries = 0; return [{ type: 'text', text: again ? 'This PC had closed the game, so it starts from the beginning again. That is not the game\'s fault.' : 'You are in the game.' }, ...await see()];
     } },

@@ -168,7 +168,8 @@ You know your game too well to see what is unclear in it. An agent can play it a
 
 - The player sees only the screen. Your files, rules, prices, chat and other tasks stay hidden, so do not put hints into the description of the person.
 - It looks like an ordinary Roblox player with plain clothes, not like your own avatar. That is only so in its test copy.
-- Nothing real is paid in Studio, so what is bought with Robux may not arrive. The player writes down what they would have paid for.
+- The player starts without your passes and can buy things in a window that looks like Roblox's own. No real Robux move, and what is bought works for the rest of that play.
+- If your game shows its owner an admin menu or free buttons, tell the orchestrator to switch those off for the player. In Studio everybody counts as the owner.
 - It looks at many pictures, which uses a lot of your plan. Try one person before you send eight.
 - These are made-up people. They show you what is confusing, annoying or badly timed, not what real players will spend.
 

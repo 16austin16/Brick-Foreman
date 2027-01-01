@@ -1,6 +1,6 @@
 // An agent that plays the game as somebody who knows nothing about it: nothing of what the studio knows may reach it.
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -10,7 +10,7 @@ import { openDb } from '../server/db.ts';
 import { inputTime, LOST, studioDesk } from '../server/desk.ts';
 import { Engine } from '../server/engine.ts';
 import type { Content } from '../server/filetools.ts';
-import { playerTools, type Clock, type PlayDeps } from '../server/player.ts';
+import { playerTools, setSwitches, storeOfItsOwn, type Clock, type PlayDeps } from '../server/player.ts';
 import { findRojo } from '../server/rojo.ts';
 import type { RunOptions, Runner, RunResult } from '../server/runner.ts';
 import { openSettings } from '../server/settings.ts';
@@ -36,15 +36,20 @@ test('a click lands where the picture shows it, mistakes of this PC name nothing
   await call('leave_game', { why: 'Bored.', again: 'maybe' }); assert.equal(over![0], 'Bored.'); assert.match(diary.at(-1)!, /left the game: Bored\. Would play again: maybe/);
 });
 
+test('the copy of a blind player asks a store of its own, and the switches of the game are set in it', () => {
+  const s = storeOfItsOwn(); assert.match(s, /setmetatable/); assert.ok(!s.includes('${')); const module = readFileSync(new URL('../server/pretend-shop.luau', import.meta.url), 'utf8');
+  assert.doesNotMatch(module, /real:(?!GetProductInfoAsync)\w/, 'nothing that could buy reaches Roblox'); for (const n of ['PromptGamePassPurchase', 'PromptProductPurchase', 'PromptPurchase ', 'PromptBundlePurchase ', 'PromptSubscriptionPurchase ', 'PromptPremiumPurchase ', 'PromptBulkPurchase', 'UserOwnsGamePassAsync', 'PlayerOwnsAssetAsync']) assert.ok(module.includes(n), n);
+  assert.equal(setSwitches([{ on: 'ServerStorage', name: 'AdminForceDenied', value: true }, { on: 'Workspace', name: 'Say', value: 'a]=]"b' }]), 'game:GetService("ServerStorage"):SetAttribute("AdminForceDenied", true)\ngame:GetService("Workspace"):SetAttribute("Say", [==[a]=]"b]==])\nreturn "ok"');
+});
 test('who plays blind: only such an agent, never the AI on this PC, and the choice is kept', () => {
   const db = openDb(join(root, 's.db')), cfg = loadConfig({ dataDir: join(root, 's') }), s = openSettings(db, cfg), k = { name: 'Play Tester', role: 'scripter' as const, about: 'Shop', count: 2, provider: 'claude' as const, model: 'claude-sonnet-5-6', effort: '', blind: true };
   assert.equal(s.saveKind(k).blind, true); assert.equal(openSettings(db, cfg).get().crew[0].blind, true); assert.throws(() => s.saveKind({ ...k, name: 'B', role: 'modeler' }), /not make models/); assert.throws(() => s.saveKind({ ...k, name: 'C', pc: true }), /cannot play/); assert.equal(s.saveKind({ ...k, id: 'play-tester', blind: false }).blind, undefined); db.close();
 });
 
 test('it is told nothing of what the studio knows, changes nothing, needs no review, and its diary reaches the orchestrator', async () => {
-  process.env.LOCALAPPDATA = root; const cfg = loadConfig({ dataDir: join(root, 'data'), libraryDir: join(root, 'library'), gamesDir: join(root, 'games'), review: true }), db = openDb(join(cfg.dataDir, 't.db')), windows: string[] = [], heard: string[] = [], runs: RunOptions[] = [], lead: string[] = []; let wrong = '', made = '', diary = '', go: () => void = () => {}; const changed = new Promise<void>((ok) => { go = ok; });
+  process.env.LOCALAPPDATA = root; const cfg = loadConfig({ dataDir: join(root, 'data'), libraryDir: join(root, 'library'), gamesDir: join(root, 'games'), review: true }), db = openDb(join(cfg.dataDir, 't.db')), windows: string[] = [], heard: string[] = [], runs: RunOptions[] = [], lead: string[] = [], dressed: string[] = []; let wrong = '', made = '', diary = '', go: () => void = () => {}; const changed = new Promise<void>((ok) => { go = ok; });
   const SECRET = /SECRET|scripter|orchestrator|Reviewer|\.luau|ServerScript|test player|Rich|Brick Foreman|Scout/i;
-  const use = async (name: string, a: any = {}): Promise<Content[]> => name === 'screen_capture' ? [{ type: 'image', data: png(1000, 500), mime: 'image/png' }] : name === 'execute_luau' && /GetInsetArea[^]*w = w, h = h/.test(a.code) ? say({ x: 0, y: -58, w: 1000, h: 500 }) : say('ok');
+  const use = async (name: string, a: any = {}): Promise<Content[]> => name === 'screen_capture' ? [{ type: 'image', data: png(1000, 500), mime: 'image/png' }] : name === 'execute_luau' && a.datamodel_type === 'Edit' && /SetAttribute\("NoAdmin", true\)|StarterCharacter|BrickForemanTestShop/.test(a.code) ? (dressed.push(a.code), say('ok')) : name === 'execute_luau' && /GetInsetArea[^]*w = w, h = h/.test(a.code) ? say({ x: 0, y: -58, w: 1000, h: 500 }) : say('ok');
   const desk = studioDesk({ changed: () => {}, found: () => true, start: (f) => { windows.push(f); return { alive: () => true, close: async () => { windows.length = 0; } }; }, connect: async () => ({ close: () => {}, call: async (name, args) => name === 'list_roblox_studios' ? say({ studios: windows.map((file) => ({ id: 'w', file })) }) : use(name, args) }) });
   const runner: Runner = (o) => {
     const call = async (n: string, a: object = {}) => { const t = o.tools.find((x) => x.name === n)!; return t.run(z.object(t.schema).parse(a)); }, boss = o.tools.some((t) => t.name === 'create_task'); (boss ? lead : []).push(o.prompt); if (!boss) runs.push(o);
@@ -52,7 +57,7 @@ test('it is told nothing of what the studio knows, changes nothing, needs no rev
       if (boss) { if (made) { if (!diary && /Nobody else plays now/.test(o.prompt)) { diary = text(await call('get_task', { id: 1 })); } return; } await call('settle', { decision: 'x' }).catch(() => {});
         const task = { title: 'SECRET shop test, Ava', brief: 'Ava, 9 years old. Likes bright colours. 80 Robux.', depends_on: [] };
         await assert.rejects(call('create_task', { ...task, agent: 'scripter', play: {} }), /Only an agent that plays/); await assert.rejects(call('create_task', { ...task, agent: 'scout', careful: true }), /sees only its screen/); await assert.rejects(call('create_task', { ...task, agent: 'scout', play: { test_player: 'Nobody' } }), /no test player/);
-        made = text(await call('create_task', { ...task, agent: 'scout', play: { device: 'computer', minutes: 20 } })); await assert.rejects(call('change_task', { id: 1, agent: 'scripter' }), /plays it blind|started already/); return; }
+        made = text(await call('create_task', { ...task, agent: 'scout', play: { device: 'computer', minutes: 20, switches: [{ on: 'ServerStorage', name: 'NoAdmin', value: true }] } })); await assert.rejects(call('change_task', { id: 1, agent: 'scripter' }), /plays it blind|started already/); return; }
       o.onEvent({ kind: 'session', id: 'p1' }); await call('join_game'); await changed; o.onEvent({ kind: 'compacted' } as any); await call('point', { steps: [{ do: 'click', x: 10, y: 10 }] });
       await call('write_diary', { text: 'A button blinks. I do not know what it is for.', mood: 3 }); await call('leave_game', { why: 'I did not find out what to do.', again: 'no' });
     };
@@ -63,7 +68,7 @@ test('it is told nothing of what the studio knows, changes nothing, needs no rev
   const until = async (f: () => unknown) => { for (let i = 0; i < 1000 && !f() && !wrong; i++) await new Promise((r) => setTimeout(r, 20)); assert.equal(wrong, ''); assert.ok(f(), made); };
   await until(() => desk.holds(1)); (engine as any).rulesChanged(game.id, [], ['SECRET new price 299']); go(); await until(() => engine.task(1).status === 'unneeded'); await until(() => diary);
   const o = runs[0], all = [o.system, o.prompt, ...o.tools.flatMap((t) => [t.name, t.description, JSON.stringify(z.toJSONSchema(z.object(t.schema)))]), ...heard.filter((x) => x.startsWith('player')).map((x) => x.slice(8))].join('\n'); assert.doesNotMatch(all, SECRET); assert.match(o.prompt, /Ava, 9 years old/);
-  assert.equal(runs.length, 1, 'nobody checks a diary'); assert.deepEqual(o.files, []); assert.equal(o.gate('Read', { file_path: join(game.path, 'default.project.json') }).allow, false); assert.ok(!o.cwd.startsWith(engine.dir(1))); assert.ok(!o.tools.some((t) => /studio|run|file|ask|team/i.test(t.name)), o.tools.map((t) => t.name).join());
+  assert.equal(dressed.length, 3, 'switches, store and look'); assert.equal(runs.length, 1, 'nobody checks a diary'); assert.deepEqual(o.files, []); assert.equal(o.gate('Read', { file_path: join(game.path, 'default.project.json') }).allow, false); assert.ok(!o.cwd.startsWith(engine.dir(1))); assert.ok(!o.tools.some((t) => /studio|run|file|ask|team/i.test(t.name)), o.tools.map((t) => t.name).join());
   assert.match(engine.task(1).line, /^Played 0 minutes\. I did not find out/); assert.equal(engine.state(game.id).reviews.length, 0); assert.ok(!existsSync(engine.dir(1)) && !existsSync(o.cwd), 'nothing is left over'); assert.match(diary, /A button blinks/); assert.match(diary, /Would play again: no/); assert.equal(windows.length, 0);
   engine.shutdown(); await desk.shutdown(); await new Promise((r) => setTimeout(r, 200)); db.close();
 });
