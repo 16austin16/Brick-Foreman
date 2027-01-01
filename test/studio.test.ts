@@ -61,9 +61,9 @@ test('the plugin keeps a place in step with the approved game and never takes aw
   s.install(); const plugin = readFileSync(join(x.root, 'plugins', 'BrickForeman.lua'), 'utf8'); assert.ok(s.installed() && !plugin.includes('__KEY__'));
   const twoParts = kit(['Car_Hood', 'Body_Shell'], ['Paint', 'Glass.001']);
   const cone = model({ node: { translation: [0, 0, 0] } }), textured = model({ texture: true }), older = model({ node: { translation: [0, 2, 0] } });
-  const app: Record<string, any> = {
-    fetch: async (url: string, key: string, method: string, body: string) => { requests++; try { const r = await fetch(url, { method, ...(method === 'POST' ? { body } : {}), headers: { 'X-Game-Maker-Key': key } }); return `${r.status}\n${await r.text()}`; } catch { return ''; } },
-    encode: encodeURIComponent, forget: () => { rmSync(join(x.root, 'data', 'uploads-user-42.json')); return ''; }, auto: (on: boolean) => { x.auto.on = on; return ''; }, note: () => s.state().connected.map((c) => c.note).join(), requests: () => String(requests),
+  let aged = false; const app: Record<string, any> = {
+    fetch: async (url: string, key: string, method: string, body: string) => { requests++; if (aged) url = url.replace('knows=2', 'x=1'); try { const r = await fetch(url, { method, ...(method === 'POST' ? { body } : {}), headers: { 'X-Game-Maker-Key': key } }); return `${r.status}\n${await r.text()}`; } catch { return ''; } },
+    encode: encodeURIComponent, older: (on: boolean) => { aged = on; return ''; }, forget: () => { rmSync(join(x.root, 'data', 'uploads-user-42.json')); return ''; }, auto: (on: boolean) => { x.auto.on = on; return ''; }, note: () => s.state().connected.map((c) => c.note).join(), requests: () => String(requests),
     write: async (f: string, t: string) => { put(f, t); await commitAll(dir, 'w'); return ''; }, remove: async (f: string) => { rmSync(join(dir, f)); await commitAll(dir, 'r'); return ''; },
     place: async (t: string) => { put('Assets/Placements.json', t); await commitAll(dir, 'pl'); return ''; },
     project: async (name: string, y: number) => { project.tree.Workspace[name] = { $className: 'Part', $properties: { Size: [1, y, 1], Anchored: true } }; put('default.project.json', JSON.stringify(project)); await commitAll(dir, 'p'); return ''; },

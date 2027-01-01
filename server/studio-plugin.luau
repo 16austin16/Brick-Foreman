@@ -442,7 +442,7 @@ local function putMap(m: any)
 	nextMap = nil
 	busy, sureMap, note = true, "", "Changing the map, " .. m.name .. ": " .. m.about
 	render()
-	local d, err = get("/map", { game = ServerStorage:GetAttribute(MARK) :: string, name = m.name, key = m.key })
+	local d, err = get("/map", { game = ServerStorage:GetAttribute(MARK) :: string, name = m.name, key = m.key, knows = "2" })
 	local need, wait = if d then lacking(d) else {}, auto
 	for _, x in need do wait = wait and free(x) end
 	first = {}

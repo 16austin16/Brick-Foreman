@@ -66,6 +66,53 @@ local function named(path: any, root: any): { any }
 	end
 	return at
 end
+-- The parts a light goes on: the thing itself, or the pieces in it with that name.
+local function pieces(inst: any, light: any): { any }
+	local all = {}
+	for _, p in if light.part then inst:GetDescendants() else {} do if p:IsA("BasePart") and p.Name == light.part then table.insert(all, p) end end
+	if inst:IsA("BasePart") and (not light.part or inst.Name == light.part) then table.insert(all, inst) end
+	return all
+end
+-- Lights, tags and attributes. A light that is there already under that name is changed instead of adding a second one.
+local function dress(inst: any, op: any)
+	for _, tag in op.tags or {} do
+		if not inst:HasTag(tag) then
+			inst:AddTag(tag)
+			later(function() inst:RemoveTag(tag) end)
+		end
+	end
+	for k, v in pairs(op.attributes or {}) do
+		local old = inst:GetAttribute(k)
+		later(function() inst:SetAttribute(k, old) end)
+		inst:SetAttribute(k, v)
+	end
+	local function child(home: any, class: string, name: string): (any, boolean)
+		for _, c in home:GetChildren() do if c.Name == name and c.ClassName == class then return c, false end end
+		local new: any = Instance.new(class :: any)
+		new.Name = name
+		return new, true
+	end
+	for _, light in op.lights or {} do
+		for _, p in pieces(inst, light) do
+			local home = p
+			if light.offset then
+				local spot, new = child(p, "Attachment", light.name .. "Spot")
+				local old = spot.Position
+				later(function() spot.Position = old end)
+				spot.Position = v3(light.offset)
+				if new then fresh(spot, p) end
+				home = spot
+			end
+			local l, new = child(home, light.class, light.name)
+			for k, v in pairs(light.properties) do
+				local old = l[k]
+				later(function() l[k] = old end)
+				l[k] = if k == "Color" then Color3.new(v[1], v[2], v[3]) elseif k == "Face" then (Enum :: any).NormalId[v] else v
+			end
+			if new then fresh(l, home) end
+		end
+	end
+end
 -- What each axis of a piece gets when the whole is stretched along its own axes; nil when the piece leans between them.
 local function along(rel: CFrame, s: Vector3): Vector3?
 	if s.X == s.Y and s.Y == s.Z then return s end
@@ -141,6 +188,11 @@ local function target(op: any, ours: ((path: { string }) -> any)?): (any, string
 	if inst:IsA("Terrain") or inst:IsA("Camera") then return nil, name .. " cannot be changed like this" end
 	if op.root and inst:IsA("LuaSourceContainer") then return nil, name .. " is a script, which a map change leaves alone" end
 	if (op.op == "move" or op.op == "copy") and not spot(inst) then return nil, name .. " is a " .. inst.ClassName .. ", which has no place to move from" end
+	for _, light in op.lights or {} do
+		local n = #pieces(inst, light)
+		if n == 0 then return nil, if light.part then name .. " has no part called " .. light.part .. " for the light" else name .. " is a " .. inst.ClassName .. ", so the light has to say with \"part\" on which piece in it it goes" end
+		if n > 200 then return nil, name .. " has " .. n .. " parts called " .. tostring(light.part) .. ", and 200 lights at once is the most" end
+	end
 	if op.op == "copy" then
 		-- a copy leaves the original as it is, so it may also be one of the game's own models
 		for _, p in whole(inst) do if p:IsA("LuaSourceContainer") and p:GetAttribute("GameMakerPath") then return nil, name .. " has scripts of the game in it, which must not run twice" end end
@@ -245,7 +297,15 @@ return function(change: any, tell: ((number) -> ())?, undo: ((() -> ()) -> ())?,
 	end
 	if #wrong > 0 then error(table.concat(wrong, "; "), 0) end
 	local folder: any = nil
-	local function into(): any
+	local function into(shelf: string?): any
+		if shelf then
+			local own = into()
+			for _, c in own:GetChildren() do if c.Name == shelf and c.ClassName == "Folder" then return c end end
+			local new: any = Instance.new("Folder")
+			new.Name = shelf
+			fresh(new, own)
+			return new
+		end
 		if folder then return folder end
 		local all: any = world:FindFirstChild("MapChanges")
 		if not all then
@@ -300,8 +360,9 @@ return function(change: any, tell: ((number) -> ())?, undo: ((() -> ()) -> ())?,
 				for k, v in pairs(op.properties) do if has(new, k) then own[k] = v end end
 				setAll(new, own)
 			end
+			dress(new, op)
 			new:PivotTo(frame(op.cf))
-			fresh(new, into())
+			fresh(new, into(op.folder))
 		elseif op.op == "store" then
 			local new = models[op.id]:Clone()
 			new.Name = op.name
@@ -317,10 +378,11 @@ return function(change: any, tell: ((number) -> ())?, undo: ((() -> ()) -> ())?,
 				fresh(new, shelf)
 			else
 				new:PivotTo(frame(op.cf))
-				fresh(new, into())
+				fresh(new, into(op.folder))
 			end
 		elseif op.op == "set" then
 			if op.inside then for _, x in inside(inst, op.properties, op.was) do setAll(x[1], x[2]) end else setAll(inst, op.properties) end
+			dress(inst, op)
 		elseif op.op == "world" then setAll(world, op.properties, WORLD)
 		elseif op.op == "part" then
 			local new: any = Instance.new(if op.shape == "Wedge" then "WedgePart" elseif op.shape == "CornerWedge" then "CornerWedgePart" else "Part")
@@ -330,7 +392,8 @@ return function(change: any, tell: ((number) -> ())?, undo: ((() -> ()) -> ())?,
 			new.TopSurface, new.BottomSurface = Enum.SurfaceType.Smooth, Enum.SurfaceType.Smooth
 			setAll(new, op.properties)
 			new.CFrame = frame(op.cf)
-			fresh(new, into())
+			dress(new, op)
+			fresh(new, into(op.folder))
 		end
 		rest()
 	end

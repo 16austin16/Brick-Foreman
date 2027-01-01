@@ -44,6 +44,9 @@ function M:GetAttribute(k) return rawget(self, "_attrs")[k] end
 function M:GetAttributes() return table.clone(rawget(self, "_attrs")) end
 function M:SetAttribute(k, v) rawget(self, "_attrs")[k] = v end
 function M:GetAttributeChangedSignal(k) return { Connect = function(_, f) rawget(self, "_heard")[k] = f end } end
+function M:HasTag(t) return rawget(self, "_attrs")["#" .. t] == true end
+function M:AddTag(t) rawget(self, "_attrs")["#" .. t] = true end
+function M:RemoveTag(t) rawget(self, "_attrs")["#" .. t] = nil end
 function M:Destroy() self.Parent = nil end
 function M:Clone() local c = make(self.ClassName) for k, v in pairs(rawget(self, "_props")) do if k ~= "Parent" then rawget(c, "_props")[k] = v end end for k, v in pairs(rawget(self, "_attrs")) do rawget(c, "_attrs")[k] = v end for _, k in rawget(self, "_kids") do k:Clone().Parent = c end return c end
 function M:GetPivot() return if self:IsA("BasePart") then self.CFrame * self.PivotOffset else self.WorldPivot end

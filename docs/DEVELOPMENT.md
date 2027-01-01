@@ -72,6 +72,8 @@ Code: `server/desk.ts`; tests: `test/desk.test.ts`. Each agent gets its own Stud
 
 **Streaming and detail in map changes:** `set` also changes LevelOfDetail, ModelStreamingMode and RenderFidelity, and with `path = "Workspace"` the streaming settings of the world (step `world` in `map-apply.luau`). Scripts of a running game may not write most of these, but plugins may. Studio's Undo does not keep track of RenderFidelity, so the owner is told; test copies take it back themselves.
 
+**Lights, tags and folders in map changes:** `part`, `copy` and `set` take `lights`, `tags` and `attributes`, and new things can share a `folder` (`dress` and `into` in `map-apply.luau`). `says` names them for the owner. A Studio window that was open while the app was updated still has the older plugin, which would leave them out and mark the change as done. So the plugin says what it knows (`knows` with `/map`), and the app refuses. Raise that number with the next addition to the format.
+
 **Large map changes** are worked out two files at a time (four were slower than one), with 180 seconds for each. While Studio puts them in, it says how far it is, and the app waits as long as that number moves, up to 12 minutes.
 
 ## Sounds from code

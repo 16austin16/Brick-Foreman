@@ -229,7 +229,10 @@ export function studio(d: { cfg: Config; db: Db; rojo?: string; port?: number; p
         return json(res, 200, q.get('rev') === give.rev ? { rev: give.rev, auto, send } : { rev: give.rev, auto, send, taken: [...taken.get(x.id) ?? []], name: x.name, before: v.before, items: v.items, skipped: v.skipped, problems: v.problems, models: give.models.map(({ name, key, old, changed, to, path }) => ({ name, key, size: statSync(path, { throwIfNoEntry: false })?.size ?? 0, ...(old ? { old } : {}), ...(changed ? { changed } : {}), ...(to ? { to } : {}) })), placed: v.placed, maps: v.maps.map(({ name, key, about, says }) => ({ name, key, about, says })) });
       }
       const key = q.get('key') ?? '', part = q.get('part') ?? '';
-      if (url.pathname === '/map') { const m = (await version(x)).maps.find((y) => y.name === q.get('name') && y.key === key); return m ? json(res, 200, { name: m.name, key: m.key, changes: m.changes }) : json(res, 404, { error: 'That map change is no longer the same. Try again.' }); }
+      if (url.pathname === '/map') { const m = (await version(x)).maps.find((y) => y.name === q.get('name') && y.key === key);
+        // a window that was open during an update of the app still has the older plugin, which would leave these out without a word
+        if (m?.changes.some((c) => c.lights || c.tags || c.attributes || c.folder) && !(Number(q.get('knows')) >= 2)) return json(res, 409, { error: 'This map change needs the newer Brick Foreman plugin. Save your place, close this Studio window and open the place again, then click Put it in.' });
+        return m ? json(res, 200, { name: m.name, key: m.key, changes: m.changes }) : json(res, 404, { error: 'That map change is no longer the same. Try again.' }); }
       if (url.pathname === '/model') { const m = await model(x, key, (p) => pieces(p, key)); return json(res, 200, m.groups ? { groups: m.groups } : { pieces: m.pieces }); }
       // Shapes the owner put on Roblox: test copies can use them, so they also show while playing.
       if (url.pathname === '/uploads') { const l = uploadsOf(cfg.dataDir, q.get('owner') ?? ''), ids = q.get('ids'); if (ids) { l.add(ids); return json(res, 200, { ok: true }); } return json(res, 200, { ids: l.all() }); }
