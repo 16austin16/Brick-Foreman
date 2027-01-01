@@ -134,9 +134,10 @@ function keep(id: string, text: string) {
     for (const x of readdirSync(shelf).map((n) => ({ n: join(shelf, n), s: statSync(join(shelf, n)) })).sort((a, b) => b.s.mtimeMs - a.s.mtimeMs)) if ((size += x.s.size) > FULL) rmSync(x.n, { force: true });
   } catch { /* only slower next time */ }
 }
-/** Runs a file of the project and gives what it returned. Nothing is run again when `known` has the id, which stands for the file and all it uses. */
-export async function returned(dir: string, path: string, known: { has: (id: string) => boolean }): Promise<{ id: string; value?: any }> {
-  const files = needs(dir, path).map((f) => ({ ...f, text: f.text.replaceAll('\r\n', '\n') })), id = createHash('sha1').update(JSON.stringify([JSON_OUT, files])).digest('hex'); if (known.has(id)) return { id }; const old = kept(id); if (old !== undefined) return { id, value: old };
+/** Runs a file of the project and gives what it returned. Nothing is run again when `known` has the id, which stands for the file and all it uses: then `had` is what is there.
+ *  It is handed over right here, because others can push it out of `known` before the caller gets to look again. */
+export async function returned<T>(dir: string, path: string, known: { get: (id: string) => T | undefined }): Promise<{ id: string; value?: any; had?: T }> {
+  const files = needs(dir, path).map((f) => ({ ...f, text: f.text.replaceAll('\r\n', '\n') })), id = createHash('sha1').update(JSON.stringify([JSON_OUT, files])).digest('hex'); const had = known.get(id); if (had !== undefined) return { id, had }; const old = kept(id); if (old !== undefined) return { id, value: old };
   let work = running.get(id); if (!work) { work = run(path, files, id).finally(() => running.delete(id)); running.set(id, work); } return { id, value: await work }; // several can ask at the same time
 }
 async function run(path: string, files: { path: string; text: string }[], id: string): Promise<any> {
@@ -148,11 +149,12 @@ const made = new Map<string, MapChange>();
 export async function mapChanges(dir: string): Promise<MapChange[]> {
   const at = join(dir, MAPS), one = async (f: string): Promise<MapChange> => {
     const path = `${MAPS}/${f}`; if (!FILE.test(f)) throw new Error(`${path}: name it like 01-Hills.luau, with the next free number. Files it needs go in another folder.`);
-    const { id, value } = await returned(dir, path, made); let m = made.get(id);
+    const { id, value, had } = await returned(dir, path, made); let m = had;
     if (!m) {
       const c = checkMap(path, value); m = { name: f.replace(/\.luau$/i, ''), key: createHash('sha1').update(JSON.stringify(c.changes)).digest('hex').slice(0, 16), ...c };
-      if (made.size > 60) made.delete(made.keys().next().value!); made.set(id, m);
     }
+    made.delete(id); made.set(id, m); // the ones nobody asked for the longest go first, and never those of this game
+    for (const k of made.keys()) { if (made.size <= Math.max(60, names.length * 2)) break; made.delete(k); }
     return m;
   };
   const names = existsSync(at) ? readdirSync(at, { withFileTypes: true }).filter((x) => x.isFile() && /\.luau$/i.test(x.name)).map((x) => x.name).sort() : [];

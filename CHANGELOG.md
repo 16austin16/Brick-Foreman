@@ -5,6 +5,9 @@
 **New**
 - Wherever the app asks you to add a permission to your Roblox key, it now links to your keys in the Creator Hub. The orchestrator gives you the link too.
 
+**Fixed**
+- In a game with more than 60 map changes, agents could not hand in work, check their map changes or open Studio. The message named a different file each time and said it "must return { about = ... }", although the files were fine.
+
 ## 0.1.0 beta 10, 31 December 2026
 
 **New**

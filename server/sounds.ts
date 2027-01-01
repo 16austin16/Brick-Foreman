@@ -79,7 +79,7 @@ export async function sounds(dir: string, only?: string[], at = SOUNDS): Promise
   const names = soundFiles(dir, at).filter((n) => !only || only.includes(n)), out: Sound[] = []; if (names.length > 300) throw new Error(`${at} has more than 300 sounds`);
   for (const name of names) {
     const path = `${at}/${name}.luau`; if (!/^[A-Za-z][A-Za-z0-9_]{0,49}$/.test(name)) throw new Error(`${path}: name it like DoorChime.luau, with only letters, numbers and _`);
-    const { id, value } = await returned(dir, path, read); if (!read.has(id)) { const s = readSound(path, value); if (saysLoop(dir, name, at) !== s.loop) throw new Error(`${path}: ${s.loop ? 'write "loop = true" just like that at the top of what it returns' : '"loop = true" may only be in the file when it is a loop'}, because the app reads it there for the Sound in the game`); if (read.size > 400) read.clear(); read.set(id, s); } out.push({ ...read.get(id)!, name });
+    const { id, value, had } = await returned(dir, path, read); let s = had; if (!s) { s = readSound(path, value); if (saysLoop(dir, name, at) !== s.loop) throw new Error(`${path}: ${s.loop ? 'write "loop = true" just like that at the top of what it returns' : '"loop = true" may only be in the file when it is a loop'}, because the app reads it there for the Sound in the game`); if (read.size > 400) read.clear(); read.set(id, s); } out.push({ ...s, name });
   }
   return out;
 }

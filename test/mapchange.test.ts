@@ -21,13 +21,18 @@ test('a file computes its map change from other files of the project', async () 
   const s = placeScript(placeWork('Hills', [], [], false, undefined, [a])); assert.ok(!s.includes('__MAPS__') && s.includes('"name":"01-Hills"') && s.includes('ReadVoxels'));
 });
 test('a plan is worked out once, also after a new start, and again when a file it uses changed', async () => {
-  const shelf = join(root, 'worked'), f = `${MAPS}/01-A.luau`, d = game({ [f]: 'return { n = require("tools/n") }', 'tools/n.luau': 'return 5' }), none = { has: () => false }; keepWork(shelf);
+  const shelf = join(root, 'worked'), f = `${MAPS}/01-A.luau`, d = game({ [f]: 'return { n = require("tools/n") }', 'tools/n.luau': 'return 5' }), none = { get: () => undefined }; keepWork(shelf);
   const [a, b] = await Promise.all([returned(d, f, none), returned(d, f, none)]); assert.deepEqual([a.value, b.value], [{ n: 5 }, { n: 5 }]); const [file] = readdirSync(shelf); assert.equal(readdirSync(shelf).length, 1);
   writeFileSync(join(shelf, file), '{"n":6}'); assert.equal((await returned(d, f, none)).value.n, 6, 'taken from there'); writeFileSync(join(shelf, file), '{"n":'); assert.equal((await returned(d, f, none)).value.n, 5, 'cut off: worked out again'); assert.equal(readFileSync(join(shelf, file), 'utf8'), '{"n":5}');
   writeFileSync(join(d, 'tools/n.luau'), 'return 7'); assert.equal((await returned(d, f, none)).value.n, 7); writeFileSync(join(d, f), 'error("no")'); await assert.rejects(returned(d, f, none), /no/); assert.equal(readdirSync(shelf).length, 2, 'a mistake is not kept');
 });
 test('the ground is built the same however often Studio gets to draw in between', async () => {
   const ground = await runLuau(await WORLD(), []); assert.ok(ground.ok, ground.text); const [all, few, waits] = ground.text.trim().replace(/^Returned: /, '').split('|'); assert.equal(all, few); assert.match(waits, /^\d+ 0$/); assert.ok(parseInt(waits) > 3, waits);
+});
+test('a game can have more map changes than are kept in memory, however often and by how many they are read', async () => {
+  const many = (n: number, of: string) => game(Object.fromEntries(Array.from({ length: n }, (_, i) => [`${MAPS}/${String(i + 1).padStart(2, '0')}-${of}.luau`, `return { about = "${of} ${i + 1}.", changes = { { op = "part", name = "P", at = { ${i}, 0, 0 }, size = { 1, 1, 1 } } } }`]))), a = many(77, 'A'), b = many(70, 'B');
+  const right = async (d: string, n: number, of: string) => { const l = await mapChanges(d); assert.equal(l.length, n); l.forEach((m, i) => assert.deepEqual([m.name, m.about, m.changes[0].cf[0]], [`${String(i + 1).padStart(2, '0')}-${of}`, `${of} ${i + 1}.`, i])); };
+  for (let k = 0; k < 3; k++) await right(a, 77, 'A'); await Promise.all([right(a, 77, 'A'), right(b, 70, 'B'), right(a, 77, 'A'), right(b, 70, 'B')]); await right(a, 77, 'A'); await right(b, 70, 'B');
 });
 /** map-apply.luau with a stand-in for Roblox's terrain, once with a clock that runs and once with one that stands still. */
 const WORLD = async () => `local air = "Air"

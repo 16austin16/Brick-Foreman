@@ -50,7 +50,7 @@ export async function animations(dir: string): Promise<Anim[]> {
   const at = join(dir, ANIMS), out: Anim[] = []; const files = existsSync(at) ? readdirSync(at, { withFileTypes: true }).filter((x) => x.isFile() && /\.luau$/i.test(x.name)).map((x) => x.name).sort() : []; if (files.length > 200) throw new Error(`${ANIMS} has more than 200 animations`);
   for (const f of files) {
     const path = `${ANIMS}/${f}`, name = f.replace(/\.luau$/i, ''); if (!/^[A-Za-z][A-Za-z0-9_]{0,49}$/.test(name)) throw new Error(`${path}: name it like CarryBox.luau, with only letters, numbers and _`);
-    const { id, value } = await returned(dir, path, made); if (!made.has(id)) { const a = readAnimation(path, value); if (made.size > 200) made.clear(); made.set(id, { name, key: createHash('sha1').update(JSON.stringify([a.loop, a.priority, a.frames])).digest('hex').slice(0, 16), ...a }); } out.push({ ...made.get(id)!, name });
+    const { id, value, had } = await returned(dir, path, made); let m = had; if (!m) { const a = readAnimation(path, value); if (made.size > 200) made.clear(); made.set(id, m = { name, key: createHash('sha1').update(JSON.stringify([a.loop, a.priority, a.frames])).digest('hex').slice(0, 16), ...a }); } out.push({ ...m, name });
   }
   return out;
 }
