@@ -1,11 +1,13 @@
 // The locked line to the owner's phone, who gets one, and what it may do. The sharing service is a stand-in that can also cheat.
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createDecipheriv, createECDH, createPublicKey, hkdfSync, randomBytes, verify } from 'node:crypto';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { openDb } from '../server/db.ts';
-import { phones } from '../server/phone.ts';
+import { phones, type Waiting } from '../server/phone.ts';
+import { lock, makeSender, push, senderOf, subOf } from '../server/push.ts';
 import { onlyOnPc, phoneApp } from '../server/phoneapp.ts';
 import { digits, keepKey, line, loadKey, makeKey, plain, promise, randomText, read, unplain, VERSION, words, type Hello, type Own } from '../server/tunnel.ts';
 
@@ -22,10 +24,10 @@ test('what goes over the line opens once, in order, unchanged, and only between 
 });
 
 /** The app's side with a service in between that passes things on, and phones that follow the real steps. */
-function setup(ask: any = async (what: string, body: any) => ({ what, body })) {
+function setup(ask: any = async (what: string, body: any) => ({ what, body }), more: object = {}) {
   const root = mkdtempSync(join(tmpdir(), 'phone-')), db = openDb(join(root, 't.db')), notes: string[] = []; let pc: any = null, kept = '', may = true, n = 0; const ends = new Map<number, (m: any) => void>(), closed: number[] = [];
   class Socket { readyState = 1; bufferedAmount = 0; binaryType = ''; onopen: any; onmessage: any; onclose: any; constructor() { pc = this; setTimeout(() => this.onopen?.(), 1); } send(d: any) { if (typeof d === 'string') { if (d === 'ping') return; const id = JSON.parse(d).close; closed.push(id); ends.get(id)?.(null); return; } const u = new Uint8Array(d); ends.get(new DataView(u.buffer).getUint32(0))?.(u.slice(4)); } close() { this.readyState = 3; } }
-  const p = phones({ db, url: () => 'https://x/brickforeman', may: () => may, open: () => new Socket() as any, ask, keep: (s) => { kept = s; }, changed: () => {}, note: (t) => notes.push(t), wait: 5 });
+  const p = phones({ db, url: () => 'https://x/brickforeman', may: () => may, open: () => new Socket() as any, ask, keep: (s) => { kept = s; }, changed: () => {}, note: (t) => notes.push(t), wait: 5, ...more });
   const join2 = () => { const id = ++n, got: any[] = []; ends.set(id, (m) => got.push(m)); pc.onmessage({ data: JSON.stringify({ joined: id }) }); let at = 0; return { id, send: (d: Uint8Array) => { const o = new Uint8Array(4 + d.length); new DataView(o.buffer).setUint32(0, id); o.set(d, 4); pc.onmessage({ data: o.buffer }); }, next: async () => { await until(() => got.length > at); return got[at++]; }, got }; };
   /** First time: a phone asks to be linked. cheat: what somebody in between does to it. */
   async function meet(cheat?: { me?: Hello }) { const c = join2(), s = await makeKey(), e = await makeKey(), me = { s: s.pub, e: e.pub, n: randomText() }; c.send(plain({ v: VERSION, commit: await promise(me), name: 'iPhone <b>' })); const a = unplain(await c.next()); if (a.no) return { ...c, no: a.no as string, s, pcKey: '', code: '', l: null! }; c.send(plain(cheat?.me ?? me)); const l = await line('phone', { s, e }, a, c.send); return { ...c, no: '', s, pcKey: a.s as string, code: await digits(me, a), l }; }
@@ -80,4 +82,35 @@ test('a phone can only do what is on its list', async () => {
     for (const bad of ['/shots/../secret.png', '/shots/..\\secret.png', '/shots/notes.txt', '/shots/%2e%2e/secret.png', 'C:/secret.png', '/pasted/1/../../secret.png', '/shots/.png', '/review/1/src/a.luau', '/api/settings', 5]) await assert.rejects(all(bad), (e: any) => !!e.message, String(bad));
     for (const [what, b] of [['chat', { game: 1, text: ' ' }], ['chat', { game: '1', text: 'x' }], ['chat', { game: 1, text: 'x'.repeat(20_001) }], ['write', { task: 1.5, text: 'x' }], ['stop', {}], ['decide', { review: 77, action: 'approve' }]] as const) await assert.rejects(ask(what, b), (e: any) => !!e.message, what); assert.equal(did.length, 2); await ask('chat', { game: 1, text: 'Hi' }); assert.deepEqual(did[2], ['chat', 1, 'Hi']);
   } finally { db.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a notification is locked the way the standard says, and goes only to real services', async () => {
+  // The example in RFC 8291, section 5.
+  assert.equal(lock('When I grow up, I want to be a watermelon', { endpoint: '', p256dh: 'BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4', auth: 'BTBZMqHH6r4Tts7J_aSIgg' }, { key: 'yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw', salt: 'DGv6ra1nlYgDCS1FRnbzlw' }).toString('base64url'), 'DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A_yl95bQpu6cVPTpK4Mqgkf1CXztLVBSt2Ks3oZwbuwXPXLWyouBWLVWGNWQexSgSxsj_Qulcy4a-fN');
+  const k = createECDH('prime256v1').generateKeys().toString('base64url'), auth = randomBytes(16).toString('base64url'); for (const endpoint of ['https://web.push.apple.com/abc', 'https://fcm.googleapis.com/fcm/send/x:y', 'https://updates.push.services.mozilla.com/wpush/v2/x']) assert.equal(subOf({ endpoint, p256dh: k, auth }).endpoint, endpoint);
+  for (const endpoint of ['http://web.push.apple.com/a', 'https://127.0.0.1/a', 'https://localhost/a', 'https://web.push.apple.com:8443/a', 'https://web.push.apple.com@evil.example/a', 'https://push.apple.com.evil.example/a', 'https://evilpush.apple.com.example/a', 'https://evilpush.apple.com/a', 'file:///c:/x', 'x', 5]) assert.throws(() => subOf({ endpoint, p256dh: k, auth }), undefined as any, String(endpoint)); assert.throws(() => subOf({ endpoint: 'https://web.push.apple.com/a', p256dh: 'AA', auth }), /usable/);
+  const me = makeSender(), asked: any[] = [], answers = [500, 201], say = { title: 'a', body: 'b', tag: 'c', go: 'waiting' }, sub = { endpoint: 'https://web.push.apple.com/abc', p256dh: k, auth }, get: any = async (url: string, o: any) => { asked.push({ url, ...o }); return new Response(null, { status: answers.shift() ?? 410 }); };
+  assert.equal(await push(me, sub, say, get, 1), true); assert.equal(asked.length, 2, 'asks again'); assert.equal(await push(me, sub, say, get, 1), false, 'gone'); assert.equal(asked[0].redirect, 'error'); await assert.rejects(push(me, sub, say, (async () => { throw new Error('offline'); }) as any, 1), /could not be reached/);
+  const [, head, claims, proof, pub] = asked[0].headers.Authorization.match(/^vapid t=([\w-]+)\.([\w-]+)\.([\w-]+), k=([\w-]+)$/), { aud, exp, sub: who } = JSON.parse(Buffer.from(claims, 'base64url').toString()); assert.equal(pub, senderOf(me)); assert.equal(aud, 'https://web.push.apple.com'); assert.ok(exp * 1000 - Date.now() < 86_400_000); assert.doesNotMatch(who, /@/, 'no address of the owner'); assert.ok(verify('sha256', Buffer.from(`${head}.${claims}`), { key: createPublicKey({ key: { kty: 'EC', crv: 'P-256', x: me.x, y: me.y }, format: 'jwk' }), dsaEncoding: 'ieee-p1363' }, Buffer.from(proof, 'base64url')));
+});
+
+test('the phone hears once of each question and finished job, and not while the owner is looking', async () => {
+  const dh = createECDH('prime256v1'), p256dh = dh.generateKeys().toString('base64url'), auth = randomBytes(16), sub = { endpoint: 'https://web.push.apple.com/abc', p256dh, auth: auth.toString('base64url') }, sent: any[] = []; let list: Waiting[] = [{ key: 'question 1', game: 1, name: 'Boats', kind: 'question', text: 'Old?', go: 'waiting' }], front = false, status = 201, t = Date.now();
+  const unlock = (b: Buffer) => { const pub = b.subarray(21, 86), h = (k: any, s: any, i: any, n: number) => Buffer.from(hkdfSync('sha256', k, s, i, n)), ikm = h(dh.computeSecret(pub), auth, Buffer.concat([Buffer.from('WebPush: info\0'), dh.getPublicKey(), pub]), 32), c = createDecipheriv('aes-128-gcm', h(ikm, b.subarray(0, 16), 'Content-Encoding: aes128gcm\0', 16), h(ikm, b.subarray(0, 16), 'Content-Encoding: nonce\0', 12)); c.setAuthTag(b.subarray(-16)); return JSON.parse(Buffer.concat([c.update(b.subarray(86, -16)), c.final()]).subarray(0, -1).toString()); };
+  const x = setup(undefined, { waiting: () => list, atPc: async () => front, soon: 10, now: () => t, get: async (_: string, o: any) => { sent.push(unlock(Buffer.from(o.body))); return new Response(null, { status }); } }), quiet = () => new Promise((r) => setTimeout(r, 60)); try {
+    x.p.look(); await x.ready(); x.p.link(); const m = await x.meet(); await until(() => x.p.info().waiting); await x.p.code(m.code); await m.l.open(await m.next()); let id = 0; const ask = async (what: string, body: object) => { await m.l.send(words({ id: ++id, ask: what, body })); return (read(await m.l.open(await m.next())) as any).value; };
+    const q = (n: number, game = 1) => list.push({ key: `question ${n}`, game, name: game === 1 ? 'Boats' : 'Hills', kind: 'question', text: `Keep ${n}?`, go: 'waiting' }); q(2); x.p.look(); await quiet(); assert.equal(sent.length, 0, 'nobody asked for them');
+    assert.match((await ask('push', { sub: { ...sub, endpoint: 'https://127.0.0.1/x' } })).error, /not supported/); assert.equal(x.p.info().phones[0].told, false); const on = (await ask('push', { sub, test: true })).ok; assert.deepEqual([on.on, on.key.length, sent.shift().title], [true, 87, 'Notifications are on']); assert.equal(x.p.info().phones[0].told, true); assert.doesNotMatch(JSON.stringify(x.p.info()), /apple/); assert.match(x.kept(), /"sender":/); assert.doesNotMatch(JSON.stringify(x.db.all('SELECT * FROM settings')), /"d":/);
+    await ask('here', { on: true }); q(3); x.p.look(); await quiet(); assert.equal(sent.length, 0, 'the page is open'); await ask('here', { on: false }); q(4); x.p.look(); x.p.look(); await quiet(); assert.deepEqual(sent, [{ title: 'Boats', body: 'A question: Keep 4?', tag: 'question 4', go: 'go/1/waiting' }], 'only the new one'); x.p.look(); await quiet(); assert.equal(sent.length, 1, 'once');
+    await ask('here', { on: true }); t += 60_000; sent.length = 0; q(5); q(6, 2); list.push({ key: 'review 9 0', game: 1, name: 'Boats', kind: 'review', text: 'The dock', go: 'review/12' }); x.p.look(); await quiet(); assert.deepEqual(sent.map((s) => [s.title, s.body, s.go]), [['Boats', '1 question and 1 finished job waiting for you.', 'go/1/waiting'], ['Hills', 'A question: Keep 6?', 'go/2/waiting']], 'a phone that fell asleep hears again');
+    sent.length = 0; front = true; q(7); x.p.look(); await quiet(); front = false; q(8); x.p.look(); list = list.filter((w) => w.key !== 'question 8'); await quiet(); assert.equal(sent.length, 0, 'seen on the PC, or answered at once'); status = 410; q(10); x.p.look(); await quiet(); assert.equal(x.p.info().phones[0].told, false, 'an address that is gone is not used again');
+    status = 201; await ask('push', { sub }); x.p.switch(false); sent.length = 0; q(11); x.p.look(); await quiet(); assert.equal(sent.length, 0, 'nothing when it is off');
+  } finally { x.done(); }
+});
+
+test('the part of the phone page that runs while it is closed shows every notification, and opens only its own pages', async () => {
+  const on: Record<string, (e: any) => void> = {}, shown: any[] = [], opened: string[] = []; let todo: Promise<unknown> = Promise.resolve(); const self = { addEventListener: (k: string, f: any) => { on[k] = f; }, registration: { showNotification: async (...a: any[]) => { shown.push(a); } }, clients: { matchAll: async () => [], openWindow: async (u: string) => { opened.push(u); } } };
+  new Function('self', readFileSync(join(import.meta.dirname, '..', 'web', 'phone', 'public', 'sw.js'), 'utf8'))(self); const wait = (p: Promise<unknown>) => { todo = p; };
+  on.push({ data: { json: () => ({ title: 'Boats', body: 'A question: Keep them?', tag: 'question 4', go: 'go/1/waiting' }) }, waitUntil: wait }); await todo; on.push({ data: null, waitUntil: wait }); await todo; assert.deepEqual(shown.map((s) => [s[0], s[1].body, s[1].tag]), [['Boats', 'A question: Keep them?', 'question 4'], ['Brick Foreman', 'Something waits for you.', 'waits']]);
+  for (const go of ['go/1/review/12', 'https://evil.example', '//evil.example', undefined]) { on.notificationclick({ notification: { close() {}, data: { go } }, waitUntil: wait }); await todo; } assert.deepEqual(opened, ['./#go/1/review/12', './#waiting', './#waiting', './#waiting']);
 });

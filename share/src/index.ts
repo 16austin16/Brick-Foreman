@@ -138,7 +138,7 @@ async function phonePage(env: Env, req: Request, url: URL): Promise<Response> {
   if (req.method !== 'GET' && req.method !== 'HEAD') return json({ error: 'Not found' }, 404);
   const file = await env.ASSETS.fetch(new Request(url, { method: req.method, headers: req.headers })), r = new Response(file.body, file), kept = /\/assets\//.test(url.pathname) && file.ok;
   for (const [k, v] of Object.entries({ ...SAFE, 'Cache-Control': kept ? 'public, max-age=31536000, immutable' : 'no-cache', 'X-Frame-Options': 'DENY', 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Resource-Policy': 'same-origin', 'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
-    'Content-Security-Policy': `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; media-src blob:; connect-src 'self' ${url.origin.replace(/^http/, 'ws')}; manifest-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'; require-trusted-types-for 'script'` })) r.headers.set(k, v);
+    'Content-Security-Policy': `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; media-src blob:; connect-src 'self' ${url.origin.replace(/^http/, 'ws')}; manifest-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'; worker-src 'self'; trusted-types worker; require-trusted-types-for 'script'` })) r.headers.set(k, v);
   return r;
 }
 

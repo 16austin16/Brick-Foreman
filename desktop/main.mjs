@@ -1,5 +1,5 @@
 // The desktop app: starts the server as a hidden helper and shows it in the app's own window.
-import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, safeStorage, session, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, powerMonitor, safeStorage, session, shell } from 'electron';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -46,6 +46,7 @@ function startServer() {
       if (m.keep === 'phone' && typeof m.saved === 'string' && safeStorage.isEncryptionAvailable()) writeFileSync(phoneFile, safeStorage.encryptString(m.saved));
       if (m.keep === 'share') { if (m.saved === null) rmSync(passFile, { force: true }); else if (safeStorage.isEncryptionAvailable()) writeFileSync(passFile, safeStorage.encryptString(m.saved)); }
       if (m.powerOff === true) void leaveFor?.();
+      if (m.front && server.connected) server.send({ front: m.front, on: !!win && !win.isDestroyed() && win.isFocused() && powerMonitor.getSystemIdleTime() < 120 }); // is the owner looking at the app?
       if (m.updateNow === true) void updateNow?.();
       if (m.note) { if (process.env.GAME_MAKER_NOTED) writeFileSync(process.env.GAME_MAKER_NOTED, JSON.stringify(m.note)); /* for tests */ else { const w = BrowserWindow.getAllWindows()[0], n = new Notification({ title: String(m.note.title), body: String(m.note.body) }); n.on('click', () => { if (!w || w.isDestroyed()) return; if (w.isMinimized()) w.restore(); w.show(); w.focus(); }); n.show(); if (w && !w.isDestroyed() && !w.isFocused()) w.flashFrame(true); } }
       if (typeof m.show === 'string') shell.showItemInFolder(m.show);

@@ -33,7 +33,7 @@ export function connect(d: { now: (n: Now) => void; told: (m: any) => void }) {
     const mine = ws = new WebSocket(`${location.origin.replace(/^http/, 'ws')}/brickforeman/api/line`); mine.binaryType = 'arraybuffer'; heard = Date.now();
     mine.onmessage = (e) => { if (ws !== mine) return; heard = Date.now(); if (typeof e.data === 'string') { if (e.data !== 'pong') void first(JSON.parse(e.data)); return; } const data = new Uint8Array(e.data as ArrayBuffer); todo = todo.then(() => ws === mine ? hear(data) : undefined).catch(() => { if (ws === mine) { drop(); if (state.at !== 'stranger') set({ at: 'offline' }); later(); } }); };
     mine.onclose = (e) => { if (ws !== mine) return; const was = state.at; drop(); if (e.code === 4003 && was === 'code') return fresh('Your PC did not link this phone.'); if (e.code === 4003 && was === 'new') return later(); if (e.code === 4003) { set({ at: 'starting' }); return later(); } set(e.code === 4004 ? { at: 'nopc' } : { at: 'offline' }); if (e.code === 4002) fails = 0; later(); };
-    beat = window.setInterval(() => { if (Date.now() - heard > 75_000) { drop(); set({ at: 'offline' }); return later(); } if (ws?.readyState === 1) ws.send('ping'); }, 30_000);
+    beat = window.setInterval(() => { if (Date.now() - heard > 75_000) { drop(); set({ at: 'offline' }); return later(); } if (ws?.readyState === 1) { ws.send('ping'); here(); } }, 30_000);
   }
   const fresh = (why: string) => { set({ at: 'new', why }); later(); };
   const send = (v: unknown) => ws!.send(plain(v) as Uint8Array<ArrayBuffer>);
@@ -55,7 +55,9 @@ export function connect(d: { now: (n: Now) => void; told: (m: any) => void }) {
   function ask<T = any>(what: string, body: object = {}): Promise<T> {
     return new Promise<T>((ok, no) => { if (!lock) return no(new Error('There is no connection to your PC right now.')); const id = next++; asked.set(id, { file: what === 'file', parts: [], ok, no, late: late(id) }); lock.send(words({ id, ask: what, body })).catch(no); });
   }
-  const seen = () => { if (!document.hidden && !ws) { fails = 0; void open(); } }; document.addEventListener('visibilitychange', seen); addEventListener('online', seen); void open();
+  /** While the page is looked at, the PC sends no notifications to this phone. */
+  const here = () => { if (lock && state.at === 'on') void ask('here', { on: !document.hidden }).catch(() => {}); };
+  const seen = () => { here(); if (!document.hidden && !ws) { fails = 0; void open(); } }; document.addEventListener('visibilitychange', seen); addEventListener('online', seen); void open();
   return {
     ask,
     /** Shows a code, which the owner types on the PC. */

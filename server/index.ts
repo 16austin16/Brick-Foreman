@@ -35,7 +35,7 @@ import { hearsRestarts } from './restartnote.ts';
 import { gameNotes } from './notes.ts';
 import { adminControls } from './admin.ts';
 import { gameFeedback } from './feedback.ts';
-import { phones } from './phone.ts';
+import { phones, type Waiting } from './phone.ts';
 import { phoneApp } from './phoneapp.ts';
 import { releases } from './releases.ts';
 import { powerOff } from './poweroff.ts';
@@ -127,6 +127,7 @@ let keyThere = () => {}; const robloxKey = process.send ? new Promise<void>((ok)
 // The desktop app keeps the API key, locked by Windows, and hands it over here. It never travels through the page's own requests.
 process.on('message', async (m: any) => {
   if (m?.drawn) return drawings.get(m.drawn)?.(m); if (m?.joined) return cuts.get(m.joined)?.(m);
+  if (m?.front) return fronts.get(m.front)?.(m.on === true);
   if (m?.update) return update.start();
   if (m?.which === 'phone') return void (typeof m.savedKey === 'string' && await phone.restore(m.savedKey));
   if (m?.which === 'share') return void (typeof m.savedKey === 'string' && await sharing.restore(m.savedKey));
@@ -136,8 +137,15 @@ process.on('message', async (m: any) => {
   else if (m?.forgetKey) await to.forget();
 });
 const sharing = shareAccount({ url: cfg.shareUrl, keep: (saved) => { process.send?.({ keep: 'share', saved }); }, changed: () => { send('auth', {}); send('shares', {}); phone.check(); } });
+/** Whether the owner has the app in front of them right now. Without an answer: no. */
+const fronts = new Map<number, (on: boolean) => void>(), atPc = () => new Promise<boolean>((ok) => { if (!process.send) return ok(false); const id = Date.now(), done = (on: boolean) => { fronts.delete(id); ok(on); }; fronts.set(id, done); setTimeout(() => done(false), 1000).unref(); process.send({ front: id }); });
+/** What waits for the owner. A job that was sent back counts as new when it comes again, and not when the app only puts its version on top of newer work. */
+const waitsNow = (): Waiting[] => [...db.all<any>('SELECT q.id, q.question text, g.id game, g.name FROM questions q JOIN games g ON g.id=q.game_id WHERE q.answer IS NULL').map((q) => ({ key: `question ${q.id}`, game: q.game, name: q.name, kind: 'question' as const, text: q.text, go: 'waiting' })),
+  ...db.all<any>(`SELECT t.id, t.title text, g.id game, g.name, (SELECT MAX(id) FROM reviews WHERE task_id=t.id) review, (SELECT COUNT(*) FROM reviews WHERE task_id=t.id AND status='changes') back FROM tasks t JOIN games g ON g.id=t.game_id WHERE t.status='review'`).map((t) => ({ key: `review ${t.id} ${t.back}`, game: t.game, name: t.name, kind: 'review' as const, text: t.text, go: `review/${t.review}` }))];
 /** The owner's phone. It hears what changed, about once a second. */
-const phone = phones({ db, url: () => `${sharing.url}/brickforeman`, may: () => !!sharing.info().user?.phone, open: () => sharing.line(), ask: phoneApp({ db, engine, dataDir: cfg.dataDir }), keep: (saved) => { process.send?.({ keep: 'phone', saved }); }, changed: () => send('phone', {}), note: (title, body) => process.send?.({ note: { title, body } }) });
+const phone = phones({ db, url: () => `${sharing.url}/brickforeman`, may: () => !!sharing.info().user?.phone, open: () => sharing.line(), ask: phoneApp({ db, engine, dataDir: cfg.dataDir }), keep: (saved) => { process.send?.({ keep: 'phone', saved }); }, changed: () => send('phone', {}), note: (title, body) => process.send?.({ note: { title, body } }), waiting: waitsNow, atPc });
+phone.look();
+let looks: NodeJS.Timeout | null = null; for (const kind of ['change', 'event']) engine.on(kind, () => { looks ??= setTimeout(() => { looks = null; if (!closing) phone.look(); }, 2000).unref(); });
 const toPhone = new Map<string, NodeJS.Timeout>(), tellPhone = (game: number, what: 'changed' | 'writing', after: number) => { const k = `${what} ${game}`; if (!phone.any() || toPhone.has(k)) return; toPhone.set(k, setTimeout(() => { toPhone.delete(k); phone.tell(what === 'changed' ? { changed: game } : { writing: game, text: engine.leadSays(game).slice(-6000) }); }, after)); };
 for (const kind of ['change', 'event']) engine.on(kind, (v: { gameId: number }) => tellPhone(v.gameId, 'changed', 1200)); engine.on('delta', (v: { gameId: number }) => tellPhone(v.gameId, 'writing', 700));
 const shared = uploads({ ask: sharing.ask, user: () => sharing.info().user, models: engine.models, styles: engine.styles, dir: join(cfg.dataDir, 'shared'), changed: () => send('shares', {}) });

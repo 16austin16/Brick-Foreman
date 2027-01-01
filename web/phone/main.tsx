@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client';
 import type { PhoneCard, PhoneGame, PhoneMessage, PhonePicture, PhoneReview, PhoneTask } from '../../server/phoneapp.ts';
 import { Rich } from '../src/rich.tsx';
 import { connect, type Now } from './line.ts';
+import { can, isOn, renew, turnOff, turnOn } from './push.ts';
 import './style.css';
 
 type Games = { id: number; name: string; asks: number; ready: number }[];
@@ -39,10 +40,19 @@ function Video({ ask, p }: { ask: Ask; p: PhonePicture }) {
   return <figure>{url ? <video src={url} controls playsInline autoPlay muted /> : <div className="still">{p.shot && <Shown ask={ask} path={p.shot} alt="" />}<button className="primary" disabled={a.busy} onClick={() => a.act(async () => setUrl(await load(ask, p.video!)))}>{a.busy ? 'Loading video' : 'Play video'}</button></div>}{a.note}<figcaption>{p.name}</figcaption></figure>;
 }
 
+/** Notifications: a button in the menu, and once as a card on the first page. */
+function Notes({ ask, card = false }: { ask: Ask; card?: boolean }) {
+  const a = useAct(), [on, setOn] = useState(isOn), [hidden, setHidden] = useState(() => localStorage.getItem('no-notes') === '1'), way = can(), hide = () => { localStorage.setItem('no-notes', '1'); setHidden(true); };
+  const how = way === 'home' ? 'For notifications on an iPhone, put this page on your home screen: open it in Safari, press Share, then Add to Home Screen. Open it from there and link it once more.' : way === 'blocked' ? 'Notifications are blocked. Allow them for this page in the settings of your phone.' : way === 'no' ? 'This browser cannot show notifications.' : '';
+  const flip = () => a.act(async () => { await (on ? turnOff(ask) : turnOn(ask)); setOn(!on); });
+  if (!card) return how ? <p className="muted small">{how}</p> : <><button disabled={a.busy} onClick={flip}>{on ? 'Turn off notifications' : 'Turn on notifications'}</button>{a.note}</>;
+  if (on || hidden || way === 'no' || way === 'blocked') return null;
+  return <section className="tip"><p>{how || 'Your phone can tell you when a question or finished work waits.'}</p>{a.note}<div className="row">{!how && <button className="primary" disabled={a.busy} onClick={flip}>Turn on</button>}<button disabled={a.busy} onClick={hide}>{how ? 'OK' : 'Not now'}</button></div></section>;
+}
 function Waits({ g, ask, again }: { g: PhoneGame; ask: Ask; again: () => void }) {
   const ready = g.tasks.filter((t) => t.review), stuck = g.tasks.filter((t) => !t.busy && ['failed', 'stopped'].includes(t.status));
-  if (!g.cards.length && !ready.length && !stuck.length) return <div className="empty"><h2>Nothing waits for you</h2><p>{g.tasks.some((t) => t.busy) ? 'Your agents are working. Questions and finished work show up here.' : 'Tell the orchestrator what to do next in the chat.'}</p></div>;
-  return <div className="list">
+  if (!g.cards.length && !ready.length && !stuck.length) return <><Notes ask={ask} card /><div className="empty"><h2>Nothing waits for you</h2><p>{g.tasks.some((t) => t.busy) ? 'Your agents are working. Questions and finished work show up here.' : 'Tell the orchestrator what to do next in the chat.'}</p></div></>;
+  return <div className="list"><Notes ask={ask} card />
     {g.cards.length > 0 && <section><h2>Questions</h2>{g.cards.map((c) => <Card key={c.id} c={c} ask={ask} again={again} />)}</section>}
     {ready.length > 0 && <section><h2>Ready for review</h2>{ready.map((t) => <a key={t.id} className="item" href={`#review/${t.review}`}>{t.shot && <Shown ask={ask} path={t.shot} alt="" />}<span><strong>{t.title}</strong><small>{t.agent}</small></span></a>)}</section>}
     {stuck.length > 0 && <section><h2>Stopped</h2>{stuck.map((t) => <Work key={t.id} t={t} />)}</section>}
@@ -136,7 +146,11 @@ function App() {
   told.current = (m) => { if (m.games) setGames(m.games); if (m.changed === latest.current.id) void refresh(); else if (m.changed) void ask<Games>('games').then(setGames, () => {}); if (m.writing === latest.current.id) setG((x) => x && { ...x, writing: m.text, busy: true }); };
   useEffect(() => { latest.current = { ...latest.current, id: at, last: 0 }; setG(null); setMessages([]); if (at) localStorage.setItem('game', String(at)); }, [at]);
   useEffect(() => { if (now.at === 'on') void refresh(); }, [now.at, at]);
-  const sign = (b: boolean) => void line.signOut(b);
+  const sign = (b: boolean) => void turnOff(now.at === 'on' ? ask : undefined).catch(() => {}).then(() => line.signOut(b));
+  useEffect(() => { if (now.at === 'on') void renew(ask); }, [now.at]);
+  // A notification opens its game and page: #go/2/review/12
+  useEffect(() => { const f = (e: MessageEvent) => { if (typeof e.data?.go === 'string') location.hash = e.data.go; }; navigator.serviceWorker?.addEventListener('message', f); return () => navigator.serviceWorker?.removeEventListener('message', f); }, []);
+  useEffect(() => { const m = hash.match(/^go\/(\d+)\/(waiting|review\/\d+)$/); if (m) { setId(Number(m[1])); history.replaceState(null, '', `#${m[2]}`); setHash(m[2]); } }, [hash]);
 
   if (!g || ['out', 'new', 'code', 'stranger'].includes(now.at)) {
     if (now.at === 'starting') return <Gate title="Brick Foreman"><p className="muted">Connecting to your PC</p></Gate>;
@@ -151,7 +165,7 @@ function App() {
     {now.at !== 'on' && <p className="lost" role="status">{now.at === 'nopc' ? 'Your PC is not connected. What you see is from before.' : 'Connecting again'}</p>}{problem && now.at === 'on' && <p className="lost" role="status">{problem}</p>}
     {page === 'review' && sub ? <Review key={sub} id={Number(sub)} {...{ ask, tick }} again={refresh} big={show} /> : page === 'task' && sub ? <TaskPage key={sub} t={g.tasks.find((t) => t.id === Number(sub))} {...{ ask, tick }} again={refresh} big={show} /> : <>
       <header className="top">{games.length > 1 ? <select aria-label="Game" value={at} onChange={(e) => setId(Number(e.target.value))}>{games.map((x) => <option key={x.id} value={x.id}>{x.name}{x.id !== at && x.asks + x.ready ? ` (${x.asks + x.ready})` : ''}</option>)}</select> : <h1>{g.name}</h1>}<button className="quiet" aria-expanded={menu} onClick={() => setMenu(!menu)}>Menu</button></header>
-      {menu && <div className="menu"><button onClick={() => sign(false)}>Sign out</button><button className="red" onClick={() => { if (confirm('Unlink this phone? To use it again, you link it on your PC.')) sign(true); }}>Sign out and unlink this phone</button></div>}
+      {menu && <div className="menu"><Notes ask={ask} /><button onClick={() => sign(false)}>Sign out</button><button className="red" onClick={() => { if (confirm('Unlink this phone? To use it again, you link it on your PC.')) sign(true); }}>Sign out and unlink this phone</button></div>}
       {g.paused && g.paused > Date.now() && <p className="lost">Your plan is used up. Agents go on at {time(g.paused)}.</p>}
       <main>{tab === 'chat' ? <Chat key={g.id} g={g} messages={messages} ask={ask} big={show} older={async () => { const old = await ask<PhoneMessage[]>('older', { game: g.id, before: messages[0].id }); setMessages((m) => [...old, ...m]); }} /> : tab === 'work' ? <Tasks g={g} /> : <Waits g={g} ask={ask} again={refresh} />}</main>
       <nav aria-label="Pages">{([['waiting', 'For you', waiting], ['chat', 'Chat', 0], ['work', 'Agents', g.tasks.filter((t) => t.busy).length]] as const).map(([x, name, n]) => <a key={x} href={`#${x}`} aria-current={x === tab ? 'page' : undefined}>{name}{n > 0 && <Fragment> <span className={`badge ${x === 'waiting' ? 'ask' : ''}`}>{n}</span></Fragment>}</a>)}</nav></>}

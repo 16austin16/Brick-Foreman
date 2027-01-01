@@ -182,6 +182,7 @@ Being tried out: only for the admins of the sharing service and the accounts in 
 - `share/src/phone.ts`: one room (a Durable Object) for each account. It passes messages between the PC and the phones, and keeps and logs nothing.
 - `server/phone.ts`: the PC's side. The app opens the connection, so nothing at home listens. It also holds the list of linked phones.
 - `server/phoneapp.ts`: everything a phone may ask for. Add to this list with care. Cards with an action are only for the PC unless they are named there.
+- `server/push.ts`: notifications (Web Push). The PC encrypts each one for that phone and sends it to Apple, Google, Mozilla or Microsoft itself, and to no other address, because the address comes from the phone. `web/phone/public/sw.js` shows them. `phones()` decides what is new: each question and finished job is told once, after 20 seconds, and not while the page or the app is being looked at.
 - `server/tunnel.ts`: the encryption, used on both ends. Lasting and fresh P-256 keys on both sides, HKDF, and AES-GCM with a counter, so messages cannot be read, changed, repeated or left out without the line ending.
 
 **What protects what.** The sign-in only decides who gets to the room. The PC decides which phone gets in, by the phone's own key. To link one, both ends work out six digits from all keys, and the owner types on the PC what the phone shows. The phone commits to its keys before it sees the PC's, so somebody in between has one guess in a million, and three wrong codes end the linking.
