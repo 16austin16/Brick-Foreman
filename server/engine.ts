@@ -1932,6 +1932,8 @@ export class Engine extends EventEmitter {
     const glbs = (await g.git(path, 'ls-tree', '-r', '--name-only', '-z', r.sha, '--', 'Assets/Models')).split('\0').filter((f) => /\.glb$/i.test(f));
     try { return world(await text(r.sha, PLACEMENTS), await text(r.base, PLACEMENTS), await text(r.sha, 'default.project.json'), glbs); } catch (e: any) { throw new UserError(e.message); }
   }
+  /** How many bytes one file of a version has. */
+  async reviewSize(id: number, path: string): Promise<number> { const r = this.review(id); if (this.largeOf(r).some((x) => x.path === path)) return statSync(join(this.largeDir(id), 'new', path)).size; return Number(await g.git(this.game(this.task(r.task_id).game_id).path, 'cat-file', '-s', `${r.sha}:${path}`)); }
   reviewBlob(id: number, path: string) { const r = this.review(id); if (this.largeOf(r).some((x) => x.path === path)) { const s = createReadStream(join(this.largeDir(id), 'new', path)); return { stdout: s, stderr: s, on: (_: 'error', f: () => void) => s.on('error', f) }; } return g.gitFile(this.game(this.task(r.task_id).game_id).path, r.sha, path); }
   /** Build a place file of the game as approved. */
   async testPlace(gameId: number) {

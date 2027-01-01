@@ -19,7 +19,7 @@ const device = () => /iPhone/.test(navigator.userAgent) ? 'iPhone' : /iPad/.test
 export function connect(d: { now: (n: Now) => void; told: (m: any) => void }) {
   let ws: WebSocket | null = null, lock: Line | null = null, state: Now = { at: 'starting' }, next = 1, again = 0, fails = 0, beat = 0, heard = 0, over = false;
   let step: null | ((m: any) => Promise<void>) = null, todo: Promise<unknown> = Promise.resolve();
-  const asked = new Map<number, { file: boolean; parts: Uint8Array<ArrayBuffer>[]; ok: (v: any) => void; no: (e: Error) => void; late: number }>();
+  const asked = new Map<number, { file: boolean; /** How many bytes are here so far. */ got?: (n: number) => void; parts: Uint8Array<ArrayBuffer>[]; ok: (v: any) => void; no: (e: Error) => void; late: number }>();
   const set = (n: Now) => { state = n; d.now(n); };
   const lose = (why: string) => { for (const a of asked.values()) { clearTimeout(a.late); a.no(new Error(why)); } asked.clear(); };
   const drop = () => { const old = ws; ws = null; lock = null; step = null; todo = Promise.resolve(); clearInterval(beat); lose('The connection was lost. Try again.'); try { old?.close(); } catch { /* gone */ } };
@@ -49,11 +49,11 @@ export function connect(d: { now: (n: Now) => void; told: (m: any) => void }) {
   }
   async function hear(data: Uint8Array) {
     if (!lock) return step?.(unplain(data)); const m = read(await lock.open(data));
-    if (m.kind === 'piece') { const a = asked.get(m.id); if (!a) return; a.parts.push(m.data); clearTimeout(a.late); if (!m.last) { a.late = late(m.id); return; } asked.delete(m.id); const all = new Blob(a.parts); if (a.file) a.ok(all); else { const v = read(new Uint8Array(await all.arrayBuffer())); if (v.kind === 'words') a.ok(v.value.ok); } return; }
+    if (m.kind === 'piece') { const a = asked.get(m.id); if (!a) return; a.parts.push(m.data); clearTimeout(a.late); a.got?.(a.parts.reduce((n, x) => n + x.length, 0)); if (!m.last) { a.late = late(m.id); return; } asked.delete(m.id); const all = new Blob(a.parts); if (a.file) a.ok(all); else { const v = read(new Uint8Array(await all.arrayBuffer())); if (v.kind === 'words') a.ok(v.value.ok); } return; }
     const v = m.value; if (v.linked) return step?.(v); const a = asked.get(v.id); if (!a) return d.told(v); asked.delete(v.id); clearTimeout(a.late); if ('error' in v) a.no(new Error(v.error)); else a.ok(v.ok);
   }
-  function ask<T = any>(what: string, body: object = {}): Promise<T> {
-    return new Promise<T>((ok, no) => { if (!lock) return no(new Error('There is no connection to your PC right now.')); const id = next++; asked.set(id, { file: what === 'file', parts: [], ok, no, late: late(id) }); lock.send(words({ id, ask: what, body })).catch(no); });
+  function ask<T = any>(what: string, body: object = {}, got?: (n: number) => void): Promise<T> {
+    return new Promise<T>((ok, no) => { if (!lock) return no(new Error('There is no connection to your PC right now.')); const id = next++; asked.set(id, { file: what === 'file', got, parts: [], ok, no, late: late(id) }); lock.send(words({ id, ask: what, body })).catch(no); });
   }
   /** While the page is looked at, the PC sends no notifications to this phone. */
   const here = () => { if (lock && state.at === 'on') void ask('here', { on: !document.hidden }).catch(() => {}); };

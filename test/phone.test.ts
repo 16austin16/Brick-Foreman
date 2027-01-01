@@ -4,6 +4,7 @@ import { createDecipheriv, createECDH, createPublicKey, hkdfSync, randomBytes, v
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Readable } from 'node:stream';
 import { test } from 'node:test';
 import { openDb } from '../server/db.ts';
 import { phones, type Waiting } from '../server/phone.ts';
@@ -145,6 +146,14 @@ test('the phone updates the app, pauses everybody and sends pictures, and nothin
     for (const bad of [{ data: '' }, { data: 'no base 64!' }, { data: 'A'.repeat(130_001) }, { data: one, at: 1 }, { data: one, at: 0, key: 'x' }]) await assert.rejects(ask('picture', { game: 1, at: 0, ...bad })); await assert.rejects(ask('picture', { game: 1, at: 0, last: true, data: Buffer.from('<svg>').toString('base64') }), /Only PNG and JPG/); await assert.rejects(ask('picture', { game: 9, at: 0, data: one }), /not there/);
     for (let i = 0; i < 4; i++) await ask('picture', { game: 1, at: 0, data: one }); await assert.rejects(ask('picture', { game: 1, at: 0, data: one }), /Too many/);
     assert.deepEqual(await does('chat', { game: 1, text: '', pictures: ['new.jpg'] }), [['chat', 1, '', ['new.jpg']]]); assert.deepEqual(await does('write', { task: 4, text: 'Hi', pictures: ['new.jpg'] }), [['write', 4, 'Hi', 'owner', ['new.jpg']]]); await assert.rejects(ask('chat', { game: 1, text: '' }), /Write something/); await assert.rejects(ask('chat', { game: 1, text: 'x', pictures: Array(9).fill('a') }), /up to 8/);
+  } finally { db.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test('models come to the phone as they were handed in, unless they are too big for it', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'phone3d-')), db = openDb(join(root, 't.db')), size: Record<string, number> = { 'Assets/Models/Car.glb': 5, 'Assets/Models/City.glb': 90e6 }; db.run("INSERT INTO games(id, name, path, created) VALUES(1,'Boats','x',1)"); db.run("INSERT INTO tasks(id, game_id, title, role, brief, depends_on, created, updated) VALUES(1,1,'Car','modeler','x','[]',1,1)"); db.run("INSERT INTO reviews(id, task_id, version, sha, base, summary, how_to_check, checks, created) VALUES(3,1,1,'a','b','s','h','[]',1)");
+  const engine: any = { state: () => ({ tasks: [{ id: 1, status: 'review', busy: false, agent: 'Modeler' }] }), reviewFiles: async () => [...Object.keys(size), 'Assets/Models/Gone.glb'].map((path) => ({ status: /Gone/.test(path) ? 'D' : 'A', path, diff: null })), reviewSize: async (_: number, p: string) => { if (!(p in size)) throw new Error('not there'); return size[p]; }, reviewBlob: () => { const s: any = Readable.from([Buffer.from('glTF!')]); return { stdout: s, stderr: { resume() {} }, on() {} }; } }, ask = phoneApp({ db, engine, dataDir: root }); try {
+    const r: any = await ask('review', { review: 3 }); assert.deepEqual(r.models, [{ path: '/review/3/Assets/Models/Car.glb', name: 'Car', size: 5, big: false }, { path: '/review/3/Assets/Models/City.glb', name: 'City', size: 90e6, big: true }]); assert.equal(r.sounds, false);
+    const all = async (path: string) => { const l: Uint8Array[] = []; for await (const c of await ask('file', { path }) as any) l.push(c); return Buffer.concat(l).toString(); }; assert.equal(await all(r.models[0].path), 'glTF!'); await assert.rejects(all(r.models[1].path), /too big for the phone/); await assert.rejects(all('/review/4/Assets/Models/Car.glb'), /not there any more/); await assert.rejects(ask('code', { review: 3, path: 'Assets/Models/Car.glb' }), /on your PC/);
   } finally { db.close(); rmSync(root, { recursive: true, force: true }); }
 });
 

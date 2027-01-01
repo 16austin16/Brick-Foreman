@@ -6,6 +6,7 @@ import { extname, join } from 'node:path';
 import type { Db, Game, Question, Review, Task } from './db.ts';
 import type { Engine } from './engine.ts';
 import { UserError } from './engine.ts';
+import type { HeardSound } from './sounds.ts';
 import { imageSize } from './images.ts';
 import type { FeedbackPage } from './feedback.ts';
 import type { TrendsApi } from './trends.ts';
@@ -14,7 +15,7 @@ import type { Releases } from './releases.ts';
 import type { PlanLimit, UsageRow } from './usage.ts';
 import type { Numbers } from './numbers.ts';
 
-const MESSAGES = 40, EVENTS = 80, OLD_TASKS = 15, BIGGEST = 60e6, LONG = 12_000;
+const MESSAGES = 40, EVENTS = 80, MODEL = 40e6, CODE = 120_000, OLD_TASKS = 15, BIGGEST = 60e6, LONG = 12_000;
 /** Cards whose answer stays on this PC. Every other card with an action is answered there. */
 const FROM_PHONE = ['maxAgents', 'addModel', 'addShared', 'notes', 'read', 'label'];
 export const onlyOnPc = (q: Pick<Question, 'action'>) => !!q.action && Object.keys(JSON.parse(q.action)).some((k) => !FROM_PHONE.includes(k));
@@ -24,7 +25,7 @@ export interface PhoneMessage { id: number; role: string; text: string; pictures
 export interface PhoneTask { id: number; title: string; agent: string; status: string; busy: boolean; since: number | null; worked: number; line: string; error: string | null; shot: string | null; review: number | null }
 export interface PhoneGame { id: number; name: string; now: number; writing: string; busy: boolean; line: string | null; unread: number; paused: number | null; messages: PhoneMessage[]; cards: PhoneCard[]; tasks: PhoneTask[] }
 export interface PhonePicture { name: string; before?: string; after?: string; shot?: string; video?: string }
-export interface PhoneReview { id: number; task: number; title: string; agent: string; version: number; open: boolean; status: string; summary: string; details: string; check: string; checks: string[]; report: string; asked: string; pictures: PhonePicture[]; files: { status: string; path: string }[] }
+export interface PhoneReview { id: number; task: number; title: string; agent: string; version: number; open: boolean; status: string; summary: string; details: string; check: string; checks: string[]; report: string; asked: string; pictures: PhonePicture[]; files: { status: string; path: string; /** What changed in it can be read. */ code: boolean }[]; /** To turn in 3D. */ models: { path: string; name: string; size: number; /** Too big for a phone. */ big: boolean }[]; /** There are sounds to listen to. */ sounds: boolean }
 
 /** One plan. Without a list it is being asked for, or error says why there is none. */
 export interface PhonePlan { name: string; list: PlanLimit[] | null; error: string }
@@ -90,13 +91,18 @@ export function phoneApp(d: { db: Db; engine: Engine; dataDir: string; /** How f
     async review(b): Promise<PhoneReview> {
       const { r, t } = reviewOf(int(b.review)), s = state(t.game_id).tasks.find((x) => x.id === t.id)!, files = await engine.reviewFiles(r.id), before = db.get<Review>(`SELECT * FROM reviews WHERE task_id=? AND id<? AND status='changes' ORDER BY id DESC LIMIT 1`, t.id, r.id);
       const made = (JSON.parse(r.pictures || '[]') as any[]).map((p) => ({ name: String(p.name), before: shot(p.before), after: shot(p.after), shot: shot(p.shot), video: shot(p.video) })), own = files.filter((f) => f.status !== 'D' && PIC.test(f.path) && !/textures\//i.test(f.path)).slice(0, 12).map((f) => ({ name: f.path.split('/').at(-1)!, shot: `/review/${r.id}/${f.path}` }));
-      return { id: r.id, task: t.id, title: t.title, agent: s.agent, version: r.version, open: r.status === 'pending' && ready(s), status: r.status, summary: cut(r.summary), details: cut(r.details), check: cut(r.how_to_check), checks: JSON.parse(r.checks || '[]'), report: cut(r.report), asked: before?.note ? cut(before.note) : '', pictures: [...made, ...own], files: files.slice(0, 200).map((f) => ({ status: f.status, path: f.path })) };
+      const models = (await Promise.all(files.filter((f) => f.status !== 'D' && /\.glb$/i.test(f.path)).slice(0, 24).map(async (f) => ({ path: `/review/${r.id}/${f.path}`, name: f.path.split('/').at(-1)!.replace(/\.glb$/i, ''), size: await engine.reviewSize(r.id, f.path).catch(() => 0) })))).filter((m) => m.size).map((m) => ({ ...m, big: m.size > MODEL }));
+      return { id: r.id, task: t.id, title: t.title, agent: s.agent, version: r.version, open: r.status === 'pending' && ready(s), status: r.status, summary: cut(r.summary), details: cut(r.details), check: cut(r.how_to_check), checks: JSON.parse(r.checks || '[]'), report: cut(r.report), asked: before?.note ? cut(before.note) : '', pictures: [...made, ...own], files: files.slice(0, 200).map((f) => ({ status: f.status, path: f.path, code: !!f.diff })), models, sounds: !!r.sounds };
     },
+    /** What changed in one file of a version. */
+    async code(b): Promise<{ text: string; more: boolean }> { const { r } = reviewOf(int(b.review)), path = words(b.path), f = (await engine.reviewFiles(r.id)).find((x) => x.path === path); if (!f?.diff) throw new UserError('This file can only be looked at on your PC.'); const more = f.diff.length > CODE; return { text: more ? f.diff.slice(0, f.diff.lastIndexOf('\n', CODE)) : f.diff, more }; },
+    sounds: (b): Promise<HeardSound[]> => engine.reviewSounds(reviewOf(int(b.review)).r.id),
     async file(b) {
-      const path = words(b.path), lib = path.match(/^\/library\/(models|styles)\/([a-z0-9-]+)\/([\w][\w.-]*)$/), shop = path.match(/^\/onroblox\/([\da-f]{24}\.png)$/); if (shop) { const x = shownThere.get(shop[1]); if (!x) throw new UserError('This picture is not there any more'); return limited([await mine(d.roblox).picture(x.game, x.url).catch(() => { throw new UserError('This picture did not load'); })]); }
+      const path = words(b.path), wav = path.match(/^\/sounds\/([\da-f]{16}\.wav)$/), full3d = /\.glb$/i, lib = path.match(/^\/library\/(models|styles)\/([a-z0-9-]+)\/([\w][\w.-]*)$/), shop = path.match(/^\/onroblox\/([\da-f]{24}\.png)$/); if (shop) { const x = shownThere.get(shop[1]); if (!x) throw new UserError('This picture is not there any more'); return limited([await mine(d.roblox).picture(x.game, x.url).catch(() => { throw new UserError('This picture did not load'); })]); }
       if (lib) { const dir = mine(d.libraryDir), x = saved(lib[1] as 'models', lib[2]), full = join(dir, lib[1], lib[2], 'pictures', lib[3]); if (!PIC.test(lib[3]) || !x.pictures.includes(lib[3]) || !existsSync(full)) throw new UserError('This picture is not there any more'); return limited(createReadStream(full, { highWaterMark: 128 * 1024 })); }
       const at = path.match(/^\/(?:shots|pasted\/(\d+))\/([\w-][\w.-]*)$/), of = path.match(/^\/review\/(\d+)\/(.+)$/);
-      if (of) { if (!PIC.test(of[2])) throw new UserError('Only pictures can be opened here'); const { r } = reviewOf(Number(of[1])), p = engine.reviewBlob(r.id, of[2]); p.stderr.resume(); return limited(p.stdout); }
+      if (wav) { const full = join(d.dataDir, 'sounds', wav[1]); if (!existsSync(full)) throw new UserError('This sound is not there any more'); return limited(createReadStream(full, { highWaterMark: 128 * 1024 })); }
+      if (of) { if (!PIC.test(of[2]) && !full3d.test(of[2])) throw new UserError('Only pictures and models can be opened here'); const { r } = reviewOf(Number(of[1])); if (full3d.test(of[2]) && await engine.reviewSize(r.id, of[2]).catch(() => 0) > MODEL) throw new UserError('This model is too big for the phone. Look at it on your PC.'); const p = engine.reviewBlob(r.id, of[2]); p.stderr.resume(); return limited(p.stdout); }
       if (!at || !['.png', '.jpg', '.jpeg', '.mp4', '.webp'].includes(extname(at[2]).toLowerCase())) throw new UserError('Only pictures and videos can be opened here');
       const full = join(at[1] ? engine.pictureDir(Number(at[1])) : join(d.dataDir, 'shots'), at[2]); if (!existsSync(full) || !statSync(full).isFile()) throw new UserError('This picture is not there any more'); if (statSync(full).size > BIGGEST) throw new UserError('This is too big for the phone. Look at it on your PC.'); return limited(createReadStream(full, { highWaterMark: 128 * 1024 }));
     },
@@ -161,7 +167,7 @@ export function phoneApp(d: { db: Db; engine: Engine; dataDir: string; /** How f
     write: (b) => { const p = pictures(b.pictures); engine.message(int(b.task), text(b, p), 'owner', p); },
     stop: (b) => { engine.stop(int(b.task)); },
     resume: (b) => { engine.resume(int(b.task)); },
-    async decide(b) { const { r } = reviewOf(int(b.review)); if (!['approve', 'deny', 'change'].includes(b.action)) throw new UserError('Unknown decision'); const p = b.action === 'change' ? pictures(b.pictures) : []; await engine.decide(r.id, b.action, words(b.note ?? '', b.action === 'change' && !p.length), p); },
+    async decide(b) { const { r } = reviewOf(int(b.review)); if (!['approve', 'deny', 'change'].includes(b.action)) throw new UserError('Unknown decision'); const p = b.action === 'change' ? pictures(b.pictures) : []; const picks = Object.fromEntries(Object.entries(b.action === 'approve' && b.sounds && typeof b.sounds === 'object' ? b.sounds : {}).slice(0, 100).filter(([, v]) => Number.isInteger(v))) as Record<string, number>; await engine.decide(r.id, b.action, words(b.note ?? '', b.action === 'change' && !p.length), p, 'owner', picks); },
   };
   return async (what: string, body: any) => { if (!Object.hasOwn(can, what)) throw new UserError('This is only possible on your PC.'); return await can[what](body && typeof body === 'object' ? body : {}) as any; };
 }

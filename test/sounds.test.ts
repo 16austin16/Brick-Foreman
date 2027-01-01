@@ -8,6 +8,7 @@ import { after, test } from 'node:test';
 import { loadConfig } from '../server/config.ts';
 import { openDb } from '../server/db.ts';
 import { Engine } from '../server/engine.ts';
+import { phoneApp } from '../server/phoneapp.ts';
 import { runLuau } from '../server/luau.ts';
 import { readPlace } from '../server/place.ts';
 import { ORCHESTRATOR, WORKER } from '../server/prompts.ts';
@@ -58,7 +59,11 @@ test('from an agent to the owner to Roblox, and from there into the game', async
   assert.equal(how, HOW); assert.match(system, /Call make_sound without a name first/); assert.match(wrong, /write "loop = true" just like that/); assert.match(refused, /belongs to the app/); assert.match(said[0].text, /1\. soft: 0\.3 s.*strongest pitch (799|80\d) Hz.*\n2\. bright: .*1\.6 kHz/); assert.equal(Buffer.from(said[1].data, 'base64').subarray(1, 4).toString(), 'PNG');
   const rev = db.get<{ id: number; checks: string }>('SELECT id, checks FROM reviews')!; assert.ok(JSON.parse(rev.checks).some((c: string) => /^Sound Chime: A chime\. 2 versions, made from code\. No agent can hear it\. After approving/.test(c)), rev.checks); assert.equal((engine.state(game.id) as any).reviews[0].sounds, 'yes', 'the page is not sent every recipe');
   const heard = await engine.reviewSounds(rev.id); assert.deepEqual(heard.map((s) => [s.name, s.loop, s.picked, s.takes.map((t) => t.about)]), [['Chime', false, null, ['soft', 'bright']], ['Fan', true, null, ['low']]]); assert.ok(existsSync(join(cfg.dataDir, 'sounds', `${heard[0].takes[1].key}.wav`)));
-  await engine.decide(rev.id, 'approve', '', [], 'owner', { Chime: 2, Fan: 9 }); assert.deepEqual(soundIds(game.path), { Chime: { version: 2 }, Fan: { version: 1 } }); assert.deepEqual((await engine.reviewSounds(rev.id)).map((s) => s.picked), [2, 1]);
+  // The same from the phone: what changed, every version as a file, and the pick. Only a linked phone gets here.
+  const phone = phoneApp({ db, engine, dataDir: cfg.dataDir }), chime = `${SOUNDS}/Chime.luau`, seen: any = await phone('review', { review: rev.id }), file = async (path: string) => { const l: Uint8Array[] = []; for await (const c of await phone('file', { path }) as AsyncIterable<Uint8Array>) l.push(c); return Buffer.concat(l); };
+  assert.deepEqual([seen.sounds, seen.models, seen.files.find((f: any) => f.path === chime)], [true, [], { status: 'A', path: chime, code: true }]); assert.equal(await engine.reviewSize(rev.id, chime), Buffer.byteLength(file1)); assert.match((await phone('code', { review: rev.id, path: chime }) as any).text, /^@@[^]*\+return \{ about = "A chime\."/); await assert.rejects(phone('code', { review: rev.id, path: '../../t.db' }) as Promise<any>, /on your PC/);
+  assert.deepEqual(await phone('sounds', { review: rev.id }), heard); assert.equal((await file(`/sounds/${heard[0].takes[1].key}.wav`)).subarray(0, 4).toString(), 'RIFF'); for (const bad of ['/sounds/../t.db', '/sounds/0123456789abcdef.wav', `/sounds/${heard[0].takes[1].key}.wav/..`, `/review/${rev.id}/${chime}`]) await assert.rejects(file(bad), (e: any) => !!e.message, bad);
+  await phone('decide', { review: rev.id, action: 'approve', note: '', sounds: { Chime: 2, Fan: 9, Odd: 'x' } }); assert.deepEqual(soundIds(game.path), { Chime: { version: 2 }, Fan: { version: 1 } }); assert.deepEqual((await engine.reviewSounds(rev.id)).map((s) => s.picked), [2, 1]);
   const list = await engine.soundList(game.id); assert.deepEqual(list.map((s) => [s.name, s.state, s.asset, s.key]), [['Chime', 'new', null, heard[0].takes[1].key], ['Fan', 'new', null, heard[1].takes[0].key]]);
   // Silent in the game until it is on Roblox, but there, so that scripts find it.
   const rojo = findRojo()!, inGame = () => { const out = join(root, 'p.rbxlx'); writeFileSync(join(root, 'x.project.json'), JSON.stringify({ name: 'x', tree: { $className: 'DataModel', ...withSounds({ tree: {} }, game.path).tree } })); execFileSync(rojo, ['build', join(root, 'x.project.json'), '-o', out]); return readPlace(readFileSync(out, 'utf8')).items[0].k[0].k.map((k) => [k.n, k.c, k.p?.Looped?.[1], k.p?.SoundId?.[1]]); };

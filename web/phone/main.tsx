@@ -3,6 +3,7 @@ import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from '
 import { createRoot } from 'react-dom/client';
 import type { PhoneApp, PhoneCard, PhoneGame, PhoneMessage, PhonePicture, PhoneReview, PhoneTask } from '../../server/phoneapp.ts';
 import { Rich } from '../src/rich.tsx';
+import { Files, Heard, Models } from './deep.tsx';
 import { connect, type Now } from './line.ts';
 import { GameNumbers, OnRoblox, Usage } from './looking.tsx';
 import { Feedback, Library, Trending } from './more.tsx';
@@ -113,9 +114,9 @@ function useLoaded<T>(ask: Ask, what: string, body: object, tick: unknown) {
 }
 const Sheet = ({ title, sub, children, foot }: { title: string; sub: string; children: ReactNode; foot?: ReactNode }) => <div className="sheet"><header><button className="quiet" onClick={() => history.length > 1 ? history.back() : location.replace('#waiting')}>Back</button><div><h1>{title}</h1><p className="muted small">{sub}</p></div></header><div className="sheet-body">{children}</div>{foot}</div>;
 function Review({ id, game, ask, tick, again, big }: { id: number; game: number; ask: Ask; tick: unknown; again: () => void; big: (u: string, alt: string) => void }) {
-  const { v: r, error } = useLoaded<PhoneReview>(ask, 'review', { review: id }, tick), a = useAct(), [note, setNote] = useDraft(`review ${id}`), pics = usePictures(ask, game, `review ${id}`), [step, setStep] = useState<'' | 'change' | 'deny'>('');
+  const { v: r, error } = useLoaded<PhoneReview>(ask, 'review', { review: id }, tick), a = useAct(), [note, setNote] = useDraft(`review ${id}`), pics = usePictures(ask, game, `review ${id}`), [step, setStep] = useState<'' | 'change' | 'deny'>(''), [kept, keepPicks] = useDraft(`picks ${id}`), picks: Record<string, number> = kept ? JSON.parse(kept) : {};
   if (!r) return <Sheet title="Review" sub="">{error ? <p className="error">{error}</p> : <p className="muted">Loading</p>}</Sheet>;
-  const decide = (action: 'approve' | 'change' | 'deny') => a.act(async () => { await ask('decide', { review: id, action, note: action === 'approve' ? '' : note, ...(action === 'change' && pics.any && { pictures: pics.names }) }); setNote(''); pics.clear(); again(); location.replace('#waiting'); });
+  const decide = (action: 'approve' | 'change' | 'deny') => a.act(async () => { await ask('decide', { review: id, action, note: action === 'approve' ? '' : note, ...(action === 'change' && pics.any && { pictures: pics.names }), ...(action === 'approve' && kept && { sounds: picks }) }); setNote(''); keepPicks(''); pics.clear(); again(); location.replace('#waiting'); });
   const foot = r.open ? <div className="decide">{a.note}{step ? <>
       <label htmlFor="note">{step === 'change' ? 'What should change?' : 'Why not? This helps the agents next time. You can leave it empty.'}</label><textarea id="note" rows={3} autoFocus value={note} onChange={(e) => setNote(e.target.value)} />{step === 'change' && pics.shown}
       <div className="row"><button disabled={a.busy} onClick={() => setStep('')}>Back</button>{step === 'change' && pics.button}{step === 'change' ? <button className="primary" disabled={a.busy || pics.busy || (!note.trim() && !pics.any)} onClick={() => decide('change')}>Send to the agent</button> : <button className="danger" disabled={a.busy} onClick={() => decide('deny')}>Deny this work</button>}</div></>
@@ -125,11 +126,12 @@ function Review({ id, game, ask, tick, again, big }: { id: number; game: number;
     {r.asked && <><h2>What you asked for last time</h2><div className="said"><Rich text={r.asked} /></div></>}
     {r.pictures.filter((p) => p.video).map((p) => <Video key={p.video} ask={ask} p={p} />)}
     {r.pictures.filter((p) => !p.video).map((p, i) => <figure key={i}>{p.shot ? <Shown ask={ask} path={p.shot} alt={p.name} big={big} /> : <div className="two">{([['Before', p.before], ['After', p.after]] as const).map(([l, x]) => x && <div key={l}><Shown ask={ask} path={x} alt={`${p.name}, ${l.toLowerCase()}`} big={big} /><small>{l}</small></div>)}</div>}<figcaption>{p.name}</figcaption></figure>)}
+    <Models ask={ask} list={r.models ?? []} />{r.sounds && <Heard ask={ask} review={id} picks={picks} pick={r.open ? (name, v) => keepPicks(JSON.stringify({ ...picks, [name]: v })) : undefined} />}
     <h2>What you get</h2><div className="said"><Rich text={r.summary} /></div>{r.details && <details><summary>More detail</summary><div className="said"><Rich text={r.details} /></div></details>}
     {r.check && <><h2>How to check it</h2><div className="said"><Rich text={r.check} /></div></>}
     {r.report && <><h2>What the Reviewer says</h2><div className="said"><Rich text={r.report} /></div></>}{r.checks.length > 0 && <><h2>Checked by the app</h2><ul>{r.checks.map((c) => <li key={c}>{c}</li>)}</ul></>}
-    {r.files.length > 0 && <details><summary>Changed files ({r.files.length})</summary><ul>{r.files.map((f) => <li key={f.path}><code>{f.path}</code></li>)}</ul></details>}
-    <p className="muted small">3D models, code and trying it in Studio are on your PC.</p></Sheet>;
+    <Files ask={ask} review={id} files={r.files} />
+    <p className="muted small">{r.models ? 'Trying it in Studio is' : '3D models, code and trying it in Studio are'} on your PC.</p></Sheet>;
 }
 function TaskPage({ t, game, ask, tick, again, big }: { t: PhoneTask | undefined; game: number; ask: Ask; tick: unknown; again: () => void; big: (u: string, alt: string) => void }) {
   const { v, error } = useLoaded<{ brief: string; events: { id: number; kind: string; text: string; image: string | null; /** Sent by the owner. */ pictures?: string[]; created: number }[] }>(ask, 'task', { task: t?.id ?? 0 }, tick), a = useAct(), [text, setText] = useDraft(`task ${t?.id}`), pics = usePictures(ask, game, `task ${t?.id}`);

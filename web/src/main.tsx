@@ -17,6 +17,7 @@ import type { LineId, Numbers } from '../../server/numbers.ts';
 import { Bars, KINDS, LINES, pieces, Plot, share, shortNum } from './plot.tsx';
 import type { NumbersPage } from '../../server/roblox.ts';
 import { inOrder, requests, waitsFor } from './order.ts';
+import { Diff } from './diff.tsx';
 import { Play, Sounds } from './sound.tsx';
 import { AdminView } from './admin.tsx';
 import './style.css';
@@ -1374,14 +1375,6 @@ function ReviewItem({ s, t }: { s: State; t: LiveTask }) {
         : <div className="row"><button className="approve" disabled={a.busy} onClick={() => decide('approve')}>Approve</button><button disabled={a.busy} onClick={change}>Request change</button><button className="danger-quiet" disabled={a.busy} onClick={() => { setAsk('deny'); noteBox.current?.focus(); }}>Deny</button></div>}
     </footer>}
   </article>;
-}
-function Diff({ text }: { text: string }) {
-  let n = 0;
-  return <pre className="diff" tabIndex={0}>{text.replace(/\n$/, '').split('\n').map((l, i) => {
-    const h = l.match(/^@@ -\d+(?:,\d+)? \+(\d+)/); if (h) { n = Number(h[1]); return i ? <span key={i} className="hunk">{'\n'}</span> : null; }
-    if (l.startsWith('\\')) return null;
-    const c = l[0]; return <span key={i} className={c === '+' ? 'add' : c === '-' ? 'del' : ''}><i>{c === '-' ? '' : n++}</i><b>{c === '+' || c === '-' ? c : ' '}</b>{l.slice(1) || ' '}{'\n'}</span>;
-  })}</pre>;
 }
 
 // ------------------------------------------------------------------ trending
