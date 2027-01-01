@@ -1,6 +1,6 @@
 # What's new
 
-## Next version
+## 0.1.0 beta 12, 31 December 2026
 
 **New**
 - Being tried out, and not open to everybody yet: Brick Foreman on your phone. Read the chat, write to the orchestrator, answer questions, and look at finished work and approve it, while your PC runs at home. You sign in with the GitHub or Discord account you use for sharing and link the phone once with a code. You can send pictures and screenshots to the orchestrator and to agents, pause all agents, and start an update of the app from there. In a review you turn 3D models with your finger, listen to sounds and pick a version, and read what changed in the code. It also shows how much of your plan is left, how your published game is doing, its page on Roblox with what players can buy, what players wrote, your library, and what is popular on Roblox, and can tell you when a question or finished work waits. It is off until you turn it on under Settings, Phone.
