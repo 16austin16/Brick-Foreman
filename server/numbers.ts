@@ -52,12 +52,12 @@ export async function readNumbers({ ask, universe, names = new Map(), now = Date
     const out: NonNullable<Numbers['money']> = [];
     for (const c of (await named('EconomyTransactionAmount', 'CurrencyType')).slice(0, 3)) {
       const rows = await get('EconomyTransactionAmount', { ...last, breakdown: ['FlowType', 'TransactionType'], ...only('CurrencyType', c.value) }, to - HALF), wallet = await get('EconomyAverageWalletBalance', { ...last, ...only('CurrencyType', c.value) }, to - HALF);
-      const side = (which: RegExp) => rows.flatMap((r) => { const of = (d: string) => r.breakdowns?.find((b) => b.dimension === d), k = of('TransactionType'); return which.test(of('FlowType')?.value ?? '') && total(r) ? [{ label: String(k?.displayValue || k?.value || 'Other'), amount: Math.abs(total(r)) }] : []; }).sort((a, b) => b.amount - a.amount).slice(0, 8);
+      const side = (which: RegExp) => rows.flatMap((r) => { const of = (d: string) => r.breakdowns?.find((b) => b.dimension === d), k = of('TransactionType'); return which.test(of('FlowType')?.value ?? '') && total(r) ? [{ label: String(k?.displayValue || k?.value || 'Other'), amount: Math.abs(total(r)) }] : []; }).sort((a, b) => b.amount - a.amount).slice(0, 20);
       out.push({ name: String(c.displayValue || c.value), earned: side(/source/i), spent: side(/sink/i), wallet: wallet[0]?.dataPoints?.[0]?.value ?? null });
     } return out.filter((m) => m.earned.length || m.spent.length);
   });
   add('events', 'the events the game reports', async () => {
-    const out: NonNullable<Numbers['events']> = []; for (const e of (await named('CustomEventCount', 'CustomEventName')).slice(0, 8)) { const [times, people] = await Promise.all(['CustomEventCount', 'CustomEventCountUser'].map((m) => get(m, { ...last, ...only('CustomEventName', e.value) }, to - HALF))); out.push({ name: String(e.displayValue || e.value), times: times[0] ? total(times[0]) : 0, players: people[0] ? total(people[0]) : 0 }); } return out.filter((e) => e.times > 0).sort((a, b) => b.times - a.times);
+    const out: NonNullable<Numbers['events']> = []; for (const e of (await named('CustomEventCount', 'CustomEventName')).slice(0, 20)) { const [times, people] = await Promise.all(['CustomEventCount', 'CustomEventCountUser'].map((m) => get(m, { ...last, ...only('CustomEventName', e.value) }, to - HALF))); out.push({ name: String(e.displayValue || e.value), times: times[0] ? total(times[0]) : 0, players: people[0] ? total(people[0]) : 0 }); } return out.filter((e) => e.times > 0).sort((a, b) => b.times - a.times);
   });
   const todo = [...jobs]; await Promise.all(Array.from({ length: 4 }, async () => { for (let j = todo.shift(); j; j = todo.shift()) try { await j[1](); } catch (e: any) { if (e.needs) throw e; if (j[0] && !missing.includes(j[0])) missing.push(j[0]); } }));
 
