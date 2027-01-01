@@ -10,6 +10,7 @@
 **Fixed**
 - The orchestrator, and agents on long tasks, did not know about new features after an update, or about some changed settings. Claude Code keeps the instructions a chat started with until the chat is summarized. The app now tells a running chat what changed, once, with your next message.
 - During an update, agents that waited for Studio opened it as soon as another agent paused, so the update took minutes longer. Now nobody gets a new Studio window once an update begins, and those in line pause at once.
+- The Admin page told you to add "universe-messaging-service" to your Roblox key, but the list in the Creator Hub calls it **messaging-service**.
 - An agent whose chat was summarized while it paused for an update started to work again.
 
 ## 0.1.0 beta 9, 31 December 2026

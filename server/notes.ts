@@ -62,7 +62,7 @@ export function guessWhere(dir: string): Where | null {
 
 /** What Roblox said, in words for the owner. The same trouble is worded for the orchestrator elsewhere. */
 export const worded = (e: any): Error => e.needs === 'read' || e.needs === 'update' || e.needs === 'list' ? new Error(`Your Roblox API key may not ${e.needs === 'read' ? 'read' : e.needs === 'list' ? 'list' : 'change'} saved data. In the Creator Hub, open the key, add universe-datastores for this game, tick "read"${e.needs === 'list' ? ', "list"' : ''} and "update" under universe-datastores.objects, and save. Then try again.`)
-  : e.needs === 'publish' ? new Error('Your Roblox API key may not send messages to servers. In the Creator Hub, open the key, add universe-messaging-service for this game, tick "publish", and save. Then try again.')
+  : e.needs === 'publish' ? new Error('Your Roblox API key may not send messages to servers. In the Creator Hub, open the key, search Access Permissions for messaging-service and add it, choose this game, tick universe-messaging-service:publish, and save. Then try again.')
   : e.needs === 'key' ? new Error('Save a Roblox API key on the Roblox page first.') : e.needs === 'link' ? new Error('This game is not connected to Roblox yet. That is done on the Roblox page.') : e;
 
 interface Deps { db: Db; folder: (game: number) => string; entry: (game: number, what: Where, change: boolean) => Promise<Entry | undefined>; write: (game: number, what: Where, was: Entry, value: unknown) => Promise<unknown>; /** The owner's own number on Roblox. */ me: () => Promise<number>; tell: (game: number, text: string) => void }
