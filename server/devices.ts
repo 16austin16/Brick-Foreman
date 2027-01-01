@@ -56,6 +56,12 @@ export async function switchDevice(use: Use, side: Side, device: Device, upright
   if (!owners && HOW.test(got.was)) owners = got.was; return got;
 }
 
+const DIGITS = ['Zero', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine'], CALLED: Record<string, string> = { enter: 'Return', esc: 'Escape', spacebar: 'Space', ' ': 'Space', shift: 'LeftShift', ctrl: 'LeftControl', control: 'LeftControl', alt: 'LeftAlt', del: 'Delete', uparrow: 'Up', downarrow: 'Down', leftarrow: 'Left', rightarrow: 'Right', arrowup: 'Up', arrowdown: 'Down', arrowleft: 'Left', arrowright: 'Right', '/': 'Slash', '-': 'Minus', '=': 'Equals', ',': 'Comma', '.': 'Period' };
+/** What a key is called in Studio, which takes only its own names: 1 is One, Enter is Return. */
+export const keyName = (k: string) => /^\d$/.test(k) ? DIGITS[+k] : /^[a-z]$/.test(k) ? k.toUpperCase() : CALLED[k === ' ' ? k : k.toLowerCase().replace(/[\s_-]+(?=\w)/g, '')] ?? k;
+/** Keys and text the way Studio's own tool wants them. It calls the text text_inputs, and says only "Argument 1 missing or nil" when that is not there. */
+export const typed = (actions: { action: string; key_code?: string; text?: string }[]) => actions.map(({ text, key_code, ...a }) => ({ ...a, ...(key_code !== undefined ? { key_code: keyName(key_code) } : {}), ...(text !== undefined ? { text_inputs: text } : {}) }));
+
 /** All of the player's screen, also beside a notch and under the top bar, which is what a picture shows. Counted like AbsolutePosition, so its top left corner is not 0, 0. */
 const AREA = `local G = game:GetService("GuiService")
 local v, top = workspace.CurrentCamera.ViewportSize, G:GetGuiInset().Y

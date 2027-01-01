@@ -7,6 +7,7 @@
 - The **AI on this PC can look at pictures**, when the file for that lies beside the model (its name begins with mmproj). It then checks its own work on the screen too. Without the file, or when it does not load, everything stays as it was.
 
 **Fixed**
+- Agents can type into text boxes while they play your game, such as a name for a shop. Before, Studio refused it every time. Keys they call Enter, Shift or 1 work too.
 - When an agent tried your game as a phone with a notch, its clicks landed beside the button it meant. They hit now.
 - A click at the moment another agent's Studio window closes was never answered, and the agent waited a minute for it. Now it goes on after a few seconds and looks at what happened first.
 

@@ -61,7 +61,7 @@ const LIST_AWAY = `local S = game:GetService("StarterGui") if S:GetCoreGuiEnable
 /** Roblox Studio for agents. Each gets a window of its own with its own version in it, never one of the owner's. They play at the same time, and wait only when this PC is short of memory. */
 export const LOST = 'Studio did not answer. That can happen when another window closes at the same moment. Look at the game first, because some of it may have been done, then do only the rest.';
 /** How long keys and clicks may take: what they wait for themselves, and about a second for each. */
-export const inputTime = (actions: { wait_time_ms?: number; text?: string }[] = []) => 10_000 + actions.reduce((n, a) => n + (a.wait_time_ms ?? 1000 + (a.text?.length ?? 0) * 100), 0);
+export const inputTime = (actions: { wait_time_ms?: number; text_inputs?: string }[] = []) => 10_000 + actions.reduce((n, a) => n + (a.wait_time_ms ?? 1000 + (a.text_inputs?.length ?? 0) * 100), 0);
 export function studioDesk(d: DeskDeps) {
   type Turn = Seat & { since: number; last: number; over?: boolean; closing?: Promise<void>; link?: Link; window?: Window; id?: string; file?: string; script?: string; /** The Studio its window was started with. */ version?: string | null; calls: number; /** The windows of a test with several players. */ many?: Together; /** Windows that a test with several players adds. */ extra?: number; starting?: boolean; /** Runs in the window before it closes. */ parting?: string; /** Until when it is booked, and since when. */ booked?: number; bookedFrom?: number };
   type Waiter = Seat & { since: number; go: () => void; no: (e: Error) => void };

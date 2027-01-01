@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { aimed, checkScreen, screenArea, switchDevice } from '../server/devices.ts';
+import { aimed, keyName, typed, checkScreen, screenArea, switchDevice } from '../server/devices.ts';
 import { openDb } from '../server/db.ts';
 import { Engine } from '../server/engine.ts';
 import { checkSteps, record } from '../server/video.ts';
@@ -72,4 +72,9 @@ test('on a phone with a notch a click by name or place is moved to where Studio 
   assert.deepEqual(await screenArea(use), { x: -62, y: -78, w: 874, h: 401 });
   assert.deepEqual(await aimed(use, [{ action: 'mouseButtonClick', instance_path: 'LocalPlayer.PlayerGui.Shop.Buy' }, { action: 'moveTo', x: 10, y: 5 }, { action: 'wait' }, { action: 'moveTo', instance_path: 'Nowhere' }] as any[]), [{ action: 'mouseButtonClick', x: 296, y: 110 }, { action: 'moveTo', x: 72, y: 25 }, { action: 'wait' }, { action: 'moveTo', instance_path: 'Nowhere' }]);
   code.length = 0; await aimed(use, [{ action: 'wait' }] as any[]); assert.equal(code.length, 0);
+});
+
+test('keys and text go to Studio under the names it knows', () => {
+  assert.deepEqual(['w', '1', 'Enter', 'Left arrow', 'ArrowUp', 'shift', 'LeftShift', 'ButtonX', '-', ' '].map(keyName), ['W', 'One', 'Return', 'Left', 'Up', 'LeftShift', 'LeftShift', 'ButtonX', 'Minus', 'Space']);
+  assert.deepEqual(typed([{ action: 'textInput', text: 'JDM Kings' }, { action: 'keyPress', key_code: 'enter' }]), [{ action: 'textInput', text_inputs: 'JDM Kings' }, { action: 'keyPress', key_code: 'Return' }]);
 });
