@@ -1,6 +1,6 @@
 # What's new
 
-## Next version
+## 0.1.0 beta 14, 1 January 2027
 
 **New**
 - **AI on this PC**, on the Agents page: a free model on your own graphics card writes code, so your plan lasts longer. You choose the percentage of your plan from which scripting tasks go to it, or let it do all of them, and where everything else stops. The app starts the model when a task needs it and ends it a few minutes later. The orchestrator, modeling, careful tasks and the Reviewer stay with your own account, and a task it gets stuck on goes back there. It needs llama.cpp, a model and a strong graphics card. [How to set it up](docs/TUTORIAL.md#save-on-usage)

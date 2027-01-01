@@ -348,9 +348,10 @@ const routes: [string, RegExp, Handler][] = [
   ['POST', /^\/api\/games\/(\d+)\/roblox\/(link|unlink|online|save|push|picture|made|owner|animate|sounds)$/, async (q, _r, id, url) => {
     const b = await body(q); try {
       switch (url.pathname.split('/').pop()) {
-        case 'link': await onRoblox.link(id, text(b.link)); break; case 'unlink': onRoblox.unlink(id); planned.cancel(id); break; case 'online': onRoblox.buildOnline(id, b.on === true); if (planned.get(id).plan?.publish) planned.cancel(id); break; // it was planned for the other place case 'animate': onRoblox.animate(id, text(b.name)); break; case 'sounds': onRoblox.sound(id, Array.isArray(b.names) ? b.names.slice(0, 300).map(text) : []); break; case 'owner': await onRoblox.owner(id, Number.isSafeInteger(b.group) ? b.group : null); break; case 'save': onRoblox.save(id, b); break; case 'push': void (b.saved === true ? onRoblox.pushSaved(id) : onRoblox.push(id, b.replace === true)); break;
+        case 'link': await onRoblox.link(id, text(b.link)); break; case 'unlink': onRoblox.unlink(id); planned.cancel(id); break; case 'online': onRoblox.buildOnline(id, b.on === true); if (planned.get(id).plan?.publish) planned.cancel(id); break; /* it was planned for the other place */ case 'animate': onRoblox.animate(id, text(b.name)); break; case 'sounds': onRoblox.sound(id, Array.isArray(b.names) ? b.names.slice(0, 300).map(text) : []); break; case 'owner': await onRoblox.owner(id, Number.isSafeInteger(b.group) ? b.group : null); break; case 'save': onRoblox.save(id, b); break; case 'push': void (b.saved === true ? onRoblox.pushSaved(id) : onRoblox.push(id, b.replace === true)); break;
         case 'made': onRoblox.putAway(id, Array.isArray(b.names) ? b.names.map(text) : [], b.away === true); break;
         case 'picture': return b.made !== undefined ? onRoblox.addMade(id, text(b.made), b.square === true) : onRoblox.addArt(id, text(b.path), b.square === true);
+        default: throw new Error('The app does not know how to do this'); // never say it worked when nothing was done
       } return {};
     } catch (e: any) { throw new UserError(e.message); }
   }],
