@@ -196,7 +196,7 @@ Being tried out: only for the admins of the sharing service and the accounts in 
 - **Who gets it:** `local()` in `server/engine.ts`. Only Scripters, from the percentage `local.from` of the plan on (0: always), or when that plan is paused. Careful tasks, trailers, agents that never switch, and work that is under way with the owner's account stay there. A task it got stuck on, or that the Reviewer returned twice, goes to the owner's account for good (`rest.notLocal`). When the model does not start, everything goes there for ten minutes.
 - **How it runs:** Claude Code does the work as always, with a folder of its own (`data/local/claude`) and no account. It talks to a small server in `local.ts`, which asks for a secret, takes pictures out (the model only reads words) and passes the rest on. The program itself has the same secret.
 - **When:** it starts with the first task and ends three minutes after the last. `data/local/running.json` has its process number, so one that was left behind when the app was cut off is ended at the next start.
-- It costs nothing, so its runs are written down with a price of 0.
+- It costs nothing, so its runs are written down with a price of 0. "Tokens saved" on the Usage page (`saved` in `server/usage.ts`) adds up their tokens, without the tasks in `rest.notLocal`. Its price is an estimate: as many tokens at what the owner's own Scripters cost on Claude.
 - `test/local.test.ts` uses a stand-in for llama.cpp and Claude Code.
 
 ## Friends

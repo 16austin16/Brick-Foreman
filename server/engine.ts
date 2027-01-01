@@ -345,7 +345,7 @@ export class Engine extends EventEmitter {
     return { name: kind?.name ?? ROLE_NAMES[t.role], about: kind?.about ?? '', kind, ai: { provider, model, effort: t.careful && !(kind && effort) ? atLeastXhigh(effort) : effort } };
   }
   private runsOn({ provider, model, effort }: RunAi) { if (provider === 'local') return `${model} on this PC`; return `${this.d.models?.()[provider]?.find((m) => m.id === model)?.name ?? (model || PROVIDER_NAMES[provider])}${effort ? `, ${{ low: 'low', medium: 'medium', high: 'high', xhigh: 'extra high', max: 'max' }[effort] ?? effort} thinking` : ''}`; }
-  usage(since: number, game: number | null) { return usage(this.d.db, since, game); }
+  usage(since: number, game: number | null) { return usage(this.d.db, since, game, this.rest.notLocal); }
   private used(u: Pick<Used, 'who' | 'name' | 'session' | 'game' | 'task'>, ai: RunAi, since: number, total: Parameters<typeof record>[2]) {
     const cost = record(this.d.db, { ...u, ...ai, ms: Date.now() - since }, total); if (total) this.emit('usage', {}); if (total?.key) { this.keyLeft(); this.emit('credit', {}); } return cost;
   }

@@ -800,15 +800,24 @@ function TokenPart({ days, game, model, sample }: { /** Which of SPANS. */ days:
         <p className="muted small">Estimates: what each run cost, split by what its conversation shows.{d.missing > 0 && ` ${d.missing} ${d.missing === 1 ? 'run is' : 'runs are'} not in it, because Claude Code has no conversation of ${d.missing === 1 ? 'it' : 'them'}. That includes runs on Codex.`}</p></>}</section>;
 }
 const SPANS: [string, () => number][] = [['Today', () => new Date().setHours(0, 0, 0, 0)], ['7 days', () => Date.now() - 7 * 864e5], ['30 days', () => Date.now() - 30 * 864e5], ['All time', () => 0]];
+/** What the AI on this PC did instead of the owner's plan. */
+function TokensSaved({ v, set, span }: { v: Usage['saved']; set: SettingsData | null; span: string }) {
+  const all = v.input + v.output, l = set?.local, plan = set ? PLAN[set.ai.scripter.provider] : 'your plan';
+  return <section aria-labelledby="ts-h"><h2 id="ts-h">Tokens saved</h2>
+    {all > 0 ? <><p className="big">{num(all)} tokens</p><p className="muted">The AI on this PC worked on {v.tasks} {v.tasks === 1 ? 'task' : 'tasks'} without using your plan. It read {num(v.input)} and wrote {num(v.output)}.{v.worth !== null && v.worth >= 0.01 && ` At what your own Scripters usually cost, that is about ${price(v.worth)}.`}</p></>
+      : <p className="muted">{!l?.on ? <>Nothing yet. An AI on your own graphics card can do the scripting, and what it saves is counted here. <a href="#agents">Set it up on the Agents page</a></> : `Nothing ${span}. ${l.from ? `The AI on this PC takes the scripting when your ${plan} usage reaches ${l.from}%.` : 'The AI on this PC takes the next scripting task.'}`}</p>}
+    {v.lost.tasks > 0 && <p className="muted small">Not counted: {num(v.lost.tokens)} tokens on {v.lost.tasks} {v.lost.tasks === 1 ? 'task' : 'tasks'} that your own account had to take over.</p>}</section>;
+}
 function UsagePage({ games, accounts }: { games: Game[]; accounts: Accounts }) {
   const [days, setDays] = useState(1), [game, setGame] = useState(''), u = useLoad<Usage>(() => api(`/usage?since=${SPANS[days][1]()}&game=${game}`), `${days}/${game}`), set = useLoad<SettingsData>(() => api('/settings'), 'settings');
-  useStream((k) => { if (k === 'usage' || k === 'open') u.reload(); });
+  useStream((k) => { if (k === 'usage' || k === 'open') u.reload(); if (k === 'settings') set.reload(); });
   const d = u.data, all = set.data ? [...set.data.models.claude, ...set.data.models.codex] : [], named = (r: UsageRow) => ({ ...r, model: r.model ? all.find((m) => m.id === r.model)?.name ?? r.model : r.provider === 'codex' ? 'Codex' : '' }), key = accounts.claude.payPerUse;
   return <div className="scroll"><div className="settings usage-page"><h1>Usage</h1><PlanLimits accounts={accounts} />
     <section><h2>What this app used</h2><div className="filters"><div className="seg" role="group" aria-label="Period">{SPANS.map(([l], i) => <button key={l} aria-pressed={days === i} onClick={() => setDays(i)}>{l}</button>)}</div>
         <select aria-label="Game" value={game} onChange={(e) => setGame(e.target.value)}><option value="">All games</option>{games.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}</select></div>
       {u.error && <p className="error">{u.error}</p>}
       {d && (d.total.runs && !d.total.cost && d.total.unpriced ? <><p className="big">{num(d.total.input + d.total.output)} tokens</p><p className="muted">{num(d.total.input)} read and {num(d.total.output)} written. Codex gives no price for them.</p></> : d.total.runs ? <><p className="big">About {price(d.total.cost)}</p><p className="muted">{key ? 'An estimate of what Anthropic bills for this.' : 'What this would cost at API prices. You do not pay it on a plan, but it shows what uses the most.'}{d.total.unpriced > 0 && ' Codex gives no price, so only its tokens are counted.'}</p></> : <p className="muted">Nothing used in this period. A run is added when it ends.</p>)}</section>
+    {d && <TokensSaved v={d.saved} set={set.data} span={['today', 'in the last 7 days', 'in the last 30 days', 'yet'][days]} />}
     {d && d.total.runs > 0 && <><TokenPart days={days} game={game} model={(id) => all.find((m) => m.id === id)?.name ?? id} sample={exampleOn()} />
       <UsageTable title="By agent" first="Agent" rows={d.agents.map(named)} unpriced={d.total.unpriced > 0} />
       {d.tasks.length > 0 && <UsageTable title="Work that used the most" first="Work" rows={d.tasks} unpriced={d.total.unpriced > 0} link={game ? (r) => `#agents/${r.id}` : undefined} />}
