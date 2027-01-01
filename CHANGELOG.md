@@ -13,6 +13,8 @@
 
 **Better**
 - Your **orchestrator hears when work comes back**. It sees what the Reviewer or you sent back with its next turn. When a task came back three times, it hears that at once, also while you are away. So a rule like "after three times, give it to another agent" works by itself.
+- The **Reviewer reads what was said to an agent after it started**, from you and from the orchestrator, and your answers to its questions. Where that changes the brief, it counts.
+- The Reviewer knows that the AI on this PC cannot see pictures. It asks for test results in words instead of a screenshot.
 - An agent that takes over a task gets its own tries with the Reviewer. Before, the tries of the earlier agent counted for it too.
 - Pictures in the chat, in an agent's steps and in the library open big inside the app instead of in the browser, which could not show those of a friend's game.
 - "Connect an online place instead" takes the link of your game right there.
