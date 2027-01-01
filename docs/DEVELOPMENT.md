@@ -209,6 +209,7 @@ Being tried out: only for the admins of the sharing service and the accounts in 
 - **What it is told** is `PLAYER` and `playBrief`, nothing else: not the title of the task, no settled rules, no files, no teammates, no note of the owner about the agent. Changed rules are not sent to it, and a summary of a long run gets `playBrief` again. Everything new that is pushed to all running agents has to leave out tasks with `plays`.
 - **What it can do** are the tools of `playerTools`. They use the usual Studio tools, but errors of those go to the owner as a `problem`, because they name things of the game. The agent runs in an empty folder (`data/play/<task>`) and its gate refuses every file tool.
 - The mouse counts in pixels of the last picture; `spot` turns that into the size of the player's screen.
+- `ORDINARY` gives the copy a plain character before it plays, so that the owner's own avatar does not distract the player. A game with its own `StarterCharacter` keeps that.
 - Minutes count only while the game runs (`Clock`).
 - It ends with `leave_game`: no review, nothing goes into the game, status `unneeded`. The diary are events of the kind `diary`, which `get_task` gives the orchestrator.
 

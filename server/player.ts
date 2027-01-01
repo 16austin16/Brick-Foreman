@@ -26,8 +26,24 @@ Your tools: join_game starts the game. press_keys walks (W, A, S, D), jumps (Spa
 /** Everything else it is told. Nothing of the game's rules, files, other work, not even the title of the task, which could give away what it is for. */
 export const playBrief = (game: string, brief: string, p: Play, diary: string[]) => `The game: ${game}\nYou play on: ${p.device}\n\nWho you are:\n${brief}${diary.length ? `\n\nYou have played already. Your diary so far:\n${diary.map((x) => `- ${x}`).join('\n')}` : ''}`;
 
+/** An ordinary player with plain clothes, for the test copy only. Otherwise everybody would look like the owner's own avatar, which can be anything and takes the player's mind off the game. A StarterHumanoidDescription does nothing in Studio (tried on 1 January 2027), a StarterCharacter does. It does not take over how the game lets players walk and jump, so that is copied. */
+export const ORDINARY = `local P, S = game:GetService("Players"), game:GetService("StarterPlayer")
+if S:FindFirstChild("StarterCharacter") then return "The game has its own" end
+local d = Instance.new("HumanoidDescription")
+local skin, legs = Color3.fromRGB(234, 184, 146), Color3.fromRGB(39, 54, 80)
+d.HeadColor, d.LeftArmColor, d.RightArmColor = skin, skin, skin
+d.TorsoColor, d.LeftLegColor, d.RightLegColor = Color3.fromRGB(52, 101, 164), legs, legs
+d.Shirt, d.Pants, d.HairAccessory = 144076358, 144076760, "63690008"
+local ok, m = pcall(function() return P:CreateHumanoidModelFromDescription(d, Enum.HumanoidRigType.R15) end)
+if not ok then S.LoadCharacterAppearance = false return "Plain, because the clothes did not load" end
+local h = m:FindFirstChildOfClass("Humanoid")
+h.WalkSpeed, h.MaxSlopeAngle, h.UseJumpPower = S.CharacterWalkSpeed, S.CharacterMaxSlopeAngle, S.CharacterUseJumpPower
+if S.CharacterUseJumpPower then h.JumpPower = S.CharacterJumpPower else h.JumpHeight = S.CharacterJumpHeight end
+m.Name = "StarterCharacter"
+m.Parent = S
+return "ok"`;
 export interface PlayDeps {
-  play: Play; /** One of the app's own tools for Studio. */ use: (tool: string, args: object) => Promise<unknown>; /** The window is open and the game runs in it. */ open: () => boolean;
+  play: Play; /** One of the app's own tools for Studio. */ use: (tool: string, args: object) => Promise<unknown>; /** The window is open and the game runs in it. */ open: () => boolean; /** Gives the player an ordinary look, once its copy is open. */ dress: () => Promise<unknown>;
   /** The player's whole screen, as the mouse counts it. */ screen: () => Promise<Area>;
   write: (text: string) => void; written: () => number; /** What went wrong on this PC, for the owner only. */ trouble: (text: string) => void; left: (why: string, minutes: number) => void | Promise<void>; wait?: (ms: number) => Promise<unknown>;
 }
@@ -50,7 +66,7 @@ export function playerTools(d: PlayDeps, clock: Clock): AppTool[] {
     { name: 'join_game', description: 'Start the game. It can take a few minutes until it is there.', schema: {}, run: async () => {
       if (clock.since && d.open()) return ['You are in the game already.', ...await see()].map((x) => typeof x === 'string' ? { type: 'text' as const, text: x } : x); const again = clock.before > 0 || !!clock.since || d.written() > 0; pause();
       if (++tries > 3) throw new Error('The game does not start on this PC. Write that in your diary and call leave_game.');
-      try { await d.use('open_studio', { ...(d.play.save ? { test_player: d.play.save } : {}) }); await Promise.resolve(d.use('studio_book', { minutes: d.play.minutes + 10 > 60 ? 60 : d.play.minutes + 10 })).catch(() => {}); if (d.play.device !== 'computer') await d.use('studio_device', { device: d.play.device, upright: false }); await d.use('studio_play', { on: true }); }
+      try { await d.use('open_studio', { ...(d.play.save ? { test_player: d.play.save } : {}) }); await Promise.resolve(d.use('studio_book', { minutes: d.play.minutes + 10 > 60 ? 60 : d.play.minutes + 10 })).catch(() => {}); if (d.play.device !== 'computer') await d.use('studio_device', { device: d.play.device, upright: false }); await d.dress().catch((e) => d.trouble(`The player keeps your own avatar: ${e.message}`)); await d.use('studio_play', { on: true }); }
       catch (e: any) { d.trouble(e.message); throw new Error('The game did not start on this PC. That is not the game\'s fault. Call join_game once more.'); }
       clock.since = clock.seen = Date.now(); size = null; tries = 0; return [{ type: 'text', text: again ? 'This PC had closed the game, so it starts from the beginning again. That is not the game\'s fault.' : 'You are in the game.' }, ...await see()];
     } },

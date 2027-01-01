@@ -167,6 +167,7 @@ You know your game too well to see what is unclear in it. An agent can play it a
 3. When the person leaves the game, open the task in **Agents** and read the diary. The orchestrator reads it too and tells you what several of them have in common.
 
 - The player sees only the screen. Your files, rules, prices, chat and other tasks stay hidden, so do not put hints into the description of the person.
+- It looks like an ordinary Roblox player with plain clothes, not like your own avatar. That is only so in its test copy.
 - Nothing real is paid in Studio, so what is bought with Robux may not arrive. The player writes down what they would have paid for.
 - It looks at many pictures, which uses a lot of your plan. Try one person before you send eight.
 - These are made-up people. They show you what is confusing, annoying or badly timed, not what real players will spend.

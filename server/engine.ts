@@ -25,7 +25,7 @@ import type { Photo, PhotoSearch } from './photos.ts';
 import { drawing, overview, gameImages, IMAGES, imageSize, madeForPage, smaller, type Drawing } from './images.ts';
 import { bigFiles, keepLarge, LEFT_OUT, leftOut, lostWork, type Large, largeWork, sizeOf, swapLarge } from './leftout.ts';
 import { PLAYERS, PLAYER_NAME, openPlayer, playerNames, readPlayer } from './testplayers.ts';
-import { PLAY, PLAYER, playBrief, playerTools, playOf, type Clock } from './player.ts';
+import { ORDINARY, PLAY, PLAYER, playBrief, playerTools, playOf, type Clock } from './player.ts';
 import { BOOK, deskFile, openInStudio, type Desk } from './desk.ts';
 import { pieces, shapes } from './reading.ts';
 import { changed as changedMap, faultsInWords, findFaults, type Work } from './faults.ts';
@@ -1327,6 +1327,7 @@ export class Engine extends EventEmitter {
   private playing(t: Task, studio: AppTool[], clock: Clock, left: (why: string, minutes: number) => void): AppTool[] {
     const desk = this.d.desk, tool = new Map(studio.map((x) => [x.name, x]));
     return playerTools({ play: playOf(t)!, use: async (name, args) => { const x = tool.get(name); if (!x) throw new Error('Agents cannot open Roblox Studio now. The owner can allow it in Settings, under Roblox Studio.'); return await x.run(z.object(x.schema).parse(args)); }, open: () => !!desk?.holds(t.id) && !!this.left.get(t.id)?.().playing,
+      dress: () => desk!.call(t.id, 'execute_luau', { datamodel_type: 'Edit', code: ORDINARY, timeout: 10 }, 20_000),
       screen: () => screenArea((name, args, ms) => desk!.call(t.id, name, args, ms)),
       write: (text) => this.event(t, 'diary', text), written: () => this.diary(t.id).length, trouble: (text) => this.event(t, 'problem', text), left: async (why, minutes) => { left(why, minutes); await desk?.leave(t.id); } }, clock);
   }
