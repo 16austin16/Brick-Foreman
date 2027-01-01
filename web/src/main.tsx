@@ -14,6 +14,7 @@ import { slug } from '../../server/slug.ts';
 import type { Offer } from '../../server/edits.ts';
 import type { ForgeInfo } from '../../server/forgenews.ts';
 import type { LineId, Numbers } from '../../server/numbers.ts';
+import { Bars, KINDS, LINES, pieces, Plot, share, shortNum } from './plot.tsx';
 import type { NumbersPage } from '../../server/roblox.ts';
 import { inOrder, requests, waitsFor } from './order.ts';
 import { Play, Sounds } from './sound.tsx';
@@ -1377,29 +1378,11 @@ function Diff({ text }: { text: string }) {
 
 // ------------------------------------------------------------------ trending
 const HOUR = 3_600_000, RANGES = [{ name: '24 hours', hours: 24, step: 1 }, { name: '7 days', hours: 168, step: 2 }, { name: '30 days', hours: 720, step: 6 }];
-/** Pieces of line between the hours a game was not in the charts. */
-const pieces = (hours: number[], v: (number | null)[], step: number) => { const out: number[][] = []; let last = -1; v.forEach((n, i) => { if (n === null) return; if (last >= 0 && last === i - 1 && hours[i] - hours[last] <= step * 3) out.at(-1)!.push(i); else out.push([i]); last = i; }); return out; };
 function Spark({ h, id }: { h: History; id: number }) {
   const v = h.players[id] ?? [], n = v.filter((x): x is number => x !== null); if (n.length < 2) return null;
   const a = h.hours[0], b = h.hours.at(-1)!, lo = Math.min(...n), hi = Math.max(...n), x = (i: number) => 2 + (h.hours[i] - a) / (b - a || 1) * 92, y = (p: number) => 22 - (hi === lo ? 0.5 : (p - lo) / (hi - lo)) * 18;
   return <svg className="spark" viewBox="0 0 96 26" role="img" aria-label={`From ${num(n[0])} to ${num(n.at(-1)!)} players`}>{pieces(h.hours, v, 4).map((s) => s.length > 1 && <polyline key={s[0]} points={s.map((i) => `${x(i).toFixed(1)},${y(v[i]!).toFixed(1)}`).join(' ')} />)}</svg>;
 }
-/** One thing over time. Point at it, or use the arrow keys, to read a moment. at is in hours, step how far two neighbours normally are apart. */
-function Plot({ at, values, step, say, when: name, about, unit, column = 'Time', wide = false }: { /** For a place about twice as wide. */ wide?: boolean; at: number[]; values: (number | null)[]; step: number; /** A value in words; short is for the axis. */ say: (n: number, short?: boolean) => string; when: (hour: number, full?: boolean) => string; about: string; unit: string; column?: string }) {
-  const [on, setOn] = useState<number | null>(null), W = wide ? 700 : 340, H = wide ? 220 : 180, L = 46, R = 10, T = 12, B = 24, v = values, have = v.flatMap((p, i) => p === null ? [] : [i]), n = have.map((i) => v[i]!); useEffect(() => setOn(null), [at, values]);
-  const a = at[have[0]], b = at[have.at(-1)!], low = Math.min(...n), high = Math.max(...n), least = high >= 10 ? 1 : 0, from = low < high * 0.5 ? 0 : low, raw = (high - from || high || 1) / 3, ten = 10 ** Math.floor(Math.log10(raw)), gap = Math.max(least, [1, 2, 2.5, 5, 10].map((k) => k * ten).find((k) => k >= raw * 0.9999)!), y0 = Math.floor(from / gap) * gap, y1 = Math.max(y0 + gap, Math.ceil(high / gap - 1e-9) * gap);
-  const x = (i: number) => L + (at[i] - a) / (b - a || 1) * (W - L - R), y = (p: number) => T + (1 - (p - y0) / (y1 - y0)) * (H - T - B), rows = Array.from({ length: Math.round((y1 - y0) / gap) + 1 }, (_, i) => y0 + i * gap), marks = [0, 1, 2, 3].map((k) => a + (b - a) * k / 3);
-  const near = (px: number) => have.reduce((m, i) => Math.abs(x(i) - px) < Math.abs(x(m) - px) ? i : m, have[0]), point = (e: React.PointerEvent<SVGSVGElement>) => { const box = e.currentTarget.getBoundingClientRect(); setOn(near((e.clientX - box.left) / box.width * W)); };
-  const key = (e: React.KeyboardEvent) => { const k = on === null ? have.length : have.indexOf(on), to = { ArrowLeft: k - 1, ArrowRight: on === null ? have.length - 1 : k + 1, Home: 0, End: have.length - 1 }[e.key]; if (to === undefined) return; e.preventDefault(); setOn(have[Math.min(have.length - 1, Math.max(0, to))]); };
-  return <div className="plot"><svg viewBox={`0 0 ${W} ${H}`} role="img" tabIndex={0} aria-label={`${about}: lowest ${say(low)}, highest ${say(high)}, last ${say(n.at(-1)!)}`} onPointerMove={point} onPointerDown={point} onPointerLeave={() => setOn(null)} onBlur={() => setOn(null)} onKeyDown={key}>
-    {rows.map((p) => <g key={p}><line className="grid" x1={L} x2={W - R} y1={y(p)} y2={y(p)} /><text x={L - 6} y={y(p) + 4} textAnchor="end">{say(p, true)}</text></g>)}
-    {marks.map((m, k) => <text key={k} x={L + (W - L - R) * k / 3} y={H - 6} textAnchor={k === 0 ? 'start' : k === 3 ? 'end' : 'middle'}>{name(Math.round(m))}</text>)}
-    {pieces(at, v, step).map((s) => s.length > 1 ? <polyline key={s[0]} points={s.map((i) => `${x(i).toFixed(1)},${y(v[i]!).toFixed(1)}`).join(' ')} /> : <circle key={s[0]} cx={x(s[0])} cy={y(v[s[0]]!)} r={3} />)}
-    {on !== null && v[on] != null && <><line className="cross" x1={x(on)} x2={x(on)} y1={T} y2={H - B} /><circle className="spot" cx={x(on)} cy={y(v[on]!)} r={4.5} /></>}</svg>
-    <p className="read" role="status">{on !== null && v[on] != null ? <><strong>{say(v[on]!)}</strong> {unit}, {name(at[on], true)}</> : <span className="muted">Highest {say(high)}, lowest {say(low)}</span>}</p>
-    <details><summary>Show as a table</summary><div className="plot-table"><table><thead><tr><th scope="col">{column}</th><th scope="col" className="n">{unit[0].toUpperCase() + unit.slice(1)}</th></tr></thead><tbody>{have.toReversed().map((i) => <tr key={i}><td>{name(at[i], true)}</td><td className="n">{say(v[i]!)}</td></tr>)}</tbody></table></div></details></div>;
-}
-const shortNum = (p: number) => p >= 1e6 ? `${+(p / 1e6).toFixed(2)}M` : p >= 1e4 ? `${+(p / 1e3).toFixed(1)}K` : num(p);
 function PlayersGraph({ id }: { id: number }) {
   const [range, setRange] = useState(1), r = RANGES[range], d = useLoad<History>(() => api(`/trends/history?ids=${id}&hours=${r.hours}&step=${r.step}`), `${id} ${range}`), h = d.data, v = h?.players[id] ?? [], enough = v.filter((x) => x !== null).length > 1;
   const at = (hour: number, full = false) => new Date(hour * HOUR).toLocaleString([], full ? { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' } : range === 0 ? { hour: 'numeric' } : { month: 'short', day: 'numeric' });
@@ -1409,14 +1392,6 @@ function PlayersGraph({ id }: { id: number }) {
 }
 
 // ------------------------------------------------------------------ numbers of the live game
-const share = (n: number) => `${n >= 0.1 || n === 0 ? Math.round(n * 100) : Math.round(n * 1000) / 10}%`, LINES: Record<LineId, { name: string; unit: string; about: string; say: (n: number, short?: boolean) => string }> = {
-  players: { name: 'Players a day', unit: 'players', about: 'Different people who played that day.', say: (n, s) => s ? shortNum(n) : num(Math.round(n)) }, new: { name: 'New players a day', unit: 'new players', about: 'People who had never played before.', say: (n, s) => s ? shortNum(n) : num(Math.round(n)) },
-  d1: { name: 'Back the next day', unit: 'came back', about: 'Of the players who were new that day, how many played again the day after.', say: share }, d7: { name: 'Back after a week', unit: 'came back', about: 'Of the players who were new that day, how many played again a week later.', say: share },
-  minutes: { name: 'Minutes per visit', unit: 'minutes', about: 'How long one visit lasts on average.', say: (n) => String(Math.round(n * 10) / 10) }, robux: { name: 'Robux a day', unit: 'Robux', about: 'What the game earned that day.', say: (n, s) => s ? shortNum(n) : num(Math.round(n)) }, buyers: { name: 'Players who buy', unit: 'bought something', about: "How many of a day's players spent Robux.", say: share } };
-function Bars({ head, rows }: { head: [string, string]; rows: { label: string; part: number; text: string; note?: string }[] }) {
-  return <table className="bars"><thead><tr><th scope="col">{head[0]}</th><th scope="col" colSpan={2}>{head[1]}</th></tr></thead><tbody>{rows.map((r, i) => <tr key={i}><th scope="row">{r.label}</th><td className="bar"><span style={{ width: `${Math.max(0.5, Math.min(1, r.part) * 100)}%` }} /></td><td className="n">{r.text}{r.note && <small className="muted">{r.note}</small>}</td></tr>)}</tbody></table>;
-}
-const KINDS: Record<string, string> = { IAP: 'Bought with Robux', TimedReward: 'Daily and timed rewards', Gameplay: 'Playing', ContextualPurchase: 'Quick buys', Onboarding: 'Welcome gifts' };
 /** What Roblox can only count when the game itself reports it. */
 function ReportMore({ n, ask }: { n: Numbers | null; ask: (text: string) => void }) {
   const ok = (what: string) => !n?.missing.includes(what), lacks = [!n?.funnels.length && ok("the steps the game reports") && 'at which step new players stop', !n?.money?.length && ok("the game's own money") && "what they earn and spend of the game's own money", !n?.events?.length && ok('the events the game reports') && 'what they do most'].filter((x): x is string => !!x); if (!lacks.length) return null;

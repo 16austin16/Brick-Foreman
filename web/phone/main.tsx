@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client';
 import type { PhoneCard, PhoneGame, PhoneMessage, PhonePicture, PhoneReview, PhoneTask } from '../../server/phoneapp.ts';
 import { Rich } from '../src/rich.tsx';
 import { connect, type Now } from './line.ts';
+import { GameNumbers, Usage } from './looking.tsx';
 import { can, isOn, renew, turnOff, turnOn } from './push.ts';
 import './style.css';
 
@@ -73,15 +74,15 @@ function Work({ t }: { t: PhoneTask }) {
   return <a className="item" href={t.review ? `#review/${t.review}` : `#task/${t.id}`}><span className={`dot ${t.busy ? 'running' : t.status}`} /><span><strong>{t.title}</strong><small>{phase(t)}, {t.agent}{t.since ? `, ${span(Date.now() - t.since + t.worked)}` : ''}</small>{(t.busy ? t.line : t.error) && <small className="step">{t.busy ? t.line : t.error}</small>}</span></a>;
 }
 /** Pages that are not on the phone yet. Settings and the Admin page stay on the PC. */
-const LATER = [['Numbers', 'How your published game is doing'], ['Library', 'Your saved models and styles'], ['Roblox page', 'Pictures and texts of your game'], ['Trending', 'What people play on Roblox'], ['Usage', 'How much of your plan is used']];
+const IN_MENU = ['work', 'usage', 'numbers'];
 /** A pull with the finger, up or down. */
 const pull = (then: () => void, way: 'up' | 'down') => { let from = 0; return { onTouchStart: (e: React.TouchEvent) => { from = e.touches[0].clientY; }, onTouchEnd: (e: React.TouchEvent) => { const by = e.changedTouches[0].clientY - from; if (way === 'up' ? by < -30 : by > 60) then(); } }; };
 /** The menu that comes up from the bottom. The bar with the pages stays in sight below it. */
 function Menu({ page, working, close, children }: { page: string; working: number; close: () => void; children: ReactNode }) {
-  const box = useRef<HTMLDivElement>(null), down = useRef({ top: 0, ...pull(close, 'down') }); useEffect(() => { box.current!.focus(); const f = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); }; addEventListener('keydown', f); return () => removeEventListener('keydown', f); }, []);
+  const box = useRef<HTMLDivElement>(null), down = useRef({ top: 0, ...pull(close, 'down') }); useEffect(() => { box.current!.focus({ preventScroll: true }); const f = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); }; addEventListener('keydown', f); return () => removeEventListener('keydown', f); }, []);
   return <div className="over" onClick={(e) => { if (e.target === e.currentTarget) close(); }}><div className="drawer" role="dialog" aria-label="Menu" tabIndex={-1} ref={box} onTouchStart={(e) => { down.current.top = box.current!.scrollTop; down.current.onTouchStart(e); }} onTouchEnd={(e) => { if (down.current.top <= 0) down.current.onTouchEnd(e); }}>
-    <span className="grip" aria-hidden="true" /><a className="item" href="#work" onClick={close} aria-current={page === 'work' ? 'page' : undefined}><span><strong>Agents</strong><small>{working ? `${working} working now` : 'Nobody is working right now'}</small></span></a>
-    <h2>Coming later</h2><ul className="later">{LATER.map(([name, what]) => <li key={name}><strong>{name}</strong><small>{what}</small></li>)}</ul>
+    <span className="grip" aria-hidden="true" />{[['work', 'Agents', working ? `${working} working now` : 'Nobody is working right now'], ['usage', 'Usage', 'How much of your plan is left'], ['numbers', 'Numbers', 'How your published game is doing']].map(([x, name, what]) => <a key={x} className="item" href={`#${x}`} onClick={close} aria-current={page === x ? 'page' : undefined}><span><strong>{name}</strong><small>{what}</small></span></a>)}
+    <p className="muted small">Coming later: Library, Roblox page and Trending.</p>
     <h2>This phone</h2>{children}</div></div>;
 }
 function Tasks({ g }: { g: PhoneGame }) {
@@ -172,15 +173,15 @@ function App() {
     if (now.at === 'stranger') return <Gate title="This is not the PC you linked"><p>Something answered that is not your PC, so the phone did not go on. If you set up your PC or the app again, link this phone once more. Otherwise, do not link it.</p><button onClick={() => sign(true)}>Forget the old link</button></Gate>;
     return <Gate title={now.at === 'nopc' ? 'Your PC is not connected' : now.at === 'on' ? games.length || problem ? 'Loading your game' : 'No games yet' : 'No connection'}><p>{now.at === 'nopc' ? 'Turn your PC on and open Brick Foreman. The phone has to be turned on there under Settings, Phone. This page connects by itself.' : now.at === 'on' ? problem || (games.length ? '' : 'Make your first game on your PC.') : 'Check the internet on your phone. This page tries again by itself.'}</p>{now.at !== 'on' && <button onClick={() => line.retry()}>Try again</button>}<button className="quiet" onClick={() => sign(false)}>Sign out</button></Gate>;
   }
-  const [page, sub] = hash.split('/'), show = (url: string, alt: string) => setBig({ url, alt }), waiting = g.cards.length + g.tasks.filter((t) => t.review).length, working = g.tasks.filter((t) => t.busy).length, tab = page === 'chat' || page === 'work' ? page : 'waiting';
+  const [page, sub] = hash.split('/'), show = (url: string, alt: string) => setBig({ url, alt }), waiting = g.cards.length + g.tasks.filter((t) => t.review).length, working = g.tasks.filter((t) => t.busy).length, tab = page === 'chat' || IN_MENU.includes(page) ? page : 'waiting';
   return <div className="app">
     {now.at !== 'on' && <p className="lost" role="status">{now.at === 'nopc' ? 'Your PC is not connected. What you see is from before.' : 'Connecting again'}</p>}{problem && now.at === 'on' && <p className="lost" role="status">{problem}</p>}
     {page === 'review' && sub ? <Review key={sub} id={Number(sub)} {...{ ask, tick }} again={refresh} big={show} /> : page === 'task' && sub ? <TaskPage key={sub} t={g.tasks.find((t) => t.id === Number(sub))} {...{ ask, tick }} again={refresh} big={show} /> : <>
       <header className="top">{games.length > 1 ? <select aria-label="Game" value={at} onChange={(e) => setId(Number(e.target.value))}>{games.map((x) => <option key={x.id} value={x.id}>{x.name}{x.id !== at && x.asks + x.ready ? ` (${x.asks + x.ready})` : ''}</option>)}</select> : <h1>{g.name}</h1>}</header>
       {g.paused && g.paused > Date.now() && <p className="lost">Your plan is used up. Agents go on at {time(g.paused)}.</p>}
-      <main>{tab === 'chat' ? <Chat key={g.id} g={g} messages={messages} ask={ask} big={show} older={async () => { const old = await ask<PhoneMessage[]>('older', { game: g.id, before: messages[0].id }); setMessages((m) => [...old, ...m]); }} /> : tab === 'work' ? <Tasks g={g} /> : <Waits g={g} ask={ask} again={refresh} />}</main>
+      <main>{tab === 'chat' ? <Chat key={g.id} g={g} messages={messages} ask={ask} big={show} older={async () => { const old = await ask<PhoneMessage[]>('older', { game: g.id, before: messages[0].id }); setMessages((m) => [...old, ...m]); }} /> : tab === 'work' ? <Tasks g={g} /> : tab === 'usage' ? <Usage ask={ask} /> : tab === 'numbers' ? <GameNumbers key={g.id} ask={ask} game={g.id} /> : <Waits g={g} ask={ask} again={refresh} />}</main>
       <div className="bar">{menu && <Menu page={tab} working={working} close={() => setMenu(false)}><Notes ask={ask} /><button onClick={() => sign(false)}>Sign out</button><button className="red" onClick={() => { if (confirm('Unlink this phone? To use it again, you link it on your PC.')) sign(true); }}>Sign out and unlink this phone</button></Menu>}
-      <nav aria-label="Pages" {...pull(() => setMenu(true), 'up')}>{([['waiting', 'Approvals', waiting], ['chat', 'Chat', 0]] as const).map(([x, name, n]) => <a key={x} href={`#${x}`} onClick={() => setMenu(false)} aria-current={x === tab ? 'page' : undefined}>{name}{n > 0 && <Fragment> <span className="badge ask">{n}</span></Fragment>}</a>)}<button className={tab === 'work' ? 'here' : ''} aria-expanded={menu} onClick={() => setMenu(!menu)}>Menu{working > 0 && <Fragment> <span className="badge" aria-label={`${working} ${working === 1 ? 'agent works' : 'agents work'}`}>{working}</span></Fragment>}</button></nav></div></>}
+      <nav aria-label="Pages" {...pull(() => setMenu(true), 'up')}>{([['waiting', 'Approvals', waiting], ['chat', 'Chat', 0]] as const).map(([x, name, n]) => <a key={x} href={`#${x}`} onClick={() => setMenu(false)} aria-current={x === tab ? 'page' : undefined}>{name}{n > 0 && <Fragment> <span className="badge ask">{n}</span></Fragment>}</a>)}<button className={IN_MENU.includes(tab) ? 'here' : ''} aria-expanded={menu} onClick={() => setMenu(!menu)}>Menu{working > 0 && <Fragment> <span className="badge" aria-label={`${working} ${working === 1 ? 'agent works' : 'agents work'}`}>{working}</span></Fragment>}</button></nav></div></>}
     {big && <div className="big" role="dialog" aria-label={big.alt}><button onClick={() => setBig(null)}>Close</button><div><img src={big.url} alt={big.alt} /></div></div>}
   </div>;
 }

@@ -143,7 +143,7 @@ const fronts = new Map<number, (on: boolean) => void>(), atPc = () => new Promis
 const waitsNow = (): Waiting[] => [...db.all<any>('SELECT q.id, q.question text, g.id game, g.name FROM questions q JOIN games g ON g.id=q.game_id WHERE q.answer IS NULL').map((q) => ({ key: `question ${q.id}`, game: q.game, name: q.name, kind: 'question' as const, text: q.text, go: 'waiting' })),
   ...db.all<any>(`SELECT t.id, t.title text, g.id game, g.name, (SELECT MAX(id) FROM reviews WHERE task_id=t.id) review, (SELECT COUNT(*) FROM reviews WHERE task_id=t.id AND status='changes') back FROM tasks t JOIN games g ON g.id=t.game_id WHERE t.status='review'`).map((t) => ({ key: `review ${t.id} ${t.back}`, game: t.game, name: t.name, kind: 'review' as const, text: t.text, go: `review/${t.review}` }))];
 /** The owner's phone. It hears what changed, about once a second. */
-const phone = phones({ db, url: () => `${sharing.url}/brickforeman`, may: () => !!sharing.info().user?.phone, open: () => sharing.line(), ask: phoneApp({ db, engine, dataDir: cfg.dataDir }), keep: (saved) => { process.send?.({ keep: 'phone', saved }); }, changed: () => send('phone', {}), note: (title, body) => process.send?.({ note: { title, body } }), waiting: waitsNow, atPc });
+const phone = phones({ db, url: () => `${sharing.url}/brickforeman`, may: () => !!sharing.info().user?.phone, open: () => sharing.line(), ask: phoneApp({ db, engine, dataDir: cfg.dataDir, plans: plansForPhone, numbers: (id) => onRoblox.numbers(id), model: (id) => [...claudeList, ...codexList].find((m) => m.id === id)?.name ?? id }), keep: (saved) => { process.send?.({ keep: 'phone', saved }); }, changed: () => send('phone', {}), note: (title, body) => process.send?.({ note: { title, body } }), waiting: waitsNow, atPc });
 phone.look();
 let looks: NodeJS.Timeout | null = null; for (const kind of ['change', 'event']) engine.on(kind, () => { looks ??= setTimeout(() => { looks = null; if (!closing) phone.look(); }, 2000).unref(); });
 const toPhone = new Map<string, NodeJS.Timeout>(), tellPhone = (game: number, what: 'changed' | 'writing', after: number) => { const k = `${what} ${game}`; if (!phone.any() || toPhone.has(k)) return; toPhone.set(k, setTimeout(() => { toPhone.delete(k); phone.tell(what === 'changed' ? { changed: game } : { writing: game, text: engine.leadSays(game).slice(-6000) }); }, after)); };
@@ -168,6 +168,11 @@ function planLimits(who: Provider) {
   if (l !== old) l.answer.catch(() => { if (limits[who] === l) delete limits[who]; });
   return l.answer.then((list) => ({ at: l.at, list: list ?? [] }), () => { throw new UserError(`${who === 'claude' ? 'Claude Code' : 'Codex'} did not say how much of your plan is left. Try again in a moment.`); });
 }
+/** The same for the phone. It does not wait long: a plan that has not answered yet comes with the next question. */
+async function plansForPhone() { return { paid: accounts.claude.info().state === 'in' && !!accounts.claude.info().payPerUse, list: (await Promise.all((['claude', 'codex'] as const).map(async (who) => {
+  const name = who === 'claude' ? 'Claude' : 'Codex', p = planLimits(who); if (!p) return null; let late: NodeJS.Timeout | undefined;
+  return Promise.race([p.then((v) => v.list.length ? { name, list: v.list, error: '' } : null, (e) => ({ name, list: null, error: String(e.message) })), new Promise<{ name: string; list: null; error: string }>((ok) => { late = setTimeout(() => ok({ name, list: null, error: '' }), 10_000); })]).finally(() => clearTimeout(late));
+}))).filter((x) => !!x) }; }
 const provider = (v: unknown): Provider => { if (v !== 'claude' && v !== 'codex') throw new UserError('Unknown account'); return v; };
 const wrap = <T>(fn: () => T): T => { try { return fn(); } catch (e: any) { throw e instanceof UserError ? e : new UserError(e.message); } };
 

@@ -178,7 +178,7 @@ Three parts, all about the published game: controls (`server/admin.ts`), feedbac
 
 Being tried out: only for the admins of the sharing service and the accounts in its `PHONES`.
 
-- `web/phone/`: the page, built by `vite.phone.config.js` into `share/public/` and served by the sharing service at `/brickforeman/`.
+- `web/phone/`: the page, built by `vite.phone.config.js` into `share/public/` and served by the sharing service at `/brickforeman/`. `looking.tsx` has the pages that only show something, Usage and Numbers. Their graphs are the app's own, from `web/src/plot.tsx`.
 - `share/src/phone.ts`: one room (a Durable Object) for each account. It passes messages between the PC and the phones, and keeps and logs nothing.
 - `server/phone.ts`: the PC's side. The app opens the connection, so nothing at home listens. It also holds the list of linked phones.
 - `server/phoneapp.ts`: everything a phone may ask for. Add to this list with care. Cards with an action are only for the PC unless they are named there.
