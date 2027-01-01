@@ -22,7 +22,7 @@ interface Order { folder: string; name: string; parts: (string | number)[] }
 export const FOLDER = 'Brick Foreman backups';
 const DAY = 86_400_000, NAME = /^Brick Foreman \d{4}-\d\d-\d\d \d\d-\d\d-\d\d$/, GB = 1e9;
 /** In the data folder, but made again by itself, locked to this Windows user, or a backup already. What agents are working on (work) goes in another way. */
-const OWN = new Set(['work', 'window', 'builds', 'tools', 'codex', 'backups', 'updates', 'app.log', 'window.json', 'backup.json', 'restore.json', 'restored.json', 'maker.db', 'maker.db-wal', 'maker.db-shm', 'maker.db.new']);
+const OWN = new Set(['friends', 'work', 'window', 'builds', 'tools', 'codex', 'backups', 'updates', 'app.log', 'window.json', 'backup.json', 'restore.json', 'restored.json', 'maker.db', 'maker.db-wal', 'maker.db-shm', 'maker.db.new']);
 const leftOut = (name: string) => OWN.has(name) || /\.bin$/.test(name);
 const read = <T>(f: string): T | null => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return null; } };
 const write = (f: string, v: unknown) => { writeFileSync(`${f}.new`, JSON.stringify(v, null, 1)); renameSync(`${f}.new`, f); };

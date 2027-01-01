@@ -30,6 +30,18 @@ export function gitAddAll(cwd: string, each: (path: string) => void): Promise<vo
 }
 export const gitFile = (cwd: string, sha: string, path: string) => spawn('git', [...BASE, 'cat-file', 'blob', `${sha}:${path}`], { cwd, windowsHide: true });
 
+/** The files of the approved version, without links and submodules. */
+export async function treeOf(cwd: string): Promise<{ path: string; id: string; size: number }[]> { return (await git(cwd, 'ls-tree', '-r', '-l', '-z', 'HEAD')).split('\0').flatMap((l) => { const m = /^100\d{3} blob ([\da-f]{40,64}) +(\d+)\t([\s\S]+)$/.exec(l); return m ? [{ path: m[3], id: m[1], size: Number(m[2]) }] : []; }); }
+/** What is in several of them, asked for at once: a program for each would take far longer. */
+export function blobsOf(cwd: string, ids: string[]): Promise<Buffer[]> {
+  if (!ids.length) return Promise.resolve([]);
+  return new Promise((ok, no) => {
+    const p = spawn('git', [...BASE, 'cat-file', '--batch'], { cwd, windowsHide: true }), parts: Buffer[] = []; let err = ''; p.stdout.on('data', (b: Buffer) => parts.push(b)); p.stderr.on('data', (s) => { err = (err + s).slice(-2000); }); p.on('error', no); p.stdin.on('error', () => { /* it ended early and says why */ });
+    p.on('close', () => { const all = Buffer.concat(parts), out: Buffer[] = []; let at = 0; for (const id of ids) { const end = all.indexOf(10, at), m = end < 0 ? null : /^[\da-f]+ blob (\d+)$/.exec(all.toString('latin1', at, end)); if (!m) return no(new Error(err.trim() || `${id} is not in the game's history`)); out.push(all.subarray(end + 1, end + 1 + Number(m[1]))); at = end + 2 + Number(m[1]); } ok(out); });
+    p.stdin.end(ids.join('\n') + '\n');
+  });
+}
+
 export const head = async (cwd: string) => (await git(cwd, 'rev-parse', 'HEAD')).trim();
 export const branchOf = (taskId: number) => `task/${taskId}`;
 

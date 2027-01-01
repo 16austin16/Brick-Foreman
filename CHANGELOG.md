@@ -1,5 +1,11 @@
 # What's new
 
+## Next version
+
+**New**
+- Being tried out, and not open to everybody yet: **Friends**. Link with a friend who uses Brick Foreman too, and look at each other's games while both PCs are on. You see what their agents are doing and made, with pictures, 3D models, sounds and code changes. You can copy their models into your library. Each of you picks which games the other sees, and nothing is shared until you tick it. Nobody can change anything in the other's game. What goes between the two PCs is encrypted, and the sharing service cannot read it.
+- Your orchestrator can look into a friend's game when you ask for something from it. It reads the approved code there and what the agents made, and plans the same for your game. Before it adds one of their models, it asks you.
+
 ## 0.1.0 beta 12, 31 December 2026
 
 **New**

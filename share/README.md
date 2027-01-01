@@ -10,6 +10,8 @@ Tests: `npm install` here, then `node --test test/share.test.ts` in the project 
 
 The page for the owner's phone is here too, at `/brickforeman/`. The service passes messages between the phone and the PC, which are encrypted between those two, and keeps none of them. For now only admins and the accounts in `PHONES` can use it. See "The phone page" in `docs/DEVELOPMENT.md`.
 
+Friends who link their apps meet here as well, one meeting place for each link. That is encrypted between the two apps too, and for the same accounts for now. See "Friends" there.
+
 It also notes the player counts in Roblox's public charts every hour, for the graphs on the Trending page: hourly for five weeks, then one a day for two years. Anyone may read those; they say nothing about people.
 
 ## Going online

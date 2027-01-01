@@ -14,6 +14,7 @@ import { openDb } from '../server/db.ts';
 import { openStyles } from '../server/styles.ts';
 import { trends } from '../server/trends.ts';
 import { uploads } from '../server/uploads.ts';
+import { friendLines } from '../server/friends.ts';
 import { phones } from '../server/phone.ts';
 import { digits, line, makeKey, plain, promise, randomText, read, unplain, VERSION, words } from '../server/tunnel.ts';
 
@@ -34,7 +35,7 @@ const site = createServer(async (q, r) => {
 before(async () => {
   if (skip) return; await new Promise<void>((ok) => site.listen(0, '127.0.0.1', ok)); const s = `http://127.0.0.1:${(site.address() as AddressInfo).port}`;
   const free = createServer(); await new Promise<void>((ok) => free.listen(0, '127.0.0.1', ok)); const port = (free.address() as AddressInfo).port; await new Promise((ok) => free.close(ok));
-  const run = ['--config', join(share, 'wrangler.jsonc')], keep = ['--persist-to', join(root, 'state')]; writeFileSync(join(root, 'vars'), `GITHUB_CLIENT_ID=gh\nGITHUB_CLIENT_SECRET=shh\nDISCORD_CLIENT_ID=dc\nDISCORD_CLIENT_SECRET=shh\nGITHUB_SITE=${s}\nGITHUB_API=${s}\nDISCORD_SITE=${s}\nROBLOX=${s}\nADMINS="github:7, discord:42"\n`);
+  const run = ['--config', join(share, 'wrangler.jsonc')], keep = ['--persist-to', join(root, 'state')]; writeFileSync(join(root, 'vars'), `GITHUB_CLIENT_ID=gh\nGITHUB_CLIENT_SECRET=shh\nDISCORD_CLIENT_ID=dc\nDISCORD_CLIENT_SECRET=shh\nGITHUB_SITE=${s}\nGITHUB_API=${s}\nDISCORD_SITE=${s}\nROBLOX=${s}\nADMINS="github:7, discord:42"\nPHONES="discord:161 discord:162"\n`);
   execFileSync(process.execPath, [join(share, '..', 'node_modules', 'vite', 'bin', 'vite.js'), 'build', '--config', 'vite.phone.config.js', '--logLevel', 'error'], { cwd: join(share, '..'), stdio: 'pipe' });
   execFileSync(process.execPath, [wrangler, 'd1', 'migrations', 'apply', 'brick-foreman', '--local', ...run, ...keep], { env, stdio: 'pipe' });
   worker = spawn(process.execPath, [wrangler, 'dev', '--local', '--ip', '127.0.0.1', '--port', String(port), '--env-file', join(root, 'vars'), '--show-interactive-dev-session=false', ...run, ...keep], { env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -208,4 +209,17 @@ test('the phone page lets in only the signed-in owner, and passes on what it can
   w.send('ping'); const seen = [await next(), await next()]; assert.ok(seen.includes('pong') && seen.includes('{"pc":true}'), String(seen)); const s = await makeKey(), e = await makeKey(), me = { s: s.pub, e: e.pub, n: randomText() }; w.send(plain({ v: VERSION, commit: await promise(me), name: 'iPhone' })); const hi = unplain(await bytes()); w.send(plain(me)); const l = await line('phone', { s, e }, hi, (x) => w.send(x as Uint8Array<ArrayBuffer>));
   await until(() => p.info().waiting); await p.code(await digits(me, hi)); assert.equal((read(await l.open(await bytes())) as any).value.linked, true); await l.send(words({ id: 1, ask: 'games' })); assert.deepEqual((read(await l.open(await bytes())) as any).value, { id: 1, ok: { said: 'games' } });
   let closed = 0; w.onclose = (x) => { closed = x.code; }; p.switch(false); await until(() => closed === 4004); p.stop(); db.close(); assert.equal((await fetch(`${P}/api/signout`, { method: 'POST', headers: { Cookie, Origin: 'https://evil.example' } })).status, 403); assert.equal((await fetch(`${P}/api/signout`, { method: 'POST', headers: { Cookie, Origin: at } })).status, 200); assert.equal((await fetch(`${P}/api/me`, { headers: { Cookie } })).status, 401); assert.doesNotMatch(out, /iPhone|games/);
+});
+
+test('two friends link and their apps meet, which nobody else can, and the end of it closes the line', { skip, timeout: 90_000 }, async () => {
+  const ivy = await maker('discord', 161, 'Ivy'), jon = await maker('discord', 162, 'Jon'), kim = await maker('github', 163, 'Kim'), call = (x: typeof ivy, path: string, method = 'GET', b?: object) => x.a.ask(path, { method, ...(b && { body: JSON.stringify(b) }) }).then(async (r) => ({ status: r.status, ...await r.json().catch(() => ({})) as any })), key = (await makeKey()).pub;
+  const [j] = await ivy.up.people('jon'), [k] = await ivy.up.people('kim'); assert.equal((await fetch(`${at}/friends`)).status, 401); assert.equal((await call(kim, '/friends')).status, 403, 'not open to everybody yet'); assert.match((await call(ivy, '/friends', 'POST', { person: k.id, key })).error, /Kim is not part of it/); assert.equal((await call(ivy, '/friends', 'POST', { person: j.id, key: 'x' })).status, 400); assert.equal((await call(ivy, '/friends', 'POST', { person: 99999, key })).status, 404);
+  const dbs = ['ivy', 'jon'].map((n) => openDb(join(root, `${n}-friends.db`))), make = (x: typeof ivy, i: number) => friendLines({ db: dbs[i], may: () => true, ask: x.a.ask, open: (id) => x.a.line(`/friends/${id}/line`), answer: async (_who: unknown, what: string) => ({ said: what, by: i }), keep: () => {}, changed: () => {}, note: () => {}, gone: () => {}, wait: 200 }), one = make(ivy, 0), two = make(jon, 1), until = async (f: () => unknown) => { for (let i = 0; i < 400; i++) { if (await f()) return; await new Promise((ok) => setTimeout(ok, 25)); } assert.fail('never happened'); };
+  try {
+    await one.restore(''); await two.restore(''); await one.invite(j.id, [1]); await assert.rejects(one.invite(j.id, []), /asked Jon already/); await two.look(true); const id = two.info().friends[0].id; assert.deepEqual(two.info().friends.map((f) => [f.name, f.handle, f.way, f.state]), [['Ivy', 'ivy', 'discord', 'asks']]); assert.equal((await call(ivy, `/friends/${id}`, 'POST', { key })).status, 409, 'nobody says yes for the other');
+    const W = `${at.replace('http', 'ws')}/friends/${id}/line`, opens = (headers: Record<string, string>) => new Promise<boolean>((ok) => { const w = new WebSocket(W, { headers } as any); w.onopen = () => { ok(true); w.close(); }; w.onerror = () => ok(false); }); assert.equal(await opens({}), false);
+    await two.accept(id, [1]); await one.look(true); await until(() => one.info().friends[0].here && two.info().friends[0].here); assert.deepEqual(await one.ask(id, 'games'), { said: 'games', by: 1 }); assert.deepEqual(await two.ask(id, 'games'), { said: 'games', by: 0 }); assert.equal(one.info().friends[0].code, two.info().friends[0].code);
+    assert.equal((await call(kim, `/friends/${id}`, 'DELETE')).status, 403); const ada = await maker('discord', 42, 'Ada'); assert.equal((await call(ada, `/friends/${id}`, 'DELETE')).status, 404, 'an admin is not part of it either'); assert.deepEqual((await call(ada, '/friends')).friends, []);
+    await two.remove(id); await until(() => !one.info().friends.some((f) => f.here)); await one.look(true); assert.deepEqual(one.info().friends, []); assert.equal((await call(ivy, `/friends/${id}`, 'DELETE')).status, 404);
+  } finally { one.stop(); two.stop(); for (const d of dbs) d.close(); }
 });

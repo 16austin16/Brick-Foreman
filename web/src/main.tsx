@@ -1,12 +1,13 @@
 import type { Difference } from '../../server/savedata.ts';
 import { Fragment, lazy, StrictMode, Suspense, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Icon, useBar } from './bars.tsx';
+import { Back, Icon, useBar } from './bars.tsx';
 import { useAct } from './act.tsx';
 import { PhoneSection } from './phone.tsx';
+import { FriendsPage } from './friends.tsx';
 import { keyed, KeyLink } from './keylink.tsx';
 import { copyText, Rich } from './rich.tsx';
-import { STEPS as TOUR, stepOf, Tour } from './tour.tsx';
+import { STEPS as TOUR_STEPS, stepIn, Tour } from './tour.tsx';
 import { BackupBar, BackupsSection } from './backups.tsx';
 import { PickBar, Tick, TickAll, usePicks, type Pick, type Picks } from './pick.tsx';
 import { api, glbOf, pic, realApi, setExample, exampleOn, type Part, type TokenRow, type TokenUse, type CreditInfo, type KeyUse, deskOf, type PowerOff, type Release, type Releases, type Updating, type Reminder, sendPicture, num, ROLE, span, STATUS, statusOf, useLoad, useStream, type AgentEvent, type Account, type ClaudeInfo, type ShareInfo, type Game, type Kind, type LiveTask, type Model, type Modeling, type ProgramInfo, type Tool, type Provider, type Settings, type Study, type Style, type SavedModel, type Look, type Progress, type SessionInfo, type Parcel, type Sending, type Shared, type Shares, type PublicPage, type Person, type GameItem, type RobloxPage, type Art, type Owners, type Who, type Ai, type Question, type Review, type ReviewFile, type State, type TrendGame, type Trends, type PlanLimit, type Usage, type UsageRow, type Store, type ForSale, type History, type RulePlan, type SellRow } from './api.ts';
@@ -23,11 +24,10 @@ import { AdminView } from './admin.tsx';
 import './style.css';
 const Viewer = lazy(() => import('./Viewer.tsx')), World = lazy(() => import('./World.tsx')), PLACEMENTS = 'Assets/Placements.json';
 
-type Page = 'chat' | 'agents' | 'review' | 'admin' | 'numbers' | 'library' | 'trends' | 'usage' | 'roblox' | 'settings';
-const PAGES: [Page, string][] = [['chat', 'Orchestrator'], ['agents', 'Agents'], ['review', 'Review'], ['admin', 'Admin'], ['roblox', 'Roblox page'], ['numbers', 'Numbers'], ['library', 'Library'], ['trends', 'Trending'], ['usage', 'Usage'], ['settings', 'Settings']];
+type Page = 'chat' | 'agents' | 'review' | 'admin' | 'numbers' | 'library' | 'friends' | 'trends' | 'usage' | 'roblox' | 'settings';
+const PAGES: [Page, string][] = [['chat', 'Orchestrator'], ['agents', 'Agents'], ['review', 'Review'], ['admin', 'Admin'], ['roblox', 'Roblox page'], ['numbers', 'Numbers'], ['library', 'Library'], ['friends', 'Friends'], ['trends', 'Trending'], ['usage', 'Usage'], ['settings', 'Settings']];
 const readHash = () => { const [p, id, ...rest] = location.hash.slice(1).split('/'); return { page: (PAGES.some(([x]) => x === p) ? p : 'chat') as Page, id: Number(id) || null, name: id || null, item: rest.length ? decodeURIComponent(rest.join('/')) : null }; };
 const goTo = (hash: string) => { location.hash = hash; };
-const Back = ({ to, name }: { to: string; name: string }) => <a className="back" href={`#${to}`} aria-label={`Back to ${name}`}><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M7.5 2 3.5 6l4 4" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" /></svg>{name}</a>;
 const go = (page: Page, id?: number | null) => goTo(id ? `${page}/${id}` : page);
 /** For a jump that comes after waiting: it only happens if the owner is still on the page they clicked on. */
 const goLater = () => { const from = location.hash; return (hash: string) => { if (location.hash === from) goTo(hash); }; };
@@ -68,8 +68,10 @@ function App({ tour, begin, seen, kept }: { tour: OnTour | null; begin: () => vo
   const s = st.data, asks = s?.questions.filter((q) => q.answer === null) ?? [], toReview = s?.tasks.filter((t) => t.status === 'review' && !t.busy) ?? [], working = s?.tasks.filter((t) => t.busy).length ?? 0;
   useEffect(() => { if (tour) return; const n = asks.length + toReview.length; document.title = `${n ? `(${n}) ` : ''}${s?.game.name ?? 'Brick Foreman'}`; });
   const pick = (g: number) => { if (!tour) localStorage.setItem('game', String(g)); setGameId(g); };
-  const badge: Record<Page, ReactNode> = { chat: asks.length ? <b className="badge ask">{asks.length}</b> : null, agents: working ? <b className="badge">{working}</b> : null, review: toReview.length ? <b className="badge ask">{toReview.length}</b> : null, admin: null, library: null, trends: null, usage: null, roblox: null, numbers: null, settings: null };
-  const place = useAct(), bar = useBar('nav'), due = !tour && !!set.data?.setupDone && !set.data.tourSeen, at = tour && TOUR[tour.step];
+  /** Linking with friends is open to these accounts only, for now. */ const linking = !!auth.data?.share.user?.phone;
+  const friends = useLoad<{ friends: { state: string }[] }>(linking ? () => api('/friends') : null, `friends ${linking}`), wants = friends.data?.friends.filter((f) => f.state === 'asks').length; useStream((k, v) => { if (k === 'friends' && linking && !(v && 'copying' in v)) void friends.reload(); });
+  const badge: Record<Page, ReactNode> = { chat: asks.length ? <b className="badge ask">{asks.length}</b> : null, agents: working ? <b className="badge">{working}</b> : null, review: toReview.length ? <b className="badge ask">{toReview.length}</b> : null, admin: null, library: null, friends: wants ? <b className="badge ask">{wants}</b> : null, trends: null, usage: null, roblox: null, numbers: null, settings: null };
+  const place = useAct(), bar = useBar('nav'), TOUR = linking ? TOUR_STEPS : TOUR_STEPS.filter((x) => x.page !== 'friends'), stepOf = (p: string) => stepIn(TOUR, p), due = !tour && !!set.data?.setupDone && !set.data.tourSeen, at = tour && TOUR[tour.step];
   useEffect(() => { if (due && !seen.current) { seen.current = true; begin(); } }, [due]);
   const tourTo = (step: number) => { setCreating(false); tour!.go(step); const { page: p, sub } = TOUR[step]; if (p) goTo(sub ? `${p}/${sub}` : p); };
   // Somebody who clicks on another page during the tour gets the words about that one.
@@ -87,7 +89,7 @@ function App({ tour, begin, seen, kept }: { tour: OnTour | null; begin: () => vo
         {leaving && s && <RemoveGame game={s.game} working={working + (s.leadBusy ? 1 : 0)} close={() => setLeaving(false)} done={() => { setLeaving(false); games.reload(); }} />}
         <button className="quiet" onClick={() => setCreating(true)}>New game</button>
       </div>
-      <nav aria-label="Screens">{PAGES.map(([p, label]) => <a key={p} href={`#${p}`} className={ring(p).trim() || undefined} aria-current={route.page === p ? 'page' : undefined} title={bar.shut ? label : undefined} onClick={() => setCreating(false)}><Icon of={p} /><span>{label}</span>{badge[p]}</a>)}</nav>
+      <nav aria-label="Screens">{PAGES.filter(([p]) => p !== 'friends' || linking).map(([p, label]) => <a key={p} href={`#${p}`} className={ring(p).trim() || undefined} aria-current={route.page === p ? 'page' : undefined} title={bar.shut ? label : undefined} onClick={() => setCreating(false)}><Icon of={p} /><span>{label}</span>{badge[p]}</a>)}</nav>
       <div className={`side-foot${ring('studio')}`}>{s && <><OpenGame key={id} id={id!} place={place} noMap={() => setOnline(true)}><StudioLine id={id!} s={studio.data} there={builtOnline(s.game)} online={() => setOnline(true)} /></OpenGame>{place.note}</>}<UsageRing accounts={auth.data} lead={!tour && s?.leadOn || set.data.ai.orchestrator} /></div>
     </header>
     <main>
@@ -96,6 +98,7 @@ function App({ tour, begin, seen, kept }: { tour: OnTour | null; begin: () => vo
       {(games.error || st.error) && <p className="error pad">{games.error || st.error}</p>}
       {!creating && route.page === 'trends' ? <TrendsPage onUse={(t) => { setDraft(t); go('chat'); }} />
         : !creating && route.page === 'library' ? <LibraryPage page={route.name} item={route.item} s={s} online={!auth.data || auth.data.share.online} />
+        : !creating && route.page === 'friends' && linking ? <FriendsPage id={route.id} rest={route.item} games={games.data ?? []} Find={FindFriend} ask={(t) => { setDraft(draft.trim() ? `${draft}\n${t}` : t); go('chat'); }} />
         : !creating && route.page === 'usage' ? <UsagePage games={games.data ?? []} accounts={auth.data} />
         : !creating && route.page === 'settings' ? <SettingsPage page={route.name} set={set.data} accounts={auth.data} studio={studio.data} tour={begin} />
         : creating || (games.data && !games.data.length) ? <StartGame first={!games.data?.length} start={games.data?.length ? '' : draft} onDone={(g) => { setCreating(false); if (g) { setDraft(''); games.reload(); pick(g.id); go('chat'); } }} />
@@ -106,7 +109,7 @@ function App({ tour, begin, seen, kept }: { tour: OnTour | null; begin: () => vo
         : route.page === 'numbers' ? <NumbersPageView key={id} id={id!} ask={(t) => { setDraft(draft.trim() ? `${draft}\n${t}` : t); go('chat'); }} />
         : route.page === 'agents' ? <Agents s={s} asks={asks} openId={route.id} />
         : <ReviewPage key={id} s={s} queue={toReview} openId={route.id} />}
-    </main>{bar.edge}{tour && <Tour step={tour.step} go={tourTo} end={tour.end} />}
+    </main>{bar.edge}{tour && <Tour steps={TOUR} step={tour.step} go={tourTo} end={tour.end} />}
   </div>;
 }
 

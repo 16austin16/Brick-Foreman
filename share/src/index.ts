@@ -7,10 +7,12 @@
 import { browse, openFile, people, Refused, shares } from './shares.ts';
 import { collect, trends } from './trends.ts';
 import { mayPhone, room } from './phone.ts';
+import { friends } from './links.ts';
 export { Room } from './phone.ts';
+export { Pair } from './links.ts';
 
 export interface Env {
-  DB: D1Database; PENDING: R2Bucket; MODELS: R2Bucket; ROOMS: DurableObjectNamespace; ASSETS: Fetcher; ADMINS?: string; /** More accounts that may use the phone page, written like ADMINS. */ PHONES?: string;
+  DB: D1Database; PENDING: R2Bucket; MODELS: R2Bucket; ROOMS: DurableObjectNamespace; PAIRS: DurableObjectNamespace; ASSETS: Fetcher; ADMINS?: string; /** More accounts that may use the phone page, written like ADMINS. */ PHONES?: string;
   GITHUB_CLIENT_ID?: string; GITHUB_CLIENT_SECRET?: string; DISCORD_CLIENT_ID?: string; DISCORD_CLIENT_SECRET?: string;
   /** Stand-ins for the real sites, for tests on this PC only. */
   GITHUB_SITE?: string; GITHUB_API?: string; DISCORD_SITE?: string; ROBLOX?: string;
@@ -162,6 +164,7 @@ export default {
         const u = await signedIn(env, req); if (!u) return json({ error: 'Sign in first' }, 401);
         const v = url.pathname.startsWith('/shares') ? await shares(env, req, url, u, shown(env, u).admin) : await people(env, req, url, u); return v instanceof Response ? v : json(v);
       }
+      if (/^\/friends(\/|$)/.test(url.pathname)) { const u = await signedIn(env, req); if (!u) return json({ error: 'Sign in first' }, 401); const v = await friends(env, req, url, u); return v instanceof Response ? v : json(v); }
       if (at === 'POST /signout') { const hash = await pass(req); if (hash) await env.DB.prepare('DELETE FROM sessions WHERE hash=?').bind(hash).run(); return json({}); }
       return json({ error: 'Not found' }, 404);
     } catch (e: any) { if (e instanceof Refused) return json({ error: e.message }, e.status); console.error(e.stack ?? e); return json({ error: 'Something went wrong' }, 500); }

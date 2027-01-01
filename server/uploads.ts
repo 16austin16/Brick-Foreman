@@ -1,6 +1,6 @@
 // Sharing something from the library, and an admin's look at what others shared. The service's side is share/src/shares.ts.
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import type { Models } from './models.ts';
 import type { ShareUser } from './share.ts';
@@ -18,6 +18,8 @@ interface Ask { (path: string, o?: RequestInit, pass?: string, patience?: number
 
 const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex');
 const picture = (b: Buffer) => b.subarray(1, 4).toString('latin1') === 'PNG' ? 'png' : b[0] === 0xff && b[1] === 0xd8 ? 'jpg' : null;
+/** The same of a file on this PC, reading no more of it than that takes. */
+export function texturesOf(path: string): string[] { const f = openSync(path, 'r'); try { const head = Buffer.alloc(20); readSync(f, head, 0, 20, 0); const n = head.readUInt32LE(12); if (head.toString('latin1', 0, 4) !== 'glTF' || n > 64e6) throw new Error('The model\'s file is damaged'); const all = Buffer.alloc(20 + n); readSync(f, all, 0, 20 + n, 0); return textures(all); } finally { closeSync(f); } }
 /** The pictures a .glb needs beside it. */
 function textures(glb: Buffer): string[] {
   if (glb.toString('latin1', 0, 4) !== 'glTF' || glb.length < 20) throw new Error('The model\'s file is damaged');

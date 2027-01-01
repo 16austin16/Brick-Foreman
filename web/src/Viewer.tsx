@@ -4,10 +4,13 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
+/** For a model made by somebody else: says where a picture beside it is, and nothing else is ever fetched for it. */
+export type Beside = (name: string) => string | null;
 /** 3D view of a .glb: drag to turn, wheel or two fingers to zoom. It comes from an address, or is there already as data. The figure is the height of a Roblox player, for scale. */
-export default function Viewer({ url = '', data }: { url?: string; data?: ArrayBuffer }) {
+export default function Viewer({ url = '', data, beside }: { url?: string; data?: ArrayBuffer; beside?: Beside }) {
   const box = useRef<HTMLDivElement>(null), wireRef = useRef<(on: boolean) => void>(() => {}), manRef = useRef<(on: boolean) => void>(() => {});
   const [state, setState] = useState<'loading' | 'ok' | string>('loading'), [wire, setWire] = useState(false), [man, setMan] = useState(true), [size, setSize] = useState('');
+  const besideRef = useRef(beside); besideRef.current = beside;
   useEffect(() => {
     const el = box.current!; setState('loading'); setWire(false);
     let dead = false, stale = true;
@@ -21,7 +24,8 @@ export default function Viewer({ url = '', data }: { url?: string; data?: ArrayB
     const draw = () => { if (ctl.update() || stale) { stale = false; r.render(scene, cam); } }; // only when something moved
     const fit = new ResizeObserver(() => { const w = el.clientWidth, h = el.clientHeight; if (!w || !h) return; r.setSize(w, h); cam.aspect = w / h; cam.updateProjectionMatrix(); stale = true; draw(); });
     fit.observe(el);
-    const loader = new GLTFLoader(), failed = (e: any) => { if (!dead) setState(`The model could not be shown: ${e?.message ?? 'unknown error'}`); }, done = (g: { scene: THREE.Group }) => {
+    const manager = new THREE.LoadingManager(), near = besideRef.current; if (near) { const base = THREE.LoaderUtils.extractUrlBase(url); manager.setURLModifier((u) => { if (u === url || /^(data|blob):/.test(u)) return u; let name = ''; try { name = u.startsWith(base) ? decodeURIComponent(u.slice(base.length)) : ''; } catch { /* not a name */ } return (/^[\w -][\w .-]*\.(png|jpe?g)$/i.test(name) && near(name)) || 'data:,'; }); }
+    const loader = new GLTFLoader(manager), failed = (e: any) => { if (!dead) setState(`The model could not be shown: ${e?.message ?? 'unknown error'}`); }, done = (g: { scene: THREE.Group }) => {
       if (dead) return;
       const m = g.scene; scene.add(m);
       m.traverse((o) => { if ((o as THREE.Mesh).isMesh) { o.castShadow = o.receiveShadow = true; } });

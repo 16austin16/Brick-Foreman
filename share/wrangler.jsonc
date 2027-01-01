@@ -13,10 +13,10 @@
     { "binding": "PENDING", "bucket_name": "brick-foreman-pending" },
     { "binding": "MODELS", "bucket_name": "brick-foreman-models" }
   ],
-  // The phone page: what "npm run deploy" builds from web/phone, and the rooms where a phone and a PC meet.
+  // The phone page: what "npm run deploy" builds from web/phone, and the rooms where a phone and a PC, or the apps of two friends, meet.
   "assets": { "directory": "public", "binding": "ASSETS", "run_worker_first": true },
-  "durable_objects": { "bindings": [{ "name": "ROOMS", "class_name": "Room" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }]
+  "durable_objects": { "bindings": [{ "name": "ROOMS", "class_name": "Room" }, { "name": "PAIRS", "class_name": "Pair" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }, { "tag": "v2", "new_sqlite_classes": ["Pair"] }]
   // ADMINS: who may approve uploads, by account number, like "github:123, discord:456". Names can be changed and taken over, numbers cannot.
   // PHONES: more accounts that may use the phone page, written the same way. Admins always may.
   // They and these are secrets, set with "npx wrangler secret put NAME": GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET, DISCORD_CLIENT_ID, DISCORD_CLIENT_SECRET

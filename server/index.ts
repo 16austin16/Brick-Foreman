@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { shareAccount } from './share.ts';
 import { uploads } from './uploads.ts';
+import { once } from 'node:events';
 import { createReadStream, existsSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -37,6 +38,9 @@ import { adminControls } from './admin.ts';
 import { gameFeedback } from './feedback.ts';
 import { phones, type Waiting } from './phone.ts';
 import { phoneApp, type PhoneApp } from './phoneapp.ts';
+import { friendLines } from './friends.ts';
+import { friendApp } from './friendapp.ts';
+import { friendCopies } from './friendcopy.ts';
 import { releases } from './releases.ts';
 import { powerOff } from './poweroff.ts';
 import { updating } from './updating.ts';
@@ -68,7 +72,7 @@ const remind = reminders({ db, say: (id, text) => engine.tell(id, text), show: (
 const controls = adminControls({ db, folder: (id) => engine.game(id).path, publish: (id, topic, message) => onRoblox.broadcast(id, topic, message), player: (name) => onRoblox.player(name), changed: () => send('admin', {}) });
 const forge = vertexForge(cfg.vertexForge.port, () => made3d.mcpServer());
 const forgeUpdates = forgeNews({ db, port: cfg.vertexForge.port, server: () => made3d.mcpServer(), used: () => engine.settings.get().modeling === 'vertex-forge', ask: (p) => forge.update(p), open: () => made3d.openForge(), busy: () => engine.inForge().map((t) => t.title), changed: () => send('programs', {}), tell: (u) => engine.forgeUpdate(u) });
-const engine = new Engine({ key: () => accounts.claude.keyUse(), forge: forgeUpdates, friends: cfg.shareUrl ? { list: async () => { const l = await shared.list(); if (!l.signedIn) throw new Error('The owner is not signed in for sharing. They can do that under Settings > Accounts.'); return l.withMe; }, keep: async (id) => { const at = await shared.keep(id); send('shares', {}); return at; } } : undefined, remind, controls, standby, paint: codexPainter(() => codexProgram(cfg.dataDir), () => codexEnv(cfg.dataDir)), cfg, db, desk, draw, trailer, photos: photoSearch(), plan: async (p) => (await planLimits(p))?.list ?? null, store: (id, fresh) => onRoblox.store(id, fresh), page: { read: (id) => onRoblox.page(id), picture: (id, url) => onRoblox.picture(id, url), planned: (id) => planned.get(id) }, online: (id, patience) => onRoblox.copy(id, patience), sell: (id, x) => onRoblox.sell(id, x), numbers: (id) => onRoblox.numbers(id), saved: (id, what) => onRoblox.read(id, what), feedback: { at: (id) => feedback.at(id), look: (id) => feedback.look(id) }, entry: (id, what) => onRoblox.entry(id, what, true), save: (id, what, was, value) => onRoblox.write(id, what, was, value), sellIcon: (id, name) => onRoblox.addMade(id, name, true), runner: claudeRunner((withKey) => accounts.claude.program(withKey)), codex: codexRunner(() => codexProgram(cfg.dataDir), () => codexEnv(cfg.dataDir)), trends: charts, vf: forge, vfServer: () => made3d.mcpServer(), get tests() { return studioSync.tests; }, blender: (keep) => { const exe = made3d.blender(); if (!exe) throw new Error('Blender was not found. Get it or choose its folder in Settings, then press Resume.'); return openBlender(exe, join(cfg.dataDir, 'tools'), keep); }, get rojo() { return made3d.rojo(); },
+const engine = new Engine({ linked: { dir: join(cfg.dataDir, 'friends'), any: () => friends.info().friends.some((f) => f.state === 'linked'), list: () => { void friends.look().catch(() => {}); return Promise.all(friends.info().friends.filter((f) => f.state === 'linked').map(async (f) => { let problem = f.problem, games: Awaited<ReturnType<typeof copies.games>> = []; if (f.here) try { games = await copies.games(f.id); } catch (e: any) { problem = e.message; } return { friend: f.id, name: f.name, here: f.here && !problem, problem, games }; })); }, look: async (friend, game) => { const [work, assets] = await Promise.all([copies.look(friend, 'game', { game }), copies.assets(friend, game)]); return { work, assets }; }, code: (friend, game) => copies.code(friend, game), take: (friend, game, item) => copies.take(friend, game, item) }, key: () => accounts.claude.keyUse(), forge: forgeUpdates, friends: cfg.shareUrl ? { list: async () => { const l = await shared.list(); if (!l.signedIn) throw new Error('The owner is not signed in for sharing. They can do that under Settings > Accounts.'); return l.withMe; }, keep: async (id) => { const at = await shared.keep(id); send('shares', {}); return at; } } : undefined, remind, controls, standby, paint: codexPainter(() => codexProgram(cfg.dataDir), () => codexEnv(cfg.dataDir)), cfg, db, desk, draw, trailer, photos: photoSearch(), plan: async (p) => (await planLimits(p))?.list ?? null, store: (id, fresh) => onRoblox.store(id, fresh), page: { read: (id) => onRoblox.page(id), picture: (id, url) => onRoblox.picture(id, url), planned: (id) => planned.get(id) }, online: (id, patience) => onRoblox.copy(id, patience), sell: (id, x) => onRoblox.sell(id, x), numbers: (id) => onRoblox.numbers(id), saved: (id, what) => onRoblox.read(id, what), feedback: { at: (id) => feedback.at(id), look: (id) => feedback.look(id) }, entry: (id, what) => onRoblox.entry(id, what, true), save: (id, what, was, value) => onRoblox.write(id, what, was, value), sellIcon: (id, name) => onRoblox.addMade(id, name, true), runner: claudeRunner((withKey) => accounts.claude.program(withKey)), codex: codexRunner(() => codexProgram(cfg.dataDir), () => codexEnv(cfg.dataDir)), trends: charts, vf: forge, vfServer: () => made3d.mcpServer(), get tests() { return studioSync.tests; }, blender: (keep) => { const exe = made3d.blender(); if (!exe) throw new Error('Blender was not found. Get it or choose its folder in Settings, then press Resume.'); return openBlender(exe, join(cfg.dataDir, 'tools'), keep); }, get rojo() { return made3d.rojo(); },
   models: () => ({ claude: accounts.claude.info().state === 'in' ? claudeList : [], codex: accounts.codex.info().state === 'in' ? codexList : [] }) });
 
 const notes = gameNotes({ db, folder: (id) => engine.game(id).path, entry: (id, what, change) => onRoblox.entry(id, what, change), write: (id, what, was, value) => onRoblox.write(id, what, was, value), me: () => onRoblox.me(), tell: (id, text) => engine.chat(id, text) });
@@ -131,13 +135,14 @@ process.on('message', async (m: any) => {
   if (m?.update) return update.start();
   if (m?.newer !== undefined) { newer = m.newer && { next: String(m.newer.next), local: m.newer.local === true }; return tellApp(); }
   if (m?.which === 'phone') return void (typeof m.savedKey === 'string' && await phone.restore(m.savedKey));
+  if (m?.which === 'friends') return void (typeof m.savedKey === 'string' && await friends.restore(m.savedKey));
   if (m?.which === 'share') return void (typeof m.savedKey === 'string' && await sharing.restore(m.savedKey));
   const to = m?.which === 'roblox' ? onRoblox : accounts.claude;
   if (typeof m?.savedKey === 'string') try { await to.restore(m.savedKey); } finally { if (m.which === 'roblox') keyThere(); }
   else if (typeof m?.newKey === 'string') process.send?.({ keyAnswer: m.id, error: await to.use(m.newKey).catch((e) => String(e.message)) });
   else if (m?.forgetKey) await to.forget();
 });
-const sharing = shareAccount({ url: cfg.shareUrl, keep: (saved) => { process.send?.({ keep: 'share', saved }); }, changed: () => { send('auth', {}); send('shares', {}); phone.check(); } });
+const sharing = shareAccount({ url: cfg.shareUrl, keep: (saved) => { process.send?.({ keep: 'share', saved }); }, changed: () => { send('auth', {}); send('shares', {}); phone.check(); friends.check(); } });
 /** Whether the owner has the app in front of them right now. Without an answer: no. */
 const fronts = new Map<number, (on: boolean) => void>(), atPc = () => new Promise<boolean>((ok) => { if (!process.send) return ok(false); const id = Date.now(), done = (on: boolean) => { fronts.delete(id); ok(on); }; fronts.set(id, done); setTimeout(() => done(false), 1000).unref(); process.send({ front: id }); });
 /** What waits for the owner. A job that was sent back counts as new when it comes again, and not when the app only puts its version on top of newer work. */
@@ -146,6 +151,9 @@ const waitsNow = (): Waiting[] => [...db.all<any>('SELECT q.id, q.question text,
 /** The owner's phone. It hears what changed, about once a second. */
 const phone = phones({ db, url: () => `${sharing.url}/brickforeman`, may: () => !!sharing.info().user?.phone, open: () => sharing.line(), ask: phoneApp({ db, engine, dataDir: cfg.dataDir, plans: plansForPhone, numbers: (id) => onRoblox.numbers(id), roblox: { page: (id) => onRoblox.page(id), store: (id) => onRoblox.store(id), picture: (id, url) => onRoblox.picture(id, url), plan: (id) => planned.get(id) },
   app: { info: () => appNow(), update: () => updateNow(), cancel: () => update.cancel(), hurry: () => update.hurry() }, feedback: (id) => feedback.look(id), charts, libraryDir: cfg.libraryDir, model: (id) => [...claudeList, ...codexList].find((m) => m.id === id)?.name ?? id }), keep: (saved) => { process.send?.({ keep: 'phone', saved }); }, changed: () => send('phone', {}), note: (title, body) => process.send?.({ note: { title, body } }), waiting: waitsNow, atPc });
+/** Friends who linked their apps. They only look, and only at the games the owner ticked for them. */
+const friends = friendLines({ db, may: () => !!sharing.info().user?.phone, ask: sharing.ask, open: (id) => sharing.line(`/friends/${id}/line`), answer: friendApp({ db, engine, dataDir: cfg.dataDir, libraryDir: cfg.libraryDir }), keep: (saved) => { process.send?.({ keep: 'friends', saved }); }, changed: () => send('friends', {}), note: (title, body) => process.send?.({ note: { title, body } }), gone: (id) => copies.forget(id) });
+const copies = friendCopies({ friends, models: engine.models, dir: join(cfg.dataDir, 'friends'), changed: () => send('friends', { copying: copies.copying() }) });
 phone.look();
 let looks: NodeJS.Timeout | null = null; for (const kind of ['change', 'event']) engine.on(kind, () => { looks ??= setTimeout(() => { looks = null; if (!closing) phone.look(); }, 2000).unref(); });
 const toPhone = new Map<string, NodeJS.Timeout>(), tellPhone = (game: number, what: 'changed' | 'writing', after: number) => { const k = `${what} ${game}`; if (!phone.any() || toPhone.has(k)) return; toPhone.set(k, setTimeout(() => { toPhone.delete(k); phone.tell(what === 'changed' ? { changed: game } : { writing: game, text: engine.leadSays(game).slice(-6000) }); }, after)); };
@@ -170,7 +178,7 @@ async function updateNow() {
   for (let i = 0; i < 100 && !update.info().on; i++) await new Promise((r) => setTimeout(r, 200)); if (!update.info().on) throw new UserError('The update did not start. Look at Brick Foreman on your PC.');
 }
 /** The desktop app asks for this before it installs an update, and closes when it hears that nobody works any more. */
-const update = updating({ engine, other: () => imports.busy() ? 'the import of a game' : onRoblox.busy() || planned.busy() ? 'something on its way to Roblox' : shared.busy() ? 'something you are sharing' : backup.busy() ? 'a backup' : '', close: () => process.send?.({ updateNow: true }), changed: () => { send('updating', {}); if (update.info().closing) phone.tell({ app: appNow() }); else tellApp(); } }); // the connection ends a moment after the last one
+const update = updating({ engine, other: () => imports.busy() ? 'the import of a game' : onRoblox.busy() || planned.busy() ? 'something on its way to Roblox' : shared.busy() ? 'something you are sharing' : copies.copying() ? 'a model from a friend' : backup.busy() ? 'a backup' : '', close: () => process.send?.({ updateNow: true }), changed: () => { send('updating', {}); if (update.info().closing) phone.tell({ app: appNow() }); else tellApp(); } }); // the connection ends a moment after the last one
 const imports = importing({ db, dataDir: cfg.dataDir, get rojo() { return made3d.rojo(); }, root: ROOT, changed: () => send('import', {}), added: (id) => engine.imported(id), said: async (id) => { const c = lastSaid(id); return c.length ? c : await codexSaid(id) ?? []; }, hide: tmpdir(),
   sessions: async () => { const [a, b] = await Promise.allSettled([import('@anthropic-ai/claude-agent-sdk').then((x) => x.listSessions()), codexSessions()]); if (a.status === 'rejected' && b.status === 'rejected') throw a.reason; return [...(a.status === 'fulfilled' ? a.value : []), ...(b.status === 'fulfilled' ? b.value : [])]; } });
 const limits: Partial<Record<Provider, { at: number; answer: Promise<PlanLimit[] | null> }>> = {};
@@ -268,6 +276,26 @@ const routes: [string, RegExp, Handler][] = [
   ['POST', /^\/api\/agents\/pause$/, async (q) => { if ((await body(q)).on === true) engine.easeOff(undefined, true); else engine.goOn(true); return engine.allPaused() ?? {}; }],
   ['GET', /^\/api\/updating$/, () => update.info()],
   ['POST', /^\/api\/updating$/, async (q) => { const b = await body(q); if (b.wait === false) update.hurry(); else if (b.cancel === true) update.cancel(); return update.info(); }],
+  ['GET', /^\/api\/friends$/, async () => { await friends.look().catch(() => {}); return { ...friends.info(), copying: copies.copying() }; }],
+  ['POST', /^\/api\/friends$/, async (q) => { const b = await body(q); if (!Number.isInteger(b.person)) throw new UserError('Choose a person first'); await wrapAsync(() => friends.invite(b.person, b.games)); return {}; }],
+  ['POST', /^\/api\/friends\/(\d+)\/(accept|sees|remove|take)$/, async (q, _r, id, url) => {
+    const b = await body(q), what = url.pathname.split('/').pop()!;
+    return wrapAsync(async () => {
+      if (what === 'accept') await friends.accept(id, b.games); else if (what === 'sees') friends.allow(id, b.games, b.chat === true); else if (what === 'remove') await friends.remove(id);
+      else if (what === 'take') return { saved: await copies.take(id, Number(b.game), text(b.item)).finally(() => send('library', {})) };
+      return {};
+    });
+  }],
+  ['GET', /^\/api\/friends\/(\d+)\/look$/, (_q, _r, id, url) => wrapAsync<unknown>(() => {
+    const q = url.searchParams, what = q.get('what') ?? '', n = (k: string) => q.has(k) ? Number(q.get(k)) : undefined; if (what === 'games') return copies.games(id); if (what === 'assets') return copies.assets(id, n('game')!);
+    if (!['game', 'task', 'review', 'diff', 'sounds'].includes(what)) throw new Error('Unknown question'); return copies.look(id, what as 'game', { game: n('game'), task: n('task'), review: n('review'), path: q.get('path') ?? undefined });
+  })],
+  // A picture, video, sound or model out of a friend's game, straight from their PC.
+  ['GET', /^\/api\/friends\/(\d+)\/file$/, async (_q, res, id, url) => {
+    const path = url.searchParams.get('path') ?? '', type = ['.png', '.jpg', '.jpeg', '.webp', '.mp4', '.wav', '.glb'].includes(extname(path).toLowerCase()) && TYPES[extname(path).toLowerCase().replace('.jpeg', '.jpg')]; if (!type) throw new UserError('This cannot be opened');
+    let n = 0; const parts = friends.file(id, path), first = await wrapAsync(() => parts.next()); res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'private, max-age=3600' });
+    try { for (let v = first; !v.done; v = await parts.next()) { n += v.value.length; if (n > 100e6 || res.destroyed) break; if (!res.write(v.value)) await Promise.race([once(res, 'drain'), once(res, 'close')]); } res.end(); } catch { res.destroy(); }
+  }],
   ['GET', /^\/api\/phone$/, () => phone.info()],
   ['POST', /^\/api\/phone\/(switch|link|cancel|code|remove)$/, async (q, _r, _i, url) => { const b = await body(q), what = url.pathname.split('/').pop(); await wrapAsync(async () => what === 'switch' ? phone.switch(b.on === true) : what === 'link' ? phone.link() : what === 'cancel' ? phone.cancel() : what === 'code' ? phone.code(text(b.code)) : phone.remove(text(b.id))); return phone.info(); }],
   ['GET', /^\/api\/reminders$/, () => remind.all()],
@@ -418,6 +446,6 @@ server.listen(cfg.port, '127.0.0.1', () => {
   engine.oldDrawings(); engine.oldDrawn(); engine.oldVideos(); engine.wake(); void Promise.race([robloxKey, new Promise((r) => setTimeout(r, 20_000).unref())]).then(() => { if (!closing) planned.start(); }); remind.start(); backup.start(); forgeUpdates.start(); void studioSync.start(); void studioSync.lookBack(); engine.goOn(); engine.tick(); accounts.claude.check(); accounts.codex.check(); if (!process.send) { void sharing.check(); void phone.restore(''); }
 });
 let closing = false;
-const close = () => { if (closing) return; closing = true; phone.stop(); planned.stop(); remind.stop(); tokenUse.stop(); backup.stop(); forgeUpdates.stop(); sharing.stop(); accounts.claude.stop(); ahead.stop(); studioSync.stop(); engine.shutdown(); const t0 = Date.now(); setInterval(() => { if (engine.idle() || Date.now() - t0 > 6000) process.exit(0); }, 100); };
+const close = () => { if (closing) return; closing = true; phone.stop(); friends.stop(); planned.stop(); remind.stop(); tokenUse.stop(); backup.stop(); forgeUpdates.stop(); sharing.stop(); accounts.claude.stop(); ahead.stop(); studioSync.stop(); engine.shutdown(); const t0 = Date.now(); setInterval(() => { if (engine.idle() || Date.now() - t0 > 6000) process.exit(0); }, 100); };
 for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(s, close);
 process.on('disconnect', close); // the desktop window closed, or crashed

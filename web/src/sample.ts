@@ -1,6 +1,8 @@
 // The example game that fills the pages during the tour. Nothing of it reaches the app: answer() takes the place of every request, and changes are refused.
 import type { AdminPage } from '../../server/admin.ts';
 import type { FeedbackPage } from '../../server/feedback.ts';
+import type { FriendAssets, FriendGame, FriendTask, FriendWork } from '../../server/friendapp.ts';
+import type { FriendsInfo } from '../../server/friends.ts';
 import type { NotesPage } from '../../server/notes.ts';
 import type { Line, LineId } from '../../server/numbers.ts';
 import type { NumbersPage } from '../../server/roblox.ts';
@@ -105,7 +107,14 @@ export function example(): Example {
   const trends: Trends = { fetched: ago(9 * MIN), comparedTo: ago(DAY), charts: [{ id: 'top-trending', name: 'Top trending', about: 'Example games. After the tour you see the real charts from Roblox here.', games: popular }] };
   const history = (query: string): History => { const q = new URLSearchParams(query), step = Number(q.get('step')) || 4, count = Math.floor((Number(q.get('hours')) || 168) / step), last = Math.floor(now / HOUR), hours = Array.from({ length: count + 1 }, (_, i) => last - (count - i) * step); return { since: hours[0], hours, online: true, players: Object.fromEntries(popular.map((g) => [g.universeId, hours.map((h, i) => Math.round((g.before! + (g.players - g.before!) * i / count) * (1 + 0.18 * Math.sin(h * Math.PI / 12))))])) }; };
   const players = [{ name: 'NewPlayer', about: 'Has never played before.' }, { name: 'RichPlayer', about: 'Owns every truck and 50,000 coins.' }];
+  // A friend with a game of their own, so the Friends page has somebody in it.
+  const friends: FriendsInfo & { copying: null } = { may: true, error: '', copying: null, friends: [{ id: 1, name: 'Robin', handle: 'robin', way: 'discord', state: 'linked', here: true, games: [ID], chat: false, code: '48213 90577 16402 73391 05826', problem: '' }] };
+  const theirs = (id: number, title: string, agent: string, status: LiveTask['status'], line: string, more: Partial<FriendWork['tasks'][number]> = {}): FriendWork['tasks'][number] => ({ id, title, agent, status, busy: status === 'running', since: status === 'running' ? ago(6 * MIN) : null, worked: 11 * MIN, line, error: null, shot: null, review: null, ...more });
+  const robin: FriendWork = { id: 1, name: 'Night Market', now, line: null, busy: false, messages: null, settled: ['The market opens at sunset and closes at sunrise.'], tasks: [theirs(1, 'Lantern that swings in the wind', 'Modeler', 'running', 'Bending the paper of the lantern', { shot: '/shots/lamp.webp' }), theirs(2, 'Stalls close when it rains', 'Scripter', 'review', 'Ready for review', { review: 2 }), theirs(3, 'Noodle stall', 'Modeler', 'approved', 'Approved', { shot: '/shots/table.webp' })] };
+  const robinTask: FriendTask = { brief: 'When it starts to rain, every stall pulls its roof down and stops selling until it is dry again.', review: null, events: [{ id: 1, kind: 'text', text: 'I read how the weather works first.', image: null, pictures: [], created: ago(9 * MIN) }, { id: 2, kind: 'tool', text: 'Playing the game in Studio', image: null, pictures: [], created: ago(5 * MIN) }] };
+  const robinHas: FriendAssets = { problem: '', sounds: [], models: [['Street lantern', 'Hangs between two stalls and glows at night.', lamp], ['Noodle stall table', 'Seats four, with a cloth on it.', table], ['Flower stand', 'Three rows of flowers.', flowers]].map(([name, about, p], i) => ({ id: `model-${i + 1}`, name, about, guide: '', tags: ['market'], pictures: [`/shots/${p.split('/').at(-1)}`], glb: '/model/1/truck/truck.glb', size: 1.2e6, bytes: 3.4e6, editable: true, file: name.replaceAll(' ', '') })) };
   const of: Record<string, (query: string) => unknown> = {
+    '/friends': () => friends, '/friends/1/look': (query) => ({ games: [{ id: 1, name: 'Night Market', working: 1, ready: 1 }] satisfies FriendGame[], game: robin, task: robinTask, assets: robinHas } as Record<string, unknown>)[new URLSearchParams(query).get('what') ?? ''] ?? [],
     '/games': () => [game], '/game-icons': () => ({ [ID]: icon }), '/reminders': () => [reminder], '/trends': () => trends, '/trends/history': (query) => history(query), '/usage': () => usage, '/usage/tokens': () => tokens, '/usage/credit': () => credit, '/styles': () => ({ models: [model('table', 'Picnic table', 'A wooden table with benches and a parasol.'), model('lamp', 'Street lamp', 'Lights the sidewalk at night.')], styles: [style], studies: [] }),
     // Whether syncing is on is shown as it is. The rest is about the owner's own games.
     '/studio': async () => ({ ...await realApi<object>('/studio'), connected: [], testData: [], uploading: null, wrong: [] }),

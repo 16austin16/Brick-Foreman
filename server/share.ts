@@ -27,7 +27,7 @@ export function shareAccount(d: { url: string; /** Keeps the pass for next time;
   }
   return {
     /** The way to the owner's phone goes over the same service. */
-    url, line: () => new WebSocket(`${url.replace(/^http/, 'ws')}/pc`, { headers: { Authorization: `Bearer ${token}` } } as any),
+    url, line: (at = '/pc') => new WebSocket(`${url.replace(/^http/, 'ws')}${at}`, { headers: { Authorization: `Bearer ${token}` } } as any),
     info: (): ShareInfo => ({ online: !!url, ready: !!url && (ways.length > 0 || !!user), ways, state: waiting ? 'waiting' : user ? 'in' : 'out', user, error }),
     check,
     async restore(saved: string) { try { const s = JSON.parse(saved); if (typeof s.token === 'string' && s.user) { token = s.token; user = s.user; } } catch { /* none */ } await check(); },

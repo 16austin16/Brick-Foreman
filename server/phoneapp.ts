@@ -17,7 +17,7 @@ import type { Numbers } from './numbers.ts';
 
 const MESSAGES = 40, EVENTS = 80, MODEL = 40e6, CODE = 120_000, OLD_TASKS = 15, BIGGEST = 60e6, LONG = 12_000;
 /** Cards whose answer stays on this PC. Every other card with an action is answered there. */
-const FROM_PHONE = ['maxAgents', 'addModel', 'addShared', 'notes', 'read', 'label'];
+const FROM_PHONE = ['maxAgents', 'addModel', 'addShared', 'addFriend', 'notes', 'read', 'label'];
 export const onlyOnPc = (q: Pick<Question, 'action'>) => !!q.action && Object.keys(JSON.parse(q.action)).some((k) => !FROM_PHONE.includes(k));
 
 export interface PhoneCard { id: number; from: string; question: string; options: { label: string; detail?: string }[]; /** Notes that would be changed. */ notes?: { path: string; find: string; replace: string }[]; pc: boolean }
@@ -102,7 +102,7 @@ export function phoneApp(d: { db: Db; engine: Engine; dataDir: string; /** How f
       if (lib) { const dir = mine(d.libraryDir), x = saved(lib[1] as 'models', lib[2]), full = join(dir, lib[1], lib[2], 'pictures', lib[3]); if (!PIC.test(lib[3]) || !x.pictures.includes(lib[3]) || !existsSync(full)) throw new UserError('This picture is not there any more'); return limited(createReadStream(full, { highWaterMark: 128 * 1024 })); }
       const at = path.match(/^\/(?:shots|pasted\/(\d+))\/([\w-][\w.-]*)$/), of = path.match(/^\/review\/(\d+)\/(.+)$/);
       if (wav) { const full = join(d.dataDir, 'sounds', wav[1]); if (!existsSync(full)) throw new UserError('This sound is not there any more'); return limited(createReadStream(full, { highWaterMark: 128 * 1024 })); }
-      if (of) { if (!PIC.test(of[2]) && !full3d.test(of[2])) throw new UserError('Only pictures and models can be opened here'); const { r } = reviewOf(Number(of[1])); if (full3d.test(of[2]) && await engine.reviewSize(r.id, of[2]).catch(() => 0) > MODEL) throw new UserError('This model is too big for the phone. Look at it on your PC.'); const p = engine.reviewBlob(r.id, of[2]); p.stderr.resume(); return limited(p.stdout); }
+      if (of) { if (!PIC.test(of[2]) && !full3d.test(of[2])) throw new UserError('Only pictures and models can be opened here'); const { r } = reviewOf(Number(of[1])); if (full3d.test(of[2]) && await engine.reviewSize(r.id, of[2]).catch(() => 0) > MODEL) throw new UserError('This model is too big for the phone. Look at it on your PC.'); const p = engine.reviewBlob(r.id, of[2]); p.on('error', () => p.stdout.destroy(new UserError('This picture is not there any more'))); p.stderr.resume(); return limited(p.stdout); }
       if (!at || !['.png', '.jpg', '.jpeg', '.mp4', '.webp'].includes(extname(at[2]).toLowerCase())) throw new UserError('Only pictures and videos can be opened here');
       const full = join(at[1] ? engine.pictureDir(Number(at[1])) : join(d.dataDir, 'shots'), at[2]); if (!existsSync(full) || !statSync(full).isFile()) throw new UserError('This picture is not there any more'); if (statSync(full).size > BIGGEST) throw new UserError('This is too big for the phone. Look at it on your PC.'); return limited(createReadStream(full, { highWaterMark: 128 * 1024 }));
     },

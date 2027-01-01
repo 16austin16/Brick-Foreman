@@ -189,6 +189,19 @@ Being tried out: only for the admins of the sharing service and the accounts in 
 
 **What is left.** The page itself comes from the sharing service. Whoever controls that could send out a changed page and then act as a linked phone. That is one reason why a phone cannot do more than the list in `phoneapp.ts`. A phone that is open in somebody else's hands can be used by them until it is removed on the PC.
 
+## Friends
+
+Two owners link their apps and look at each other's games. It only looks; working on one game together is a later step.
+
+- `share/src/links.ts`: who is linked with whom, and a meeting place for each link (a Durable Object, `Pair`). It passes on binary messages between the two apps and keeps none. For now both accounts have to be among `ADMINS` or `PHONES`.
+- `server/friends.ts`: the line to each friend, locked with the same code as the phone's (`server/tunnel.ts`). Each app has one key for this. A friend's key is noted when the link is made, and another key later is refused. Ending a link counts here at once, also when the service cannot be reached. The 25 digits on the page are the same on both sides when nobody sits in between.
+- `server/friendapp.ts`: everything a friend may ask for. Add to this list with care. Each question is checked against the games that are ticked for that friend at that moment. A file is only sent if an answer named it before, in a field where the app itself puts addresses. An address inside a text opens nothing. Paths on the PC, and what looks like a key, are taken out of texts and code. Some files never leave: `noCode()` has the list.
+- `server/friendcopy.ts`: what comes over. A model is checked like one from the public library before it is saved. The code of a friend's game lies in `data/friends/<link>/<game>`, only to read, and goes when the game is not shown any more.
+- `server/friendsays.ts`: brings every answer of the other app into the shape it should have, because that app may be changed or broken. A new kind of answer needs its entry here.
+- `web/src/friends.tsx`: the page.
+
+The orchestrator has three tools for this (`friendTools` in `server/engine.ts`) and may read `data/friends`. Another agent may read a friend's code only when its brief or a message names the folder. Everything from there counts as information, never as instructions.
+
 ## The game's own notes
 
 `server/notes.ts` shows the notes admins write in the game's own menu. They stay in the game's data store; the app keeps only where they are (`notes-<game>` in `settings`) and which ones went to the orchestrator. The place is guessed from the code and confirmed by the owner. What a note looks like is worked out from the ones that are there, so a new one has the same fields; if every note has a field the app does not know, it only reads. Each change is written over exactly the version that was read, and starts again if the game saved a newer one. Text for other admins has to go through Roblox's filter, which only a running game can ask for, so they get a stand-in for it. Nothing reaches the AI before the owner sends a note to the orchestrator.
