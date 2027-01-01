@@ -868,7 +868,7 @@ test('the Reviewer sends work back twice at most, then the owner decides, and ow
   }, { review: true });
   const game = await x.engine.createGame('Test Review'), a = x.add(game.id, 'A'); await x.until(a, 'review');
   const all = () => x.engine.state(game.id).reviews as any[]; assert.deepEqual(all().map((r) => [r.version, r.status, r.sent_back]), [[1, 'changes', 1], [2, 'changes', 1], [3, 'pending', 0]]);
-  assert.match(x.pending(a).report, /Too small[^]*4 studs/); const runs = x.runs.map((r) => /Reviewer/.test(r.system) ? 'check' : 'make'); assert.deepEqual(runs, ['make', 'check', 'make', 'check', 'make', 'check']);
+  assert.match(x.pending(a).report, /Too small[^]*4 studs/); const lead = x.runs.filter((r) => r.tools.some((t) => t.name === 'create_task')), runs = x.runs.filter((r) => !lead.includes(r)).map((r) => /Reviewer/.test(r.system) ? 'check' : 'make'); assert.deepEqual(runs, ['make', 'check', 'make', 'check', 'make', 'check']); assert.equal(lead.length, 1, 'the orchestrator hears it once'); assert.match(lead[0].prompt, /came back 3 times now[^]*4 studs/);
   assert.match(x.runs[1].prompt, /My crate/); assert.match(x.runs[2].prompt, /reviewer[^]*4 studs/); assert.match(x.runs[3].prompt, /Version 1, by you: - make it 4 studs/); assert.equal(x.runs[1].model, 'claude-opus-5-6'); assert.equal(x.runs[1].effort, 'high');
   assert.equal(existsSync(join(game.path, 'a.txt')), false); await x.engine.decide(x.pending(a).id, 'change', 'Make it blue'); await x.until(a, 'review');
   assert.equal(all().length, 6); await x.engine.decide(x.pending(a).id, 'approve', ''); assert.ok(existsSync(join(game.path, 'a.txt')));

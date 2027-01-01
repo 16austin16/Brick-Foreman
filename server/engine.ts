@@ -111,6 +111,8 @@ const QUICK = 1120;
 const PAINT_SIZES: Record<string, [number, number]> = { icon: [512, 512], page: [1920, 1080] };
 /** From this many tokens on, an agent goes on from a summary, and gets its task again word for word. */
 const LONG = 250_000, /** Modelers come back to small details for long, so they keep more of them. */ LONG_MODEL = 375_000, /** Every step and every pause reads the orchestrator's whole chat. */ LONG_LEAD = 330_000, AGAIN = '[App] The older part of this conversation is a summary now.';
+/** So often a task comes back before the orchestrator hears of it at once. */
+const OFTEN = 3;
 const MAX_MORE = 3, MAX_RETURNS = 2, MAX_PICTURES = 8, MADE = 'Made an image';
 
 export interface IdleAgent { key: string; name: string; about: string; runsOn: string }
@@ -210,6 +212,8 @@ export class Engine extends EventEmitter {
     if (t.session_id && t.provider === 'local') return true; const out = !!this.paused(instead); if (t.session_id && (t.provider ?? 'claude') === instead.provider && !out) return false;
     return own || !s.from || out || this.near(main);
   }
+  /** It gets another try on this PC. */
+  private again(id: number) { if (!this.rest.notLocal?.includes(id)) return; this.rest.notLocal = this.rest.notLocal.filter((x) => x !== id); this.keepRest(); }
   private pcReady() { return this.settings.get().local.on && !!this.d.local?.can() && this.localDown <= Date.now(); }
   /** What one of the owner's own agents runs on now. */
   private kindOn(k: Kind): RunAi { return k.pc && this.pcReady() ? { provider: 'local', model: this.d.local!.name(), effort: '' } : this.now(k.pc ? this.settings.get().ai.scripter : k, k.role); }
@@ -488,7 +492,7 @@ export class Engine extends EventEmitter {
     return [...said, ...cards].sort((a, b) => a.at - b.at).slice(-60).map((x) => x.text).join('\n');
   }
   private runLead(gameId: number) {
-    const game = this.game(gameId), held = this.unread(gameId).map((u) => u.text), prompt = held.join('\n\n');
+    const game = this.game(gameId), held = this.unread(gameId).map((u) => u.text), prompt = held.length ? [...held, ...this.reviewNews(gameId, held)].join('\n\n') : '';
     this.leadAgain.delete(gameId); if (!prompt || this.leaving.has(gameId)) return;
     if (this.easing?.update) { if (!this.easing.leads.has(gameId)) { this.easing.leads.set(gameId, false); this.keepEasing(); } return; }
     const boss = this.now(this.settings.get().ai.orchestrator, 'orchestrator');
@@ -680,7 +684,7 @@ export class Engine extends EventEmitter {
           if (t.role === role && t.kind === (kind?.id ?? null)) throw new Error(`${to} has this task already.`); if (this.moving.has(id)) throw new Error('It is being handed over already.'); pcTakes(kind, t.careful, t.trailer);
           if (role === 'modeler' && t.role !== 'modeler' && t.careful && !t.brief.includes(PICS)) throw new Error('A complicated model needs pictures of the real thing. Create a new task with references instead.');
           const live = this.live.get(id); if (!live && this.starting.has(id)) throw new Error('It is starting right now. Try again in a moment.'); if (live?.checking) throw new Error('Its check is still being stopped. Try again in a moment.');
-          if (kind?.pc && this.rest.notLocal?.includes(id)) { this.rest.notLocal = this.rest.notLocal.filter((x) => x !== id); this.keepRest(); } // it gets another try there
+          if (kind?.pc) this.again(id);
           // An unknown provider makes the next run a new conversation, which gets the files, the brief and what was said.
           const f: Partial<Task> = { role, kind: kind?.id ?? null, provider: '', status: t.status === 'stopped' ? 'stopped' : 'queued', error: null, line: t.line === HELD ? HELD : t.status === 'stopped' ? `Stopped. ${to} goes on with it` : `${to} goes on with it` };
           this.event(t, 'orchestrator', `Handed over from ${from} to ${to}.${note ? ` ${note}` : ''}`); this.more.delete(id);
@@ -722,14 +726,20 @@ export class Engine extends EventEmitter {
       { name: 'remove_test_saves', description: 'Take test saves out of the game, when the owner asks for that or agreed to it. Nothing else changes, and no published data is touched.', schema: { names: z.array(z.string()).min(1).describe('Exactly as list_test_saves names them') },
         run: async ({ names }) => { const gone = await this.removeSaves(gameId, names); return `Removed: ${gone.join(', ')}. Left: ${playerNames(this.game(gameId).path).join(', ') || 'none'}.`; } },
       { name: 'list_tasks', description: 'All tasks of this game with their status.', schema: {},
-        run: () => db.all<Task>('SELECT * FROM tasks WHERE game_id=? ORDER BY id', gameId).map((t) => `${t.id} [${t.status}] ${t.kind ?? t.role}: ${t.title}${t.depends_on !== '[]' ? ` (needs ${t.depends_on})` : ''}${t.urgent && t.status === 'queued' ? ' (goes first)' : ''}${t.status === 'stopped' && t.line === HELD ? ' (handed in; its check is paused)' : ''}${t.status === 'checking' ? this.atCheck.has(t.id) ? ` (with the Reviewer for ${Math.round((Date.now() - this.atCheck.get(t.id)!.since) / 60_000)} minutes)` : ' (its check waits for usage)' : ''}`).join('\n') || 'No tasks yet.' },
+        run: () => db.all<Task>('SELECT * FROM tasks WHERE game_id=? ORDER BY id', gameId).map((t) => `${t.id} [${t.status}] ${t.kind ?? t.role}: ${t.title}${t.depends_on !== '[]' ? ` (needs ${t.depends_on})` : ''}${t.urgent && t.status === 'queued' ? ' (goes first)' : ''}${t.status === 'stopped' && t.line === HELD ? ' (handed in; its check is paused)' : ''}${t.status === 'checking' ? this.atCheck.has(t.id) ? ` (with the Reviewer for ${Math.round((Date.now() - this.atCheck.get(t.id)!.since) / 60_000)} minutes)` : ' (its check waits for usage)' : ''}${['approved', 'undone', 'denied', 'unneeded'].includes(t.status) || !this.timesBack(t.id) ? '' : ` (came back ${this.timesBack(t.id)} times)`}`).join('\n') || 'No tasks yet.' },
       { name: 'get_task', description: 'Brief, review summaries and owner notes of one task.', schema: { id: z.number().int() },
         run: ({ id }) => { const t = mine(id); return JSON.stringify({ title: t.title, agent: t.kind ?? t.role, status: t.status, brief: t.brief, error: t.error,
           versions: db.all<Review>('SELECT * FROM reviews WHERE task_id=? ORDER BY id', id).map((r) => ({ version: r.version, status: r.status, summary: r.summary, details: r.details || undefined, ownerNote: r.note, makersNotes: r.method })) }, null, 1); } },
       { name: 'message_agent', description: 'Send a message to the agent of a task that is running, stopped or failed.', schema: { id: z.number().int(), text: z.string() },
         run: ({ id, text }) => { const t = mine(id); if (!['running', 'stopped', 'failed', 'queued'].includes(t.status)) throw new Error(`Task ${id} is ${t.status}.`); this.message(id, text, 'orchestrator'); return t.status === 'stopped' && t.line === HELD ? `Sent. Its agent reads it first. When it changes nothing, version ${this.latest(id).version} gets checked after all.` : 'Sent.'; } },
-      { name: 'request_change', description: 'Send work that waits in Review back to its agent with what should change, when the owner asks you to, or when you know of a mistake in it that the owner would not want to approve. The version leaves the owner\'s Review page and comes back as a new one. Tell the owner in the chat that you did it and why. Approving and denying stay with the owner.', schema: { id: z.number().int(), change: z.string().min(1).max(8000).describe('What should change, complete: the agent sees only this and what it already knows') },
-        run: async ({ id, change }) => { const t = mine(id), r = db.get<Review>(`SELECT * FROM reviews WHERE task_id=? AND status='pending' ORDER BY id DESC LIMIT 1`, id); if (t.status !== 'review' || !r) throw new Error(`Task ${id} is ${t.status}, so nothing of it waits in Review.${['running', 'stopped', 'failed', 'queued'].includes(t.status) ? ' Use message_agent.' : t.status === 'checking' ? ' The Reviewer is still checking it.' : ''}`); await this.decide(r.id, 'change', change, [], 'orchestrator'); return `Sent back. Version ${r.version} no longer waits for the owner.`; } },
+      { name: 'request_change', description: 'Send work that waits in Review back to its agent with what should change, when the owner asks you to, or when you know of a mistake in it that the owner would not want to approve. The version leaves the owner\'s Review page and comes back as a new one. Tell the owner in the chat that you did it and why. Approving and denying stay with the owner.', schema: { id: z.number().int(), change: z.string().min(1).max(8000).describe('What should change, complete: the agent sees only this and what it already knows'), agent: z.string().max(60).optional().describe('Gives it to another agent at the same time, with its files. Leave out to keep the one it has') },
+        run: async ({ id, change, agent }) => { const t = mine(id), to = agent ? who(agent) : null, r = db.get<Review>(`SELECT * FROM reviews WHERE task_id=? AND status='pending' ORDER BY id DESC LIMIT 1`, id); if (t.status !== 'review' || !r) throw new Error(`Task ${id} is ${t.status}, so nothing of it waits in Review.${['running', 'stopped', 'failed', 'queued'].includes(t.status) ? ' Use message_agent.' : t.status === 'checking' ? ' The Reviewer is still checking it.' : ''}`); 
+          const other = to && (to.role !== t.role || (to.kind?.id ?? null) !== t.kind) ? to : null;
+          if (other) {
+            pcTakes(other.kind, t.careful, t.trailer); if (other.role === 'modeler' && t.role !== 'modeler' && t.careful && !t.brief.includes(PICS)) throw new Error('A complicated model needs pictures of the real thing. Create a new task with references instead.'); this.reviewable(r.id);
+            this.event(t, 'orchestrator', `Handed over from ${this.maker(t).name} to ${other.kind?.name ?? ROLE_NAMES[other.role]}.`); this.more.delete(id); if (other.kind?.pc) this.again(id); this.setTask(id, { role: other.role, kind: other.kind?.id ?? null, provider: '' }); // a new conversation, which gets the files and what was said
+          }
+          await this.decide(r.id, 'change', change, [], 'orchestrator'); return `Sent back${other ? ` to ${other.kind?.name ?? ROLE_NAMES[other.role]}` : ''}. Version ${r.version} no longer waits for the owner.${other ? pcSays(other.kind) : ''}`; } },
       { name: 'cancel_task', description: 'Cancel a task that has not been approved, for example because it is no longer needed. Its work is put aside.', schema: { id: z.number().int(), reason: z.string() },
         run: async ({ id, reason }) => { const t = mine(id); if (t.status === 'review') throw new Error('The owner is reviewing it. Leave the decision to them.'); await this.discard(t, `Cancelled by the orchestrator: ${reason}`); return 'Cancelled.'; } },
       { name: 'save_agent', description: 'Add an agent with its own speciality and model for the owner, for all their games, or change one that has this name. How many work at the same time overall stays the owner\'s setting.',
@@ -1457,6 +1467,23 @@ export class Engine extends EventEmitter {
     this.setTask(taskId, { status: 'review', line: 'Ready for your review' }); this.event(this.task(taskId), 'reviewer', report);
     if (JSON.parse(this.task(taskId).inbox).length) this.setTask(taskId, { status: 'queued', line: 'Waiting for a free agent' }); // somebody wrote to the agent meanwhile, so it goes on first
   }
+  /** When its agent got it, if it had another one before. What came back from that one does not count for the new one. */
+  private handedOver(taskId: number) { return this.d.db.get<{ at: number | null }>(`SELECT MAX(created) at FROM events WHERE task_id=? AND kind='orchestrator' AND text LIKE 'Handed over from %'`, taskId)?.at ?? 0; }
+  /** How often its agent got it back, from the Reviewer, the owner or the orchestrator. */
+  private timesBack(taskId: number) { return this.d.db.get<{ n: number }>(`SELECT COUNT(*) n FROM reviews WHERE task_id=? AND status='changes' AND created>=? AND COALESCE(note,'')<>?`, taskId, this.handedOver(taskId), OVERLAPPED)!.n; }
+  /** Work that keeps coming back: the orchestrator hears of it at once, because it can give it to another agent. */
+  private keepsComing(t: Task, n: number, who: 'owner' | 'reviewer', wrong: string) {
+    const m = this.maker(t), runs = t.provider === 'local' ? `${this.d.local?.name() ?? 'the AI'} on this PC` : this.runsOn(m.ai);
+    this.tellLead(t.game_id, `[App] Task ${t.id} (${t.title}) came back ${n} times now. Its agent is ${m.name}, on ${runs}. ${who === 'owner' ? 'The owner asked for this change, and the agent goes on with it by itself' : 'The Reviewer does not send it back again, so it waits in Review for the owner. This is still wrong'}:\n${wrong.length > 1500 ? `${wrong.slice(0, 1500)}...` : wrong}\n\nIf the owner has a rule for this, follow it. Otherwise think about why: another agent may fit better, or the brief left something open. When it is nearly done, leave it. ${who === 'owner' ? 'move_task gives it to another agent, with its files.' : 'request_change sends it back, with agent also to another one, so the owner does not have to.'} Tell the owner in a sentence or two what you did.`);
+  }
+  /** What came back or was finished since the orchestrator last looked. It rides along with its next turn, so it costs no turn of its own. */
+  private reviewNews(gameId: number, held: string[]): string[] {
+    const since = this.d.db.get<{ at: number | null }>(`SELECT MAX(created-ms) at FROM usage WHERE game_id=? AND who='orchestrator'`, gameId)?.at; if (!since) return [];
+    const list = this.d.db.all<Task & { back: number; fresh: number }>(`SELECT t.*, (SELECT COUNT(*) FROM events e WHERE e.task_id=t.id AND e.created>?1 AND ((e.kind='reviewer' AND e.text LIKE 'Sent back:%') OR (e.kind='owner' AND e.text LIKE 'Change requested:%'))) back, (SELECT COUNT(*) FROM reviews r WHERE r.task_id=t.id AND r.created>?1) + (SELECT COUNT(*) FROM events e WHERE e.task_id=t.id AND e.created>?1 AND e.kind='reviewer') fresh FROM tasks t WHERE t.game_id=?2 AND t.updated>?1 AND t.status NOT IN ('approved','undone','denied','unneeded') ORDER BY t.id`, since, gameId)
+      .filter((t) => (t.back || (t.status === 'review' && t.fresh)) && !held.some((h) => h.includes(`ask ${t.id} (`)));
+    const lines = list.map((t) => { const n = this.timesBack(t.id); return `- Task ${t.id} (${t.title}), ${this.maker(t).name}: ${t.status === 'review' ? `version ${this.latest(t.id)?.version} waits in Review for the owner` : `is ${t.status}`}${n ? `, came back ${n === 1 ? 'once' : `${n} times`} so far` : ''}`; });
+    return lines.length ? [`[App] In Review since you last looked, for your information:\n${lines.slice(0, 15).join('\n')}${lines.length > 15 ? `\n${lines.length - 15} more: see list_tasks.` : ''}`] : [];
+  }
   /** Ends in any case: when the Reviewer goes silent, its check starts again once, and after that the owner decides without it. */
   private startCheck(taskId: number, tries = 0) {
     if (this.easing) { this.easing.ids.add(taskId); this.keepEasing(); return this.setTask(taskId, { status: 'stopped', line: HELD }); }
@@ -1500,7 +1527,7 @@ export class Engine extends EventEmitter {
     if (again && !again.look.length && !again.gone.length) return this.toOwner(taskId, again.passed.report); // the merge left its own files as they were
     const models = (again?.look ?? files).filter((f) => f.status !== 'D' && /\.glb$/i.test(f.path));
     const past = db.all<Review>('SELECT * FROM reviews WHERE task_id=? AND id<? AND note IS NOT NULL ORDER BY id', taskId, r.id);
-    let returns = 0; for (const x of past.toReversed()) { if (!x.sent_back) break; returns++; }
+    let returns = 0; const since = this.handedOver(taskId); for (const x of past.toReversed()) { if (!x.sent_back || x.created < since) break; returns++; }
     let tab: string | undefined, blender: Blender | undefined; const keep = join(cfg.dataDir, 'work', `check-${taskId}.vforge`), inBlender = this.settings.get().modeling === 'blender';
     const away = async () => { await blender?.close(); if (tab) await this.closeTab(tab, keep).catch((e) => this.event(t, 'problem', `Could not put the Reviewer's Vertex Forge tab away: ${e.message}`)); rmSync(keep, { force: true }); };
     if (models.length && inBlender) { blender = this.blender(null); try { for (const [i, m] of models.entries()) await blender.call('open', { file: join(dir, m.path), add: i > 0 }); } catch (e) { await away(); throw e; } }
@@ -1531,12 +1558,13 @@ export class Engine extends EventEmitter {
     if (done.limit && !verdict) { this.event(t, 'reviewer', `Your ${this.spent(provider, done.limit)}, during the check. The Reviewer checks this version again with ${this.d.key?.() === 'beside' ? 'what else you have' : 'your other account'}, or when the usage is back.`); return this.setTask(taskId, { line: WAITS }); }
     if (verdict && !verdict.ok && returns < MAX_RETURNS) {
       db.update('reviews', r.id, { status: 'changes', note: verdict.fixes, report: verdict.report, sent_back: 1 });
-      this.event(t, 'reviewer', `Sent back: ${verdict.fixes}`); if (t.provider === 'local' && returns) { this.notLocal(taskId); this.event(t, 'step', 'Sent back twice, so your own account takes it over from the AI on this PC'); }
+      this.event(t, 'reviewer', `Sent back: ${verdict.fixes}`); if (t.provider === 'local' && returns && !this.settings.get().crew.some((k) => k.id === t.kind && k.pc)) { /* given to an agent made for it, the orchestrator decides */ this.notLocal(taskId); this.event(t, 'step', 'Sent back twice, so your own account takes it over from the AI on this PC'); }
       this.setTask(taskId, { status: 'queued', line: 'Waiting for a free agent' });
       return this.deliver(taskId, `The studio's reviewer checked your work and sends it back:\n${verdict.fixes}\nFix it, then submit again.`);
     }
     if (verdict?.ok) db.update('reviews', r.id, { checked: JSON.stringify({ sha: r.sha, base: r.base, version: r.version, report: again?.passed.report ?? verdict.report } satisfies Passed) });
     this.toOwner(taskId, (again ? `${again.passed.report}\n\nAfter the merge with newer approved work: ` : '') + (verdict ? verdict.report + (verdict.ok || !verdict.fixes ? '' : `\n\nStill wrong:\n\n${verdict.fixes}`) : `The Reviewer did not finish checking this version${done.stopped ? ' because it was stopped' : done.error ? `: ${done.error}` : ''}.`));
+    if (verdict && !verdict.ok) this.keepsComing(this.task(taskId), this.timesBack(taskId) + 1, 'reviewer', verdict.fixes);
   }
 
   /** After a merge: what is different from the version the Reviewer passed already, so it does not go through everything again. Null: it needs a full check. */
@@ -1867,8 +1895,9 @@ export class Engine extends EventEmitter {
     if (action === 'change') {
       const files = this.pasted(game.id, pictures); if (!note && !files.length) throw new UserError('Say what should change'); note ||= files.length === 1 ? 'See the picture.' : 'See the pictures.';
       db.update('reviews', reviewId, { status: 'changes', note: by === 'owner' ? note : `The orchestrator asked: ${note}`, note_pics: JSON.stringify(pictures) });
-      this.event(t, by, `Change requested: ${note}`);
+      this.event(t, by, `Change requested: ${note}`); const back = this.timesBack(t.id);
       this.deliver(t.id, `${by === 'owner' ? 'The owner reviewed your work and wants a change' : 'The orchestrator sends your work back for a change'}: ${note}${files.length ? `\n\nThe owner added ${files.length === 1 ? 'a picture' : `${files.length} pictures`} to show what is meant. Look with Read first:\n${files.join('\n')}\n` : ''}\nMake it, then submit again.`);
+      if (by === 'owner' && back === OFTEN) this.keepsComing(this.task(t.id), back, 'owner', note);
       return { outcome: 'sent back' };
     }
     if (action === 'deny') {
