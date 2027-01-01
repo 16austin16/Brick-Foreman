@@ -1,6 +1,7 @@
 // The Roblox page of a game in words, for the orchestrator. The owner sees the same on the Roblox page of the app.
 import type { Releases } from './releases.ts';
 import type { RobloxPage } from './roblox.ts';
+import { KEYS } from './keys.ts';
 
 const time = (t: number | string) => new Date(t).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' });
 /** `at`: where a picture lies on this PC, by its address in the app. Without one it could not be loaded. */
@@ -16,6 +17,6 @@ export function pageInWords(p: RobloxPage, at: Map<string, string>, plan: Releas
   if (p.animations.length) l.push('\nAnimations of the game:', ...p.animations.map((x) => `- ${x.name}: ${x.state === 'on' ? 'on Roblox' : x.state === 'changed' ? 'changed since it was put on Roblox' : 'not on Roblox yet'}`));
   l.push(`\nPublishing: ${p.pushed ? `last published from this app ${time(p.pushed.at)}${p.pushed.version ? `, version ${p.pushed.version}` : ''}.` : 'never published from this app.'}${p.online ? ` The owner builds this game in its place on Roblox and publishes it in Studio or on this page.${p.online.saved ? ` Last saved there: version ${p.online.saved.version}, ${time(p.online.saved.at)}, ${p.online.saved.live ? 'which players have' : 'which players do not have yet'}.` : ''}` : ''}${p.busy ? ` Right now: ${p.busy}.` : ''}`);
   if (plan?.plan) l.push(`Planned: ${[plan.plan.publish && 'publish', plan.plan.restart !== 'no' && 'restart the servers'].filter(Boolean).join(' and ')} on ${time(plan.plan.at)}${plan.plan.every ? `, every ${plan.plan.every === 1 ? 'day' : 'week'}` : ''}.${plan.plan.message ? ` Players in the servers are told: ${plan.plan.message}` : ''}`); if (plan?.last) l.push(`Last planned update: ${plan.last.text}`);
-  if (p.problem) l.push(`Problem shown to the owner: ${p.problem}`); if (p.key.state !== 'ok') l.push(`Roblox API key: ${p.key.state === 'none' ? 'none saved, so the owner cannot change the page from the app' : p.key.state === 'bad' ? 'Roblox does not accept it' : 'not checked yet'}.`); else if (p.key.missing.length) l.push(`The owner's Roblox API key may not: ${p.key.missing.join(', ')}.`);
+  if (p.problem) l.push(`Problem shown to the owner: ${p.problem}`); if (p.key.state !== 'ok') l.push(`Roblox API key: ${p.key.state === 'none' ? 'none saved, so the owner cannot change the page from the app' : p.key.state === 'bad' ? 'Roblox does not accept it' : 'not checked yet'}.`); else if (p.key.missing.length) l.push(`The owner's Roblox API key may not: ${p.key.missing.join(', ')}. They add it to [their key in the Creator Hub](${KEYS}).`);
   return l.join('\n');
 }

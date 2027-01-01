@@ -1,5 +1,6 @@
 // Everything the owner does while the game is live: controls for all servers, what players wrote, and the notes from the game's admin menu.
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { keyed } from './keylink.tsx';
 import { api, useLoad, useStream, type State } from './api.ts';
 import type { AdminPage, Field, Press } from '../../server/admin.ts';
 import { FeedbackView } from './feedback.tsx';
@@ -36,7 +37,7 @@ function Body({ id, c, sent, leave }: { id: number; c: C; sent: () => void; leav
   };
   return <form className="control-form" onSubmit={(e) => { e.preventDefault(); const at = (e.nativeEvent as SubmitEvent).submitter?.getAttribute('value'), b = c.buttons.find((x) => x.id === at) ?? c.buttons[0]; if (b.confirm) setSure(b); else go(b); }}>
     {c.fields.length > 0 && <fieldset className="control-fields" disabled={busy || !!sure || !c.ready}>{c.fields.filter((f) => isThere(f, c.fields, v)).map((f) => <One key={f.id} f={f} of={`c-${c.id}-${f.id}`} v={v[f.id]} put={(x) => setV((o) => ({ ...o, [f.id]: x }))} />)}</fieldset>}
-    {error && <p className="error" role="alert">{error}</p>}
+    {error && <p className="error" role="alert">{keyed(error)}</p>}
     {sure ? <div className="stack" role="alertdialog" aria-label="Are you sure?"><p><strong>{sure.confirm}</strong></p><div className="row"><button type="button" autoFocus className={sure.tone === 'danger' ? 'danger' : 'primary'} onClick={() => go(sure)}>{sure.label}</button><button type="button" onClick={() => setSure(null)}>Go back</button></div></div>
       : <div className="row">{c.buttons.map((b) => <button key={b.id} value={b.id} className={b.tone === 'main' ? 'primary' : b.tone === 'danger' ? 'danger' : ''} disabled={busy || !c.ready}>{b.label}</button>)}{leave && <button type="button" onClick={leave}>Cancel</button>}{busy && <span className="muted" role="status">Sending…</span>}</div>}</form>;
 }
@@ -52,7 +53,7 @@ function Item({ id, c, done }: { id: number; c: C; done: () => void }) {
 function Controls({ s, head, ask }: { s: State; head: ReactNode; ask: Ask }) {
   const id = s.game.id, { data, error, reload } = useLoad<AdminPage>(() => api(`/games/${id}/admin`), id); useStream((k) => { if (k === 'admin' || k === 'change' || k === 'open') reload(); });
   const groups = [...new Set(data?.controls.map((c) => c.group))];
-  return <div className="scroll notes">{head}{error ? <p className="error">{error}</p> : !data ? <p className="muted" role="status">Loading…</p> : <>
+  return <div className="scroll notes">{head}{error ? <p className="error">{keyed(error)}</p> : !data ? <p className="muted" role="status">Loading…</p> : <>
     <p className="muted">What you can do here reaches all running servers of your game. The orchestrator adds the controls and can change everything in them, but only you use them.</p>
     <div className="control-groups full">{groups.map((g) => <section key={g} className="control-group">{g && <h2>{g}</h2>}<ul className="live-cards">{data.controls.filter((c) => c.group === g).map((c) => <Item key={`${c.id} ${JSON.stringify([c.fields, c.buttons, c.inline])}`} id={id} c={c} done={reload} />)}</ul></section>)}</div>
     <div><button className={data.controls.length ? '' : 'primary'} onClick={() => ask(data.controls.length ? 'Add a control to the Admin page of my game that ' : FIRST)}>{data.controls.length ? 'Ask for another one' : 'Ask the orchestrator to set them up'}</button></div></>}</div>;

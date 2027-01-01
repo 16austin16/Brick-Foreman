@@ -1,3 +1,4 @@
+import { KEYS } from './keys.ts';
 import { restartNote } from './restartnote.ts';
 import { gunzipSync } from 'node:zlib';
 import type { Entry, Where } from './savedata.ts';
@@ -330,8 +331,8 @@ export function roblox({ db, dataDir, build, changed, animations: motions, sound
     async entry(id: number, { store, key: entry, scope }: Where, change = false): Promise<Entry | undefined> {
       const u = saved(game(id)).universe; const no = (needs: string, text: string) => Object.assign(new Error(text), { needs }); if (!u) throw no('link', 'This game is not on Roblox yet, so it has not saved anything.'); if (!key) throw no('key', 'The owner has not saved a Roblox API key yet. It is made on the Roblox page of the app.');
       const may = () => allows(DATA, 'read') && (!change || allows(DATA, 'update')); if (!may()) await this.use(key, true); // it may have been given more permissions
-      if (!allows(DATA, 'read')) throw no('read', "The owner's Roblox API key may not read saved data. Tell them: in the Creator Hub, open the API key, add the API System universe-datastores, choose this game, and tick only \"read\" under universe-datastores.objects. Then ask again. Nothing has to be changed in the app.");
-      if (!may()) throw no('update', "The owner's Roblox API key may read saved data but not change it. Tell them: in the Creator Hub, open the API key and tick \"update\" under universe-datastores.objects for this game. Then ask again. Nothing has to be changed in the app.");
+      if (!allows(DATA, 'read')) throw no('read', `The owner's Roblox API key may not read saved data. Tell them, with this link: in the Creator Hub, open [the API key](${KEYS}), add the API System universe-datastores, choose this game, and tick only "read" under universe-datastores.objects. Then ask again. Nothing has to be changed in the app.`);
+      if (!may()) throw no('update', `The owner's Roblox API key may read saved data but not change it. Tell them, with this link: in the Creator Hub, open [the API key](${KEYS}) and tick "update" under universe-datastores.objects for this game. Then ask again. Nothing has to be changed in the app.`);
       try { const v = await call('read the saved data', 'GET', entryAt(u, store, scope, entry)); return { value: v.value, revision: String(v.revisionId ?? ''), etag: v.etag, users: v.users, attributes: v.attributes }; } catch (x: any) { if (x.status === 404) return undefined; throw x; }
     },
     /** The names of the entries that start the same way. */
