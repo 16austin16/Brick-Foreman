@@ -90,7 +90,7 @@ function App({ tour, begin, seen, kept }: { tour: OnTour | null; begin: () => vo
       <div className={`side-foot${ring('studio')}`}>{s && <><OpenGame key={id} id={id!} place={place} noMap={() => setOnline(true)}><StudioLine id={id!} s={studio.data} there={builtOnline(s.game)} online={() => setOnline(true)} /></OpenGame>{place.note}</>}<UsageRing accounts={auth.data} lead={!tour && s?.leadOn || set.data.ai.orchestrator} /></div>
     </header>
     <main>
-      {!tour && <><ReminderBar game={id} /><UpdateBar /><BackupBar /><BuilderBar /><ForgeBar on={set.data?.modeling === 'vertex-forge'} /><PowerBar /><SignInBar accounts={auth.data} set={set.data} />{id && <StudioEdits key={`e${id}`} id={id} ready={studio.data?.connected.find((c) => c.game === id)?.ready ?? 0} />}{st.data?.paused.map((p) => <PausedBar key={p.provider + p.only} p={p} />)}</>}
+      {!tour && <><ReminderBar game={id} /><UpdateBar /><BackupBar /><BuilderBar /><ForgeBar on={set.data?.modeling === 'vertex-forge'} /><PowerBar />{st.data?.allPaused && <AllPausedBar p={st.data.allPaused} />}<SignInBar accounts={auth.data} set={set.data} />{id && <StudioEdits key={`e${id}`} id={id} ready={studio.data?.connected.find((c) => c.game === id)?.ready ?? 0} />}{st.data?.paused.map((p) => <PausedBar key={p.provider + p.only} p={p} />)}</>}
       {lost && <p className="lost" role="status">The app is not responding. If this doesn’t go away, close it and open it again.</p>}
       {(games.error || st.error) && <p className="error pad">{games.error || st.error}</p>}
       {!creating && route.page === 'trends' ? <TrendsPage onUse={(t) => { setDraft(t); go('chat'); }} />
@@ -272,6 +272,14 @@ function AboutSection({ tour }: { tour: () => void }) {
 }
 const usePower = () => { const l = useLoad<PowerOff>(() => api('/poweroff'), 'off'); useStream((k) => { if (k === 'poweroff' || k === 'open') l.reload(); }); return l.data; };
 /** Turns the PC off after the work is done, once. */
+function AllPausedBar({ p }: { p: NonNullable<State['allPaused']> }) {
+  const a = useAct(); return <section className="signin" role="status" aria-label="Paused"><p><strong>You paused all agents.</strong> {p.finishing ? `${p.finishing === 1 ? 'One is' : `${p.finishing} are`} still finishing a step. ` : ''}Nobody starts until you let them go on. The orchestrator still answers you, and you can review.</p><div className="row"><button className="primary" disabled={a.busy} onClick={() => a.act(() => api('/agents/pause', { on: false }))}>Let them go on</button>{a.note}</div></section>;
+}
+/** In every game at once. */
+function PauseAll({ s }: { s: State }) {
+  const a = useAct(); if (s.allPaused) return null;
+  return <div className="off-row"><button disabled={a.busy} title="In every game. They finish their step first, and nobody starts until you let them go on." onClick={() => a.act(() => api('/agents/pause', { on: true }))}>Pause all agents</button>{a.note}</div>;
+}
 function PowerSwitch() {
   const p = usePower(), a = useAct(); if (!p?.can) return null;
   return <div className="off-row"><label><input type="checkbox" checked={p.on} disabled={a.busy} onChange={(e) => { const on = e.target.checked; a.act(() => api('/poweroff', { on })); }} /> Shut down this PC when all agents are done</label>{p.on && <p className="muted small">In every game, not only this one. Work that is waiting for your answer or approval counts as done. Work that is waiting for your usage to reset does not, if that happens within 12 hours. You get two minutes to cancel, and programs with unsaved work can still stop it. This turns itself off afterwards.</p>}{a.note}</div>;
@@ -1228,7 +1236,7 @@ function Agents({ s, asks, openId }: { s: State; asks: Question[]; openId: numbe
   return <div className={`agents-page ${open ? `split ${bar.className}` : ''}`} style={bar.style}><div className="scroll">
     <h1>Agents</h1>
     <a className="lead-row" href="#chat"><span className={`dot ${s.leadBusy ? 'running' : asks.some((q) => q.task_id === null) ? 'waiting' : ''}`} /><strong>Orchestrator</strong><span className="line">{s.leadBusy ? <>{s.leadLine?.text ?? 'Thinking and planning'}, <Clock since={s.leadLine?.since ?? s.leadSince} /></> : asks.some((q) => q.task_id === null) ? 'Waiting for your answer' : lead ? `Last said: ${lead.text}` : 'Waiting for you to say what to make'}</span></a>
-    <StudioBar s={s} /><PowerSwitch />
+    <StudioBar s={s} /><PauseAll s={s} /><PowerSwitch />
     {!active.length && <p className="muted">No agents at work in this game. Ask the orchestrator for something to build. Up to {s.maxAgents} work at the same time. <a href="#settings/agents">Change</a></p>}
     <div className="cards">{active.map((t) => { const w = waitsFor(t, s.tasks); return <a key={t.id} href={`#agents/${t.id}`} className={`card ${t.id === openId ? 'on' : ''}`} aria-current={t.id === openId || undefined}>
       {(t.role === 'modeler' || t.shot) && (t.shot ? <img src={pic(`/shots/${t.shot}`)} alt={`Latest view of ${t.title}`} /> : <div className="noshot">No picture yet</div>)}

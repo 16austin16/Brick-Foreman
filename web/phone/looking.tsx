@@ -9,7 +9,7 @@ import { Shown } from './pic.tsx';
 type Ask = ReturnType<typeof connect>['ask'];
 
 /** Asks when the page opens, and again after the time that next says. What was there stays in sight meanwhile. */
-function useLook<T>(get: () => Promise<T>, key: string, next: (v: T) => number) {
+export function useLook<T>(get: () => Promise<T>, key: string, next: (v: T) => number) {
   const [v, set] = useState<{ key: string; data: T } | null>(null), [error, setError] = useState(''), [n, again] = useState(0);
   useEffect(() => {
     let on = true, t = 0; const go = () => { if (document.hidden) { t = window.setTimeout(go, 3000); return; } void get().then((data) => { if (!on) return; set({ key, data }); setError(''); t = window.setTimeout(go, next(data)); }, (e) => { if (!on) return; setError(/only possible on your PC/.test(e.message) ? 'The app on your PC is an older version. Press Update now there.' : e.message); t = window.setTimeout(go, 20_000); }); };
@@ -58,7 +58,7 @@ export function GameNumbers({ ask, game }: { ask: Ask; game: number }) {
 function Sale({ ask, title, about, list, none }: { ask: Ask; title: string; about: string; list: PhoneSale[]; none: string }) {
   return <section><h2>{title}{list.length > 0 && <span className="muted"> {list.length}</span>}</h2>{list.length ? <><p className="muted small">{about}</p><ul className="sale">{list.map((x, i) => <li key={i}>{x.icon ? <Shown key={x.icon} ask={ask} path={x.icon} alt="" /> : <span className="noicon" aria-hidden="true">{x.name.slice(0, 1).toUpperCase()}</span>}<div><strong>{x.name}</strong>{x.about && x.about !== x.name && <p>{x.about}</p>}<p className="price">{x.price !== null && `${num(x.price)} Robux`}{!x.onSale ? `${x.price !== null ? ', ' : ''}not for sale` : x.varies && ', can differ per player'}</p></div></li>)}</ul></> : <p className="muted">{none}</p>}</section>;
 }
-const day = (t: number) => { const d = new Date(t), time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); return d.toDateString() === new Date().toDateString() ? `today at ${time}` : `${d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })} at ${time}`; };
+export const day = (t: number) => { const d = new Date(t), time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); return d.toDateString() === new Date().toDateString() ? `today at ${time}` : `${d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })} at ${time}`; };
 export function OnRoblox({ ask, game, big }: { ask: Ask; game: number; big: (url: string, alt: string) => void }) {
   const l = useLook<PhoneRoblox>(() => ask('roblox', { game }), String(game), (v) => v.wait ? 1500 : v.busy ? 5000 : v.iconWait || v.images.some((x) => !x.shown) ? 30_000 : 90_000), last = useRef<Extract<PhoneRoblox, { wait: false }> | null>(null); if (l.data && !l.data.wait) last.current = l.data; const p = last.current;
   return <div className="list"><header className="onroblox">{p?.icon && <Shown key={p.icon} ask={ask} path={p.icon} alt={`Icon of ${p.title}`} />}<div><h1>{p ? p.title : 'Roblox page'}</h1>{p && <p className="muted small">{p.link ? [p.by && `By ${p.by}`, p.visibility === 'private' ? 'Private' : p.visibility === 'public' ? 'Public' : ''].filter(Boolean).join('. ') : 'Not on Roblox yet'}</p>}</div></header>

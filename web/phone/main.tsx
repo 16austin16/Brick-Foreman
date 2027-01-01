@@ -1,10 +1,12 @@
 // Brick Foreman on a phone: what waits for the owner, the chat, and what the agents are doing. Everything comes from the app on the PC over line.ts.
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import type { PhoneCard, PhoneGame, PhoneMessage, PhonePicture, PhoneReview, PhoneTask } from '../../server/phoneapp.ts';
+import type { PhoneApp, PhoneCard, PhoneGame, PhoneMessage, PhonePicture, PhoneReview, PhoneTask } from '../../server/phoneapp.ts';
 import { Rich } from '../src/rich.tsx';
 import { connect, type Now } from './line.ts';
 import { GameNumbers, OnRoblox, Usage } from './looking.tsx';
+import { Feedback, Library, Trending } from './more.tsx';
+import { usePictures } from './send.tsx';
 import { load, Shown } from './pic.tsx';
 import { can, isOn, renew, turnOff, turnOn } from './push.ts';
 import './style.css';
@@ -61,36 +63,47 @@ function Card({ c, ask, again }: { c: PhoneCard; ask: Ask; again: () => void }) 
 function Work({ t }: { t: PhoneTask }) {
   return <a className="item" href={t.review ? `#review/${t.review}` : `#task/${t.id}`}><span className={`dot ${t.busy ? 'running' : t.status}`} /><span><strong>{t.title}</strong><small>{phase(t)}, {t.agent}{t.since ? `, ${span(Date.now() - t.since + t.worked)}` : ''}</small>{(t.busy ? t.line : t.error) && <small className="step">{t.busy ? t.line : t.error}</small>}</span></a>;
 }
-/** Pages that are not on the phone yet. Settings and the Admin page stay on the PC. */
-const IN_MENU = ['work', 'usage', 'numbers', 'roblox'];
+/** Pages behind the menu. Settings and the Admin page stay on the PC. */
+const IN_MENU = ['work', 'usage', 'numbers', 'roblox', 'feedback', 'library', 'trending'];
 /** A pull with the finger, up or down. */
 const pull = (then: () => void, way: 'up' | 'down') => { let from = 0; return { onTouchStart: (e: React.TouchEvent) => { from = e.touches[0].clientY; }, onTouchEnd: (e: React.TouchEvent) => { const by = e.changedTouches[0].clientY - from; if (way === 'up' ? by < -30 : by > 60) then(); } }; };
 /** The menu that comes up from the bottom. The bar with the pages stays in sight below it. */
 function Menu({ page, working, close, children }: { page: string; working: number; close: () => void; children: ReactNode }) {
   const box = useRef<HTMLDivElement>(null), down = useRef({ top: 0, ...pull(close, 'down') }); useEffect(() => { box.current!.focus({ preventScroll: true }); const f = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); }; addEventListener('keydown', f); return () => removeEventListener('keydown', f); }, []);
   return <div className="over" onClick={(e) => { if (e.target === e.currentTarget) close(); }}><div className="drawer" role="dialog" aria-label="Menu" tabIndex={-1} ref={box} onTouchStart={(e) => { down.current.top = box.current!.scrollTop; down.current.onTouchStart(e); }} onTouchEnd={(e) => { if (down.current.top <= 0) down.current.onTouchEnd(e); }}>
-    <span className="grip" aria-hidden="true" />{[['work', 'Agents', working ? `${working} working now` : 'Nobody is working right now'], ['usage', 'Usage', 'How much of your plan is left'], ['numbers', 'Numbers', 'How your published game is doing'], ['roblox', 'Roblox page', 'What players see, and what they can buy']].map(([x, name, what]) => <a key={x} className="item" href={`#${x}`} onClick={close} aria-current={page === x ? 'page' : undefined}><span><strong>{name}</strong><small>{what}</small></span></a>)}
-    <p className="muted small">Coming later: Library and Trending.</p>
+    <span className="grip" aria-hidden="true" /><div className="two-wide">{[['work', 'Agents', working ? `${working} working now` : 'Nobody works now'], ['usage', 'Usage', 'What is left'], ['numbers', 'Numbers', 'How your game does'], ['roblox', 'Roblox page', 'What players see'], ['feedback', 'Feedback', 'What players wrote'], ['library', 'Library', 'Models and styles'], ['trending', 'Trending', 'Played on Roblox']].map(([x, name, what]) => <a key={x} className="item" href={`#${x}`} onClick={close} aria-current={page === x ? 'page' : undefined}><span><strong>{name}</strong><small>{what}</small></span></a>)}</div>
     <h2>This phone</h2>{children}</div></div>;
 }
-function Tasks({ g }: { g: PhoneGame }) {
+/** An update, or everybody paused. It is about the app, so it stands above every page. */
+function AppBar({ v, ask, set, later, setLater }: { v: PhoneApp; ask: Ask; set: (v: PhoneApp) => void; later: boolean; setLater: () => void }) {
+  const a = useAct(), go = (what: string, body = {}) => a.act(async () => { const r = await ask<PhoneApp | null>(what, body); if (r) set(r); }), u = v.updating, n = u?.names.length ?? 0;
+  if (u) return <section className="appbar" role="status" aria-label="Update"><p><strong>{u.closing ? 'Updating Brick Foreman.' : 'Getting ready to update.'}</strong> {u.closing ? 'This page connects again by itself.' : n ? `${n === 1 ? 'One is' : `${n} are`} still finishing a step, for up to 5 minutes.` : u.other ? `Waiting for ${u.other}.` : ''}</p>{a.note}{!u.closing && <div className="row">{n > 0 && <button disabled={a.busy} onClick={() => go('updateHurry')}>Don't wait</button>}<button disabled={a.busy} onClick={() => go('updateStop')}>Cancel</button></div>}</section>;
+  return <>{v.ready && !later && <section className="appbar" role="status" aria-label="Update"><p><strong>{v.ready.name ? `Brick Foreman ${v.ready.name}` : 'A newer build of Brick Foreman'} is ready.</strong> Your agents pause for it and go on by themselves.</p>{a.note}<div className="row"><button disabled={a.busy} onClick={setLater}>Later</button><button className="primary" disabled={a.busy} onClick={() => go('updateNow')}>{a.busy ? 'Starting' : 'Update now'}</button></div></section>}
+    {v.paused && <section className="appbar" role="status" aria-label="Paused"><p><strong>You paused all agents.</strong> {v.paused.finishing ? `${v.paused.finishing === 1 ? 'One is' : `${v.paused.finishing} are`} still finishing a step.` : 'The orchestrator still answers you.'}</p>{(!v.ready || later) && a.note}<div className="row"><button className="primary" disabled={a.busy} onClick={() => go('pauseAll', { on: false })}>Let them go on</button></div></section>}</>;
+}
+/** In every game at once, on the page of the agents. */
+function PauseAll({ v, ask, set }: { v: PhoneApp; ask: Ask; set: (v: PhoneApp) => void }) {
+  const a = useAct(); if (v.paused || v.updating) return null;
+  return <div className="pauseall"><button disabled={a.busy} onClick={() => a.act(async () => { const r = await ask<PhoneApp | null>('pauseAll', { on: true }); if (r) set(r); })}>Pause all agents</button>{a.note}<p className="muted small">In every game. They finish their step first, and nobody starts until you let them go on.</p></div>;
+}
+function Tasks({ g, children }: { g: PhoneGame; children?: ReactNode }) {
   const over = ['approved', 'undone', 'denied', 'unneeded'], on = g.tasks.filter((t) => t.busy), next = g.tasks.filter((t) => !t.busy && !over.includes(t.status)), old = g.tasks.filter((t) => over.includes(t.status));
-  if (!g.tasks.length) return <div className="empty"><h2>No tasks yet</h2><p>Tell the orchestrator in the chat what you want to make.</p></div>;
-  return <div className="list">{([['Working now', on], ['Waiting', next], ['Done', old]] as const).map(([name, l]) => l.length > 0 && <section key={name}><h2>{name}</h2>{l.map((t) => <Work key={t.id} t={t} />)}</section>)}</div>;
+  if (!g.tasks.length) return <div className="empty"><h2>No tasks yet</h2><p>Tell the orchestrator in the chat what you want to make.</p>{children}</div>;
+  return <div className="list">{children}{([['Working now', on], ['Waiting', next], ['Done', old]] as const).map(([name, l]) => l.length > 0 && <section key={name}><h2>{name}</h2>{l.map((t) => <Work key={t.id} t={t} />)}</section>)}</div>;
 }
 
 function Chat({ g, messages, ask, older, big }: { g: PhoneGame; messages: PhoneMessage[]; ask: Ask; older: () => Promise<unknown>; big: (u: string, alt: string) => void }) {
-  const [text, setText] = useDraft(`chat ${g.id}`), a = useAct(), up = useAct(), box = useRef<HTMLDivElement>(null), stick = useRef(true), last = messages.at(-1)?.id;
+  const [text, setText] = useDraft(`chat ${g.id}`), pics = usePictures(ask, g.id, `chat ${g.id}`), a = useAct(), up = useAct(), box = useRef<HTMLDivElement>(null), stick = useRef(true), last = messages.at(-1)?.id;
   useEffect(() => { if (stick.current) box.current!.scrollTop = box.current!.scrollHeight; }, [last, g.writing, g.busy, g.line]);
-  return <div className="chat"><div className="log" ref={box} onScroll={(e) => { const x = e.currentTarget; stick.current = x.scrollHeight - x.scrollTop - x.clientHeight < 80; }}>
+  return <div className="chat"><div className="log" ref={box} onLoadCapture={() => { if (stick.current) box.current!.scrollTop = box.current!.scrollHeight; }} onScroll={(e) => { const x = e.currentTarget; stick.current = x.scrollHeight - x.scrollTop - x.clientHeight < 80; }}>
     {messages.length >= 40 && <button className="quiet" disabled={up.busy} onClick={() => { stick.current = false; const x = box.current!, from = x.scrollHeight - x.scrollTop; void up.act(older).then(() => requestAnimationFrame(() => { x.scrollTop = x.scrollHeight - from; })); }}>Show older messages</button>}{up.note}
     {!messages.length && <div className="empty"><h2>What are we making?</h2><p>Describe it to the orchestrator.</p></div>}
     {messages.map((m) => <div key={m.id} className={`msg ${m.role}`}><p className="when">{m.role === 'assistant' && <strong>Orchestrator </strong>}{time(m.created)}</p>{m.pictures.length > 0 && <div className="pics">{m.pictures.map((p, i) => <Shown key={p} ask={ask} path={p} alt={`Picture ${i + 1}`} big={big} />)}</div>}<div className="said"><Rich text={m.text} /></div></div>)}
     {g.writing && <div className="msg assistant"><p className="when"><strong>Orchestrator</strong></p><div className="said"><Rich text={g.writing} /></div></div>}
     {g.busy && <p className="thinking"><span className="dot running" />{g.writing ? 'Writing' : g.line ?? 'Thinking'}</p>}{g.unread > 0 && <p className="muted small">The orchestrator has not read your last {g.unread === 1 ? 'message' : `${g.unread} messages`} yet.</p>}</div>
-    <form className="composer" onSubmit={(e) => { e.preventDefault(); if (!text.trim()) return; stick.current = true; void a.act(async () => { await ask('chat', { game: g.id, text }); setText(''); }); }}>{a.note}
+    <form className="composer" onSubmit={(e) => { e.preventDefault(); if (!text.trim() && !pics.any) return; stick.current = true; void a.act(async () => { await ask('chat', { game: g.id, text, ...(pics.any && { pictures: pics.names }) }); setText(''); pics.clear(); }); }}>{a.note}{pics.shown}{pics.button}
       <textarea aria-label="Message to the orchestrator" placeholder="Message the orchestrator" rows={Math.min(6, Math.max(1, text.split('\n').length, Math.ceil(text.length / 38)))} value={text} onChange={(e) => setText(e.target.value)} />
-      {g.busy && !text.trim() ? <button type="button" disabled={a.busy} onClick={() => a.act(() => ask('hush', { game: g.id }))}>Stop</button> : <button className="primary" disabled={a.busy || !text.trim()}>{a.busy ? 'Sending' : 'Send'}</button>}</form></div>;
+      {g.busy && !text.trim() && !pics.any && !pics.busy ? <button type="button" disabled={a.busy} onClick={() => a.act(() => ask('hush', { game: g.id }))}>Stop</button> : <button className="primary" disabled={a.busy || pics.busy || (!text.trim() && !pics.any)}>{a.busy ? 'Sending' : 'Send'}</button>}</form></div>;
 }
 
 /** Loads something for a page of its own, and again when the PC says that something changed. */
@@ -99,13 +112,13 @@ function useLoaded<T>(ask: Ask, what: string, body: object, tick: unknown) {
   useEffect(() => { set(null); setError(''); }, [key]); useEffect(() => { let on = true; ask<T>(what, body).then((x) => { if (on) { set(x); setError(''); } }, (e) => { if (on) setError(e.message); }); return () => { on = false; }; }, [key, tick]); return { v, error };
 }
 const Sheet = ({ title, sub, children, foot }: { title: string; sub: string; children: ReactNode; foot?: ReactNode }) => <div className="sheet"><header><button className="quiet" onClick={() => history.length > 1 ? history.back() : location.replace('#waiting')}>Back</button><div><h1>{title}</h1><p className="muted small">{sub}</p></div></header><div className="sheet-body">{children}</div>{foot}</div>;
-function Review({ id, ask, tick, again, big }: { id: number; ask: Ask; tick: unknown; again: () => void; big: (u: string, alt: string) => void }) {
-  const { v: r, error } = useLoaded<PhoneReview>(ask, 'review', { review: id }, tick), a = useAct(), [note, setNote] = useDraft(`review ${id}`), [step, setStep] = useState<'' | 'change' | 'deny'>('');
+function Review({ id, game, ask, tick, again, big }: { id: number; game: number; ask: Ask; tick: unknown; again: () => void; big: (u: string, alt: string) => void }) {
+  const { v: r, error } = useLoaded<PhoneReview>(ask, 'review', { review: id }, tick), a = useAct(), [note, setNote] = useDraft(`review ${id}`), pics = usePictures(ask, game, `review ${id}`), [step, setStep] = useState<'' | 'change' | 'deny'>('');
   if (!r) return <Sheet title="Review" sub="">{error ? <p className="error">{error}</p> : <p className="muted">Loading</p>}</Sheet>;
-  const decide = (action: 'approve' | 'change' | 'deny') => a.act(async () => { await ask('decide', { review: id, action, note: action === 'approve' ? '' : note }); setNote(''); again(); location.replace('#waiting'); });
+  const decide = (action: 'approve' | 'change' | 'deny') => a.act(async () => { await ask('decide', { review: id, action, note: action === 'approve' ? '' : note, ...(action === 'change' && pics.any && { pictures: pics.names }) }); setNote(''); pics.clear(); again(); location.replace('#waiting'); });
   const foot = r.open ? <div className="decide">{a.note}{step ? <>
-      <label htmlFor="note">{step === 'change' ? 'What should change?' : 'Why not? This helps the agents next time. You can leave it empty.'}</label><textarea id="note" rows={3} autoFocus value={note} onChange={(e) => setNote(e.target.value)} />
-      <div className="row"><button disabled={a.busy} onClick={() => setStep('')}>Back</button>{step === 'change' ? <button className="primary" disabled={a.busy || !note.trim()} onClick={() => decide('change')}>Send to the agent</button> : <button className="danger" disabled={a.busy} onClick={() => decide('deny')}>Deny this work</button>}</div></>
+      <label htmlFor="note">{step === 'change' ? 'What should change?' : 'Why not? This helps the agents next time. You can leave it empty.'}</label><textarea id="note" rows={3} autoFocus value={note} onChange={(e) => setNote(e.target.value)} />{step === 'change' && pics.shown}
+      <div className="row"><button disabled={a.busy} onClick={() => setStep('')}>Back</button>{step === 'change' && pics.button}{step === 'change' ? <button className="primary" disabled={a.busy || pics.busy || (!note.trim() && !pics.any)} onClick={() => decide('change')}>Send to the agent</button> : <button className="danger" disabled={a.busy} onClick={() => decide('deny')}>Deny this work</button>}</div></>
     : <div className="row"><button className="approve" disabled={a.busy} onClick={() => decide('approve')}>{a.busy ? 'Approving' : 'Approve'}</button><button disabled={a.busy} onClick={() => setStep('change')}>Request change</button><button className="red" disabled={a.busy} onClick={() => setStep('deny')}>Deny</button></div>}</div> : undefined;
   return <Sheet title={r.title} sub={`${r.agent}, version ${r.version}`} foot={foot}>{error && <p className="error">{error}</p>}
     {!r.open && <p className="onpc">{{ approved: 'You approved this version.', denied: 'You denied this version.', changes: 'This version went back for a change.', undone: 'This version was undone.', replaced: 'A newer version replaced this one.' }[r.status] ?? 'This version is still being worked on.'}</p>}
@@ -118,15 +131,15 @@ function Review({ id, ask, tick, again, big }: { id: number; ask: Ask; tick: unk
     {r.files.length > 0 && <details><summary>Changed files ({r.files.length})</summary><ul>{r.files.map((f) => <li key={f.path}><code>{f.path}</code></li>)}</ul></details>}
     <p className="muted small">3D models, code and trying it in Studio are on your PC.</p></Sheet>;
 }
-function TaskPage({ t, ask, tick, again, big }: { t: PhoneTask | undefined; ask: Ask; tick: unknown; again: () => void; big: (u: string, alt: string) => void }) {
-  const { v, error } = useLoaded<{ brief: string; events: { id: number; kind: string; text: string; image: string | null; created: number }[] }>(ask, 'task', { task: t?.id ?? 0 }, tick), a = useAct(), [text, setText] = useDraft(`task ${t?.id}`);
+function TaskPage({ t, game, ask, tick, again, big }: { t: PhoneTask | undefined; game: number; ask: Ask; tick: unknown; again: () => void; big: (u: string, alt: string) => void }) {
+  const { v, error } = useLoaded<{ brief: string; events: { id: number; kind: string; text: string; image: string | null; /** Sent by the owner. */ pictures?: string[]; created: number }[] }>(ask, 'task', { task: t?.id ?? 0 }, tick), a = useAct(), [text, setText] = useDraft(`task ${t?.id}`), pics = usePictures(ask, game, `task ${t?.id}`);
   if (!t) return <Sheet title="Task" sub=""><p className="muted">This task is not in the list any more.</p></Sheet>;
   const open = !['approved', 'undone', 'denied', 'unneeded'].includes(t.status), waits = t.status === 'review' && !t.busy, can = open && !waits;
-  return <Sheet title={t.title} sub={`${phase(t)}, ${t.agent}`} foot={can ? <form className="composer" onSubmit={(e) => { e.preventDefault(); void a.act(async () => { await ask('write', { task: t.id, text }); setText(''); again(); }); }}>{a.note}<textarea aria-label="Message to this agent" placeholder="Message this agent" rows={1} value={text} onChange={(e) => setText(e.target.value)} /><button className="primary" disabled={a.busy || !text.trim()}>Send</button></form> : undefined}>
+  return <Sheet title={t.title} sub={`${phase(t)}, ${t.agent}`} foot={can ? <form className="composer" onSubmit={(e) => { e.preventDefault(); void a.act(async () => { await ask('write', { task: t.id, text, ...(pics.any && { pictures: pics.names }) }); setText(''); pics.clear(); again(); }); }}>{a.note}{pics.shown}{pics.button}<textarea aria-label="Message to this agent" placeholder="Message this agent" rows={1} value={text} onChange={(e) => setText(e.target.value)} /><button className="primary" disabled={a.busy || pics.busy || (!text.trim() && !pics.any)}>Send</button></form> : undefined}>
     {t.review && <a className="button primary" href={`#review/${t.review}`}>Review it</a>}
     {can && <div className="row">{['stopped', 'failed'].includes(t.status) && !t.busy ? <button disabled={a.busy} onClick={() => a.act(async () => { await ask('resume', { task: t.id }); again(); })}>Let it go on</button> : <button disabled={a.busy} onClick={() => a.act(async () => { await ask('stop', { task: t.id }); again(); })}>Stop this agent</button>}</div>}
     {t.error && <p className="error">{t.error}</p>}{error && <p className="error">{error}</p>}
-    {v && <><details><summary>What it was asked to do</summary><div className="said"><Rich text={v.brief} /></div></details><h2>What it did</h2><ol className="events">{v.events.toReversed().map((e) => <li key={e.id}><time>{time(e.created)}</time><div>{e.image && <Shown ask={ask} path={e.image} alt={e.text} big={big} />}<span>{e.text}</span></div></li>)}</ol></>}</Sheet>;
+    {v && <><details><summary>What it was asked to do</summary><div className="said"><Rich text={v.brief} /></div></details><h2>What it did</h2><ol className="events">{v.events.toReversed().map((e) => <li key={e.id}><time>{time(e.created)}</time><div>{e.image && <Shown ask={ask} path={e.image} alt={e.text} big={big} />}{e.pictures?.map((p, i) => <Shown key={p} ask={ask} path={p} alt={`Picture ${i + 1} you sent`} big={big} />)}<span>{e.text}</span></div></li>)}</ol></>}</Sheet>;
 }
 
 const Gate = ({ title, children }: { title: string; children: ReactNode }) => <main className="gate"><img src="./icon.png" alt="" width="72" height="72" /><h1>{title}</h1>{children}</main>;
@@ -134,7 +147,7 @@ const WHY: Record<string, string> = { cancelled: 'The sign-in was cancelled.', b
 
 function App() {
   const [now, setNow] = useState<Now>({ at: 'starting' }), [games, setGames] = useState<Games>([]), [id, setId] = useState<number>(() => Number(localStorage.getItem('game')) || 0), [hash, setHash] = useState(location.hash.slice(1)), [why] = useState(WHY[location.hash.slice(1)] ?? '');
-  const [g, setG] = useState<PhoneGame | null>(null), [messages, setMessages] = useState<PhoneMessage[]>([]), [tick, setTick] = useState(0), [big, setBig] = useState<{ url: string; alt: string } | null>(null), [menu, setMenu] = useState(false), [problem, setProblem] = useState(''), a = useAct();
+  const [g, setG] = useState<PhoneGame | null>(null), [messages, setMessages] = useState<PhoneMessage[]>([]), [tick, setTick] = useState(0), [big, setBig] = useState<{ url: string; alt: string } | null>(null), [menu, setMenu] = useState(false), [problem, setProblem] = useState(''), a = useAct(), [app, setApp] = useState<PhoneApp | null>(null), [later, setLater] = useState<string | null>(null);
   const told = useRef<(m: any) => void>(() => {}), line = useMemo(() => connect({ now: setNow, told: (m) => told.current(m) }), []), ask = line.ask, latest = useRef({ id: 0, last: 0, busy: false, again: false });
   useEffect(() => { const f = () => { setHash(location.hash.slice(1)); setBig(null); }; addEventListener('hashchange', f); return () => removeEventListener('hashchange', f); }, []);
   const at = games.some((x) => x.id === id) ? id : games[0]?.id ?? 0;
@@ -144,9 +157,10 @@ function App() {
     try { const v = await ask<PhoneGame>('game', { game: want, after: l.last }); if (want === l.id) { setG(v); setProblem(''); if (v.messages.length) { l.last = v.messages.at(-1)!.id; setMessages((m) => [...m, ...v.messages.filter((x) => !m.some((y) => y.id === x.id))]); } setTick((n) => n + 1); } } catch (e: any) { if (want === l.id) setProblem(e.message); }
     l.busy = false; if (l.again || l.id !== want) { l.again = false; void refresh(); }
   };
-  told.current = (m) => { if (m.games) setGames(m.games); if (m.changed === latest.current.id) void refresh(); else if (m.changed) void ask<Games>('games').then(setGames, () => {}); if (m.writing === latest.current.id) setG((x) => x && { ...x, writing: m.text, busy: true }); };
+  told.current = (m) => { if (m.games) setGames(m.games); if (m.app) setApp(m.app); if (m.changed === latest.current.id) void refresh(); else if (m.changed) void ask<Games>('games').then(setGames, () => {}); if (m.writing === latest.current.id) setG((x) => x && { ...x, writing: m.text, busy: true }); };
   useEffect(() => { latest.current = { ...latest.current, id: at, last: 0 }; setG(null); setMessages([]); if (at) localStorage.setItem('game', String(at)); }, [at]);
   useEffect(() => { if (now.at === 'on') void refresh(); }, [now.at, at]);
+  useEffect(() => { if (now.at === 'on') void ask<PhoneApp>('app').then(setApp, () => setApp(null)); }, [now.at]); // an older app on the PC does not know this
   const sign = (b: boolean) => void turnOff(now.at === 'on' ? ask : undefined).catch(() => {}).then(() => line.signOut(b));
   useEffect(() => { if (now.at === 'on') void renew(ask); }, [now.at]);
   // A notification opens its game and page: #go/2/review/12
@@ -163,11 +177,12 @@ function App() {
   }
   const [page, sub] = hash.split('/'), show = (url: string, alt: string) => setBig({ url, alt }), waiting = g.cards.length + g.tasks.filter((t) => t.review).length, working = g.tasks.filter((t) => t.busy).length, tab = page === 'chat' || IN_MENU.includes(page) ? page : 'waiting';
   return <div className="app">
-    {now.at !== 'on' && <p className="lost" role="status">{now.at === 'nopc' ? 'Your PC is not connected. What you see is from before.' : 'Connecting again'}</p>}{problem && now.at === 'on' && <p className="lost" role="status">{problem}</p>}
-    {page === 'review' && sub ? <Review key={sub} id={Number(sub)} {...{ ask, tick }} again={refresh} big={show} /> : page === 'task' && sub ? <TaskPage key={sub} t={g.tasks.find((t) => t.id === Number(sub))} {...{ ask, tick }} again={refresh} big={show} /> : <>
+    {now.at !== 'on' && <p className="lost" role="status">{app?.updating?.closing ? 'Brick Foreman is updating. This page connects again by itself.' : now.at === 'nopc' ? 'Your PC is not connected. What you see is from before.' : 'Connecting again'}</p>}{problem && now.at === 'on' && <p className="lost" role="status">{problem}</p>}
+    {app && now.at === 'on' && <AppBar v={app} ask={ask} set={setApp} later={later === (app.ready?.name ?? null)} setLater={() => setLater(app.ready!.name)} />}
+    {page === 'review' && sub ? <Review key={sub} id={Number(sub)} game={at} {...{ ask, tick }} again={refresh} big={show} /> : page === 'task' && sub ? <TaskPage key={sub} game={at} t={g.tasks.find((t) => t.id === Number(sub))} {...{ ask, tick }} again={refresh} big={show} /> : <>
       <header className="top">{games.length > 1 ? <select aria-label="Game" value={at} onChange={(e) => setId(Number(e.target.value))}>{games.map((x) => <option key={x.id} value={x.id}>{x.name}{x.id !== at && x.asks + x.ready ? ` (${x.asks + x.ready})` : ''}</option>)}</select> : <h1>{g.name}</h1>}</header>
       {g.paused && g.paused > Date.now() && <p className="lost">Your plan is used up. Agents go on at {time(g.paused)}.</p>}
-      <main>{tab === 'chat' ? <Chat key={g.id} g={g} messages={messages} ask={ask} big={show} older={async () => { const old = await ask<PhoneMessage[]>('older', { game: g.id, before: messages[0].id }); setMessages((m) => [...old, ...m]); }} /> : tab === 'work' ? <Tasks g={g} /> : tab === 'usage' ? <Usage ask={ask} /> : tab === 'numbers' ? <GameNumbers key={g.id} ask={ask} game={g.id} /> : tab === 'roblox' ? <OnRoblox key={g.id} ask={ask} game={g.id} big={show} /> : <Waits g={g} ask={ask} again={refresh} />}</main>
+      <main>{tab === 'chat' ? <Chat key={g.id} g={g} messages={messages} ask={ask} big={show} older={async () => { const old = await ask<PhoneMessage[]>('older', { game: g.id, before: messages[0].id }); setMessages((m) => [...old, ...m]); }} /> : tab === 'work' ? <Tasks g={g}>{app && <PauseAll v={app} ask={ask} set={setApp} />}</Tasks> : tab === 'usage' ? <Usage ask={ask} /> : tab === 'numbers' ? <GameNumbers key={g.id} ask={ask} game={g.id} /> : tab === 'roblox' ? <OnRoblox key={g.id} ask={ask} game={g.id} big={show} /> : tab === 'feedback' ? <Feedback key={g.id} ask={ask} game={g.id} /> : tab === 'library' ? <Library ask={ask} big={show} /> : tab === 'trending' ? <Trending ask={ask} /> : <Waits g={g} ask={ask} again={refresh} />}</main>
       <div className="bar">{menu && <Menu page={tab} working={working} close={() => setMenu(false)}><Notes ask={ask} /><button onClick={() => sign(false)}>Sign out</button><button className="red" onClick={() => { if (confirm('Unlink this phone? To use it again, you link it on your PC.')) sign(true); }}>Sign out and unlink this phone</button></Menu>}
       <nav aria-label="Pages" {...pull(() => setMenu(true), 'up')}>{([['waiting', 'Approvals', waiting], ['chat', 'Chat', 0]] as const).map(([x, name, n]) => <a key={x} href={`#${x}`} onClick={() => setMenu(false)} aria-current={x === tab ? 'page' : undefined}>{name}{n > 0 && <Fragment> <span className="badge ask">{n}</span></Fragment>}</a>)}<button className={IN_MENU.includes(tab) ? 'here' : ''} aria-expanded={menu} onClick={() => setMenu(!menu)}>Menu{working > 0 && <Fragment> <span className="badge" aria-label={`${working} ${working === 1 ? 'agent works' : 'agents work'}`}>{working}</span></Fragment>}</button></nav></div></>}
     {big && <div className="big" role="dialog" aria-label={big.alt}><button onClick={() => setBig(null)}>Close</button><div><img src={big.url} alt={big.alt} /></div></div>}

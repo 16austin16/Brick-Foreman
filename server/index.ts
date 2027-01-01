@@ -36,7 +36,7 @@ import { gameNotes } from './notes.ts';
 import { adminControls } from './admin.ts';
 import { gameFeedback } from './feedback.ts';
 import { phones, type Waiting } from './phone.ts';
-import { phoneApp } from './phoneapp.ts';
+import { phoneApp, type PhoneApp } from './phoneapp.ts';
 import { releases } from './releases.ts';
 import { powerOff } from './poweroff.ts';
 import { updating } from './updating.ts';
@@ -129,6 +129,7 @@ process.on('message', async (m: any) => {
   if (m?.drawn) return drawings.get(m.drawn)?.(m); if (m?.joined) return cuts.get(m.joined)?.(m);
   if (m?.front) return fronts.get(m.front)?.(m.on === true);
   if (m?.update) return update.start();
+  if (m?.newer !== undefined) { newer = m.newer && { next: String(m.newer.next), local: m.newer.local === true }; return tellApp(); }
   if (m?.which === 'phone') return void (typeof m.savedKey === 'string' && await phone.restore(m.savedKey));
   if (m?.which === 'share') return void (typeof m.savedKey === 'string' && await sharing.restore(m.savedKey));
   const to = m?.which === 'roblox' ? onRoblox : accounts.claude;
@@ -143,11 +144,12 @@ const fronts = new Map<number, (on: boolean) => void>(), atPc = () => new Promis
 const waitsNow = (): Waiting[] => [...db.all<any>('SELECT q.id, q.question text, g.id game, g.name FROM questions q JOIN games g ON g.id=q.game_id WHERE q.answer IS NULL').map((q) => ({ key: `question ${q.id}`, game: q.game, name: q.name, kind: 'question' as const, text: q.text, go: 'waiting' })),
   ...db.all<any>(`SELECT t.id, t.title text, g.id game, g.name, (SELECT MAX(id) FROM reviews WHERE task_id=t.id) review, (SELECT COUNT(*) FROM reviews WHERE task_id=t.id AND status='changes') back FROM tasks t JOIN games g ON g.id=t.game_id WHERE t.status='review'`).map((t) => ({ key: `review ${t.id} ${t.back}`, game: t.game, name: t.name, kind: 'review' as const, text: t.text, go: `review/${t.review}` }))];
 /** The owner's phone. It hears what changed, about once a second. */
-const phone = phones({ db, url: () => `${sharing.url}/brickforeman`, may: () => !!sharing.info().user?.phone, open: () => sharing.line(), ask: phoneApp({ db, engine, dataDir: cfg.dataDir, plans: plansForPhone, numbers: (id) => onRoblox.numbers(id), roblox: { page: (id) => onRoblox.page(id), store: (id) => onRoblox.store(id), picture: (id, url) => onRoblox.picture(id, url), plan: (id) => planned.get(id) }, model: (id) => [...claudeList, ...codexList].find((m) => m.id === id)?.name ?? id }), keep: (saved) => { process.send?.({ keep: 'phone', saved }); }, changed: () => send('phone', {}), note: (title, body) => process.send?.({ note: { title, body } }), waiting: waitsNow, atPc });
+const phone = phones({ db, url: () => `${sharing.url}/brickforeman`, may: () => !!sharing.info().user?.phone, open: () => sharing.line(), ask: phoneApp({ db, engine, dataDir: cfg.dataDir, plans: plansForPhone, numbers: (id) => onRoblox.numbers(id), roblox: { page: (id) => onRoblox.page(id), store: (id) => onRoblox.store(id), picture: (id, url) => onRoblox.picture(id, url), plan: (id) => planned.get(id) },
+  app: { info: () => appNow(), update: () => updateNow(), cancel: () => update.cancel(), hurry: () => update.hurry() }, feedback: (id) => feedback.look(id), charts, libraryDir: cfg.libraryDir, model: (id) => [...claudeList, ...codexList].find((m) => m.id === id)?.name ?? id }), keep: (saved) => { process.send?.({ keep: 'phone', saved }); }, changed: () => send('phone', {}), note: (title, body) => process.send?.({ note: { title, body } }), waiting: waitsNow, atPc });
 phone.look();
 let looks: NodeJS.Timeout | null = null; for (const kind of ['change', 'event']) engine.on(kind, () => { looks ??= setTimeout(() => { looks = null; if (!closing) phone.look(); }, 2000).unref(); });
 const toPhone = new Map<string, NodeJS.Timeout>(), tellPhone = (game: number, what: 'changed' | 'writing', after: number) => { const k = `${what} ${game}`; if (!phone.any() || toPhone.has(k)) return; toPhone.set(k, setTimeout(() => { toPhone.delete(k); phone.tell(what === 'changed' ? { changed: game } : { writing: game, text: engine.leadSays(game).slice(-6000) }); }, after)); };
-for (const kind of ['change', 'event']) engine.on(kind, (v: { gameId: number }) => tellPhone(v.gameId, 'changed', 1200)); engine.on('delta', (v: { gameId: number }) => tellPhone(v.gameId, 'writing', 700));
+for (const kind of ['change', 'event']) engine.on(kind, (v: { gameId?: number }) => { if (v.gameId) tellPhone(v.gameId, 'changed', 1200); }); engine.on('delta', (v: { gameId: number }) => tellPhone(v.gameId, 'writing', 700));
 const shared = uploads({ ask: sharing.ask, user: () => sharing.info().user, models: engine.models, styles: engine.styles, dir: join(cfg.dataDir, 'shared'), changed: () => send('shares', {}) });
 const wrapAsync = <T>(fn: () => T | Promise<T>): Promise<T> => (async () => fn())().catch((e) => { throw e instanceof UserError ? e : new UserError(e.message); });
 const planned = releases({ db, hinders: (id, publish, here) => onRoblox.hinders(id, publish, here), busy: (id) => onRoblox.sending(id), publish: (id, here) => onRoblox.publish(id, here), restart: (id, o) => onRoblox.restart(id, o), say: (id, text) => engine.tell(id, text), changed: () => send('roblox', {}),
@@ -156,8 +158,19 @@ const planned = releases({ db, hinders: (id, publish, here) => onRoblox.hinders(
 const backup = backups({ ...cfg, games: () => db.all('SELECT id, path FROM games'), changed: () => send('backups', {}), again: () => { if (process.send) process.send({ restart: true }); else setTimeout(close, 500); } });
 const power = powerOff({ can: process.platform === 'win32' && !!process.send, resting: () => engine.resting() && !backup.busy() && !shared.busy() && !imports.busy() && !onRoblox.busy() && !planned.busy() && !ahead.busy() && !((planned.next() ?? Infinity) < Date.now() + 12 * 3_600_000), off: () => process.send!({ powerOff: true }), changed: () => send('poweroff', {}),
   ...(process.env.GAME_MAKER_OFF ? { quiet: 500, countdown: 2500, every: 250 } : {}) }); // for tests, where the PC stays on
+/** What the desktop app says about a newer version that is ready. */
+let newer: { next: string; local: boolean } | null = null, appSaid = '', appSoon: NodeJS.Timeout | null = null;
+const appNow = (): PhoneApp => { const u = update.info(); return { ready: newer && { name: newer.local ? '' : newer.next }, updating: u.on ? { names: u.names.slice(0, 20), other: u.other, closing: u.closing } : null, paused: engine.allPaused(), working: engine.working() }; };
+/** The phone hears about the app itself, once for each change. */
+function tellApp() { if (appSoon) return; appSoon = setTimeout(() => { appSoon = null; if (closing || !phone.any()) { appSaid = ''; return; } const v = JSON.stringify(appNow()); if (v !== appSaid) { appSaid = v; phone.tell({ app: JSON.parse(v) }); } }, 400); appSoon.unref(); }
+engine.on('change', tellApp);
+/** The same as Update now in the app's own window. It answers once everybody was asked to pause. */
+async function updateNow() {
+  if (update.info().on) return; if (!newer || !process.send) throw new UserError('There is no newer version waiting.'); process.send({ installUpdate: true });
+  for (let i = 0; i < 100 && !update.info().on; i++) await new Promise((r) => setTimeout(r, 200)); if (!update.info().on) throw new UserError('The update did not start. Look at Brick Foreman on your PC.');
+}
 /** The desktop app asks for this before it installs an update, and closes when it hears that nobody works any more. */
-const update = updating({ engine, other: () => imports.busy() ? 'the import of a game' : onRoblox.busy() || planned.busy() ? 'something on its way to Roblox' : shared.busy() ? 'something you are sharing' : backup.busy() ? 'a backup' : '', close: () => process.send?.({ updateNow: true }), changed: () => send('updating', {}) });
+const update = updating({ engine, other: () => imports.busy() ? 'the import of a game' : onRoblox.busy() || planned.busy() ? 'something on its way to Roblox' : shared.busy() ? 'something you are sharing' : backup.busy() ? 'a backup' : '', close: () => process.send?.({ updateNow: true }), changed: () => { send('updating', {}); if (update.info().closing) phone.tell({ app: appNow() }); else tellApp(); } }); // the connection ends a moment after the last one
 const imports = importing({ db, dataDir: cfg.dataDir, get rojo() { return made3d.rojo(); }, root: ROOT, changed: () => send('import', {}), added: (id) => engine.imported(id), said: async (id) => { const c = lastSaid(id); return c.length ? c : await codexSaid(id) ?? []; }, hide: tmpdir(),
   sessions: async () => { const [a, b] = await Promise.allSettled([import('@anthropic-ai/claude-agent-sdk').then((x) => x.listSessions()), codexSessions()]); if (a.status === 'rejected' && b.status === 'rejected') throw a.reason; return [...(a.status === 'fulfilled' ? a.value : []), ...(b.status === 'fulfilled' ? b.value : [])]; } });
 const limits: Partial<Record<Provider, { at: number; answer: Promise<PlanLimit[] | null> }>> = {};
@@ -252,6 +265,7 @@ const routes: [string, RegExp, Handler][] = [
   ['GET', /^\/api\/backups$/, () => backup.info()],
   ['POST', /^\/api\/backups$/, async (q) => { const b = await body(q); wrap(() => {
     if (typeof b.folder === 'string') backup.choose(b.folder.trim()); else if (b.run === true) backup.run(); else if (b.seen === true) backup.seen(); else if (typeof b.restore === 'string' && Array.isArray(b.parts)) backup.restore(b.restore, b.parts); else if (typeof b.show === 'string') { const x = backup.info(); if (!x.list.some((y) => y.name === b.show)) throw new UserError('This backup is not there any more'); process.send?.({ show: join(x.folder, b.show, 'backup.json') }); } else throw new UserError('Nothing to do'); }); return backup.info(); }],
+  ['POST', /^\/api\/agents\/pause$/, async (q) => { if ((await body(q)).on === true) engine.easeOff(undefined, true); else engine.goOn(true); return engine.allPaused() ?? {}; }],
   ['GET', /^\/api\/updating$/, () => update.info()],
   ['POST', /^\/api\/updating$/, async (q) => { const b = await body(q); if (b.wait === false) update.hurry(); else if (b.cancel === true) update.cancel(); return update.info(); }],
   ['GET', /^\/api\/phone$/, () => phone.info()],

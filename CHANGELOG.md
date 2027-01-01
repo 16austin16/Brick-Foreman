@@ -3,7 +3,8 @@
 ## Next version
 
 **New**
-- Being tried out, and not open to everybody yet: Brick Foreman on your phone. Read the chat, write to the orchestrator, answer questions, and look at finished work and approve it, while your PC runs at home. You sign in with the GitHub or Discord account you use for sharing and link the phone once with a code. It also shows how much of your plan is left, how your published game is doing, and its page on Roblox with what players can buy, and can tell you when a question or finished work waits. It is off until you turn it on under Settings, Phone.
+- Being tried out, and not open to everybody yet: Brick Foreman on your phone. Read the chat, write to the orchestrator, answer questions, and look at finished work and approve it, while your PC runs at home. You sign in with the GitHub or Discord account you use for sharing and link the phone once with a code. You can send pictures and screenshots to the orchestrator and to agents, pause all agents, and start an update of the app from there. It also shows how much of your plan is left, how your published game is doing, its page on Roblox with what players can buy, what players wrote, your library, and what is popular on Roblox, and can tell you when a question or finished work waits. It is off until you turn it on under Settings, Phone.
+- **Pause all agents** on the Agents page. Everybody finishes their step, and nobody starts until you let them go on, also after a restart. The orchestrator still answers you meanwhile, and you can review.
 - The orchestrator can read the feedback from your players, after you allow it once. Ask what they want, and it tells you what it would build and what you could answer. It cannot answer players itself.
 
 **Fixed**
