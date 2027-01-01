@@ -4,7 +4,8 @@ import { createRoot } from 'react-dom/client';
 import type { PhoneCard, PhoneGame, PhoneMessage, PhonePicture, PhoneReview, PhoneTask } from '../../server/phoneapp.ts';
 import { Rich } from '../src/rich.tsx';
 import { connect, type Now } from './line.ts';
-import { GameNumbers, Usage } from './looking.tsx';
+import { GameNumbers, OnRoblox, Usage } from './looking.tsx';
+import { load, Shown } from './pic.tsx';
 import { can, isOn, renew, turnOff, turnOn } from './push.ts';
 import './style.css';
 
@@ -22,19 +23,6 @@ function useAct() {
   return { busy, act, note: error && <p className="error" role="alert">{error}</p> };
 }
 
-// Pictures and videos come over the line too, and are kept while the page is open.
-const files = new Map<string, Promise<string>>();
-function load(ask: Ask, path: string) {
-  let f = files.get(path); if (f) { files.delete(path); files.set(path, f); return f; } // used last goes last
-  f = ask<Blob>('file', { path }).then((b) => URL.createObjectURL(new Blob([b], { type: /\.mp4$/i.test(path) ? 'video/mp4' : /\.png$/i.test(path) ? 'image/png' : /\.webp$/i.test(path) ? 'image/webp' : 'image/jpeg' }))); files.set(path, f); f.catch(() => files.delete(path));
-  if (files.size > 50) { const [old, was] = files.entries().next().value!; files.delete(old); was.then((u) => setTimeout(() => URL.revokeObjectURL(u), 60_000), () => {}); } return f;
-}
-function Shown({ ask, path, alt, big }: { ask: Ask; path: string; alt: string; big?: (url: string, alt: string) => void }) {
-  const [url, setUrl] = useState(''), [bad, setBad] = useState(''), box = useRef<HTMLDivElement>(null), [near, setNear] = useState(false);
-  useEffect(() => { const o = new IntersectionObserver((e) => { if (e.some((x) => x.isIntersecting)) { setNear(true); o.disconnect(); } }, { rootMargin: '300px' }); o.observe(box.current!); return () => o.disconnect(); }, []);
-  useEffect(() => { if (!near) return; let on = true; load(ask, path).then((u) => { if (on) setUrl(u); }, (e) => { if (on) setBad(e.message); }); return () => { on = false; }; }, [near, path]);
-  return <div ref={box} className="pic">{url ? big ? <button aria-label={`${alt}, make it bigger`} onClick={() => big(url, alt)}><img src={url} alt={alt} /></button> : <img src={url} alt={alt} /> : <span className="muted small">{bad || 'Loading picture'}</span>}</div>;
-}
 /** Loaded only when asked for: a video uses up mobile data. */
 function Video({ ask, p }: { ask: Ask; p: PhonePicture }) {
   const [url, setUrl] = useState(''), a = useAct();
@@ -74,15 +62,15 @@ function Work({ t }: { t: PhoneTask }) {
   return <a className="item" href={t.review ? `#review/${t.review}` : `#task/${t.id}`}><span className={`dot ${t.busy ? 'running' : t.status}`} /><span><strong>{t.title}</strong><small>{phase(t)}, {t.agent}{t.since ? `, ${span(Date.now() - t.since + t.worked)}` : ''}</small>{(t.busy ? t.line : t.error) && <small className="step">{t.busy ? t.line : t.error}</small>}</span></a>;
 }
 /** Pages that are not on the phone yet. Settings and the Admin page stay on the PC. */
-const IN_MENU = ['work', 'usage', 'numbers'];
+const IN_MENU = ['work', 'usage', 'numbers', 'roblox'];
 /** A pull with the finger, up or down. */
 const pull = (then: () => void, way: 'up' | 'down') => { let from = 0; return { onTouchStart: (e: React.TouchEvent) => { from = e.touches[0].clientY; }, onTouchEnd: (e: React.TouchEvent) => { const by = e.changedTouches[0].clientY - from; if (way === 'up' ? by < -30 : by > 60) then(); } }; };
 /** The menu that comes up from the bottom. The bar with the pages stays in sight below it. */
 function Menu({ page, working, close, children }: { page: string; working: number; close: () => void; children: ReactNode }) {
   const box = useRef<HTMLDivElement>(null), down = useRef({ top: 0, ...pull(close, 'down') }); useEffect(() => { box.current!.focus({ preventScroll: true }); const f = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); }; addEventListener('keydown', f); return () => removeEventListener('keydown', f); }, []);
   return <div className="over" onClick={(e) => { if (e.target === e.currentTarget) close(); }}><div className="drawer" role="dialog" aria-label="Menu" tabIndex={-1} ref={box} onTouchStart={(e) => { down.current.top = box.current!.scrollTop; down.current.onTouchStart(e); }} onTouchEnd={(e) => { if (down.current.top <= 0) down.current.onTouchEnd(e); }}>
-    <span className="grip" aria-hidden="true" />{[['work', 'Agents', working ? `${working} working now` : 'Nobody is working right now'], ['usage', 'Usage', 'How much of your plan is left'], ['numbers', 'Numbers', 'How your published game is doing']].map(([x, name, what]) => <a key={x} className="item" href={`#${x}`} onClick={close} aria-current={page === x ? 'page' : undefined}><span><strong>{name}</strong><small>{what}</small></span></a>)}
-    <p className="muted small">Coming later: Library, Roblox page and Trending.</p>
+    <span className="grip" aria-hidden="true" />{[['work', 'Agents', working ? `${working} working now` : 'Nobody is working right now'], ['usage', 'Usage', 'How much of your plan is left'], ['numbers', 'Numbers', 'How your published game is doing'], ['roblox', 'Roblox page', 'What players see, and what they can buy']].map(([x, name, what]) => <a key={x} className="item" href={`#${x}`} onClick={close} aria-current={page === x ? 'page' : undefined}><span><strong>{name}</strong><small>{what}</small></span></a>)}
+    <p className="muted small">Coming later: Library and Trending.</p>
     <h2>This phone</h2>{children}</div></div>;
 }
 function Tasks({ g }: { g: PhoneGame }) {
@@ -179,7 +167,7 @@ function App() {
     {page === 'review' && sub ? <Review key={sub} id={Number(sub)} {...{ ask, tick }} again={refresh} big={show} /> : page === 'task' && sub ? <TaskPage key={sub} t={g.tasks.find((t) => t.id === Number(sub))} {...{ ask, tick }} again={refresh} big={show} /> : <>
       <header className="top">{games.length > 1 ? <select aria-label="Game" value={at} onChange={(e) => setId(Number(e.target.value))}>{games.map((x) => <option key={x.id} value={x.id}>{x.name}{x.id !== at && x.asks + x.ready ? ` (${x.asks + x.ready})` : ''}</option>)}</select> : <h1>{g.name}</h1>}</header>
       {g.paused && g.paused > Date.now() && <p className="lost">Your plan is used up. Agents go on at {time(g.paused)}.</p>}
-      <main>{tab === 'chat' ? <Chat key={g.id} g={g} messages={messages} ask={ask} big={show} older={async () => { const old = await ask<PhoneMessage[]>('older', { game: g.id, before: messages[0].id }); setMessages((m) => [...old, ...m]); }} /> : tab === 'work' ? <Tasks g={g} /> : tab === 'usage' ? <Usage ask={ask} /> : tab === 'numbers' ? <GameNumbers key={g.id} ask={ask} game={g.id} /> : <Waits g={g} ask={ask} again={refresh} />}</main>
+      <main>{tab === 'chat' ? <Chat key={g.id} g={g} messages={messages} ask={ask} big={show} older={async () => { const old = await ask<PhoneMessage[]>('older', { game: g.id, before: messages[0].id }); setMessages((m) => [...old, ...m]); }} /> : tab === 'work' ? <Tasks g={g} /> : tab === 'usage' ? <Usage ask={ask} /> : tab === 'numbers' ? <GameNumbers key={g.id} ask={ask} game={g.id} /> : tab === 'roblox' ? <OnRoblox key={g.id} ask={ask} game={g.id} big={show} /> : <Waits g={g} ask={ask} again={refresh} />}</main>
       <div className="bar">{menu && <Menu page={tab} working={working} close={() => setMenu(false)}><Notes ask={ask} /><button onClick={() => sign(false)}>Sign out</button><button className="red" onClick={() => { if (confirm('Unlink this phone? To use it again, you link it on your PC.')) sign(true); }}>Sign out and unlink this phone</button></Menu>}
       <nav aria-label="Pages" {...pull(() => setMenu(true), 'up')}>{([['waiting', 'Approvals', waiting], ['chat', 'Chat', 0]] as const).map(([x, name, n]) => <a key={x} href={`#${x}`} onClick={() => setMenu(false)} aria-current={x === tab ? 'page' : undefined}>{name}{n > 0 && <Fragment> <span className="badge ask">{n}</span></Fragment>}</a>)}<button className={IN_MENU.includes(tab) ? 'here' : ''} aria-expanded={menu} onClick={() => setMenu(!menu)}>Menu{working > 0 && <Fragment> <span className="badge" aria-label={`${working} ${working === 1 ? 'agent works' : 'agents work'}`}>{working}</span></Fragment>}</button></nav></div></>}
     {big && <div className="big" role="dialog" aria-label={big.alt}><button onClick={() => setBig(null)}>Close</button><div><img src={big.url} alt={big.alt} /></div></div>}

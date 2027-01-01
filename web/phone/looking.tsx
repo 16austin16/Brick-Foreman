@@ -1,10 +1,11 @@
-// The two pages that are only for looking: how much of the plan is left, and how the published game does.
+// The pages that are only for looking: how much of the plan is left, how the published game does, and its page on Roblox.
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { PhoneNumbers, PhoneUsage } from '../../server/phoneapp.ts';
+import type { PhoneNumbers, PhoneRoblox, PhoneSale, PhoneStore, PhoneUsage } from '../../server/phoneapp.ts';
 import type { LineId } from '../../server/numbers.ts';
 import { num } from '../src/api.ts';
 import { Bars, KINDS, LINES, Plot, share, shortNum } from '../src/plot.tsx';
 import type { connect } from './line.ts';
+import { Shown } from './pic.tsx';
 type Ask = ReturnType<typeof connect>['ask'];
 
 /** Asks when the page opens, and again after the time that next says. What was there stays in sight meanwhile. */
@@ -52,4 +53,27 @@ export function GameNumbers({ ask, game }: { ask: Ask; game: number }) {
       {n.sells.length > 0 && <section><h2>What sells</h2><Bars head={['Item', 'Robux']} rows={n.sells.map((x) => ({ label: x.name, part: x.robux / n.sells[0].robux, text: num(Math.round(x.robux)) }))} /></section>}
       {(n.page || n.crashes) && <section><h2>Also</h2>{n.page && <p>{num(n.page.seen)} people were shown the game on Roblox and {num(n.page.played)} played it, {share(n.page.played / n.page.seen)}.</p>}{n.crashes && <p>{num(n.crashes.count)} crashes in {num(n.crashes.visits)} visits, {share(n.crashes.count / n.crashes.visits)}.</p>}</section>}
       {n.missing.length > 0 && <p className="muted small">Roblox did not give this just now: {n.missing.join(', ')}.</p>}</>}</div>;
+}
+
+function Sale({ ask, title, about, list, none }: { ask: Ask; title: string; about: string; list: PhoneSale[]; none: string }) {
+  return <section><h2>{title}{list.length > 0 && <span className="muted"> {list.length}</span>}</h2>{list.length ? <><p className="muted small">{about}</p><ul className="sale">{list.map((x, i) => <li key={i}>{x.icon ? <Shown key={x.icon} ask={ask} path={x.icon} alt="" /> : <span className="noicon" aria-hidden="true">{x.name.slice(0, 1).toUpperCase()}</span>}<div><strong>{x.name}</strong>{x.about && x.about !== x.name && <p>{x.about}</p>}<p className="price">{x.price !== null && `${num(x.price)} Robux`}{!x.onSale ? `${x.price !== null ? ', ' : ''}not for sale` : x.varies && ', can differ per player'}</p></div></li>)}</ul></> : <p className="muted">{none}</p>}</section>;
+}
+const day = (t: number) => { const d = new Date(t), time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); return d.toDateString() === new Date().toDateString() ? `today at ${time}` : `${d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })} at ${time}`; };
+export function OnRoblox({ ask, game, big }: { ask: Ask; game: number; big: (url: string, alt: string) => void }) {
+  const l = useLook<PhoneRoblox>(() => ask('roblox', { game }), String(game), (v) => v.wait ? 1500 : v.busy ? 5000 : v.iconWait || v.images.some((x) => !x.shown) ? 30_000 : 90_000), last = useRef<Extract<PhoneRoblox, { wait: false }> | null>(null); if (l.data && !l.data.wait) last.current = l.data; const p = last.current;
+  return <div className="list"><header className="onroblox">{p?.icon && <Shown key={p.icon} ask={ask} path={p.icon} alt={`Icon of ${p.title}`} />}<div><h1>{p ? p.title : 'Roblox page'}</h1>{p && <p className="muted small">{p.link ? [p.by && `By ${p.by}`, p.visibility === 'private' ? 'Private' : p.visibility === 'public' ? 'Public' : ''].filter(Boolean).join('. ') : 'Not on Roblox yet'}</p>}</div></header>
+    {l.error && <p className="error" role="alert">{l.error}</p>}{!p ? !l.error && <p className="muted" role="status">Asking Roblox…</p> : <>
+      {p.busy && <p className="working" role="status"><span className="dot running" /> {p.busy}…</p>}{p.problem && !p.busy && <p className="error">{p.problem}</p>}
+      {p.link && <a className="button" href={p.link} target="_blank" rel="noreferrer">Open on Roblox</a>}
+      {p.stats && <dl className="stats">{([['Playing now', p.stats.players], ['Visits', p.stats.visits], ['Favorites', p.stats.favorites]] as const).map(([name, n]) => <div key={name}><dt>{name}</dt><dd>{num(n)}</dd></div>)}</dl>}
+      {p.link ? <section><h2>Publishing</h2>{p.saved ? <p>Last saved on Roblox {day(p.saved.at)}, version {p.saved.version}. <strong>{p.saved.live ? 'Players have it.' : 'Players do not have it yet.'}</strong></p> : p.pushed ? <p>Last published {day(p.pushed.at)}{p.pushed.version ? `, version ${p.pushed.version}` : ''}.</p> : <p>Not published from Brick Foreman yet.</p>}
+        {p.plan && <p>Planned for {day(p.plan.at)}{p.plan.every === 1 ? ', and every day after that' : p.plan.every === 7 ? ', and every week after that' : ''}: {[p.plan.publish && 'the game is published', p.plan.restart === 'all' ? 'all servers restart' : p.plan.restart === 'old' && 'servers with an older version restart'].filter(Boolean).join(', then ')}.</p>}{p.last && <p className={p.last.ok ? 'muted small' : 'error small'}>Last planned update, {day(p.last.at)}: {p.last.text}</p>}
+        {p.unsent && <p>Some changes to this page did not reach Roblox yet.</p>}{([['animation', p.todo.animations], ['sound', p.todo.sounds]] as const).map(([what, x]) => x.length > 0 && <p key={what}>{x.length} approved {what}{x.length > 1 ? 's are' : ' is'} not on Roblox yet: {x.slice(0, 6).join(', ')}{x.length > 6 ? ` and ${x.length - 6} more` : ''}.</p>)}<p className="muted small">You publish and change this page on your PC.</p></section> : <p>Put it on Roblox from the Roblox page of the app on your PC. This is what it would show.</p>}
+      {(p.images.length > 0 || p.iconWait) && <section><h2>Pictures</h2>{p.iconWait && <p className="muted small">Roblox is checking the new icon. Players see it after that.</p>}{p.images.map((x, i) => x.shown ? <Shown key={x.shown} ask={ask} path={x.shown} alt={`Picture ${i + 1} of the page`} big={big} /> : <p key={x.id} className="muted small">Roblox is still checking picture {i + 1}.</p>)}</section>}
+      <section><h2>Description</h2>{p.about ? <p className="lines">{p.about}</p> : <p className="muted">There is no description yet.</p>}</section>{p.link && <ForSale ask={ask} game={game} />}</>}</div>;
+}
+/** Asked for apart from the page, because Roblox takes longer over it. */
+function ForSale({ ask, game }: { ask: Ask; game: number }) {
+  const l = useLook<PhoneStore>(() => ask('store', { game }), String(game), (v) => v.wait ? 1500 : 5 * 60_000), last = useRef<Extract<PhoneStore, { wait: false }> | null>(null); if (l.data && !l.data.wait) last.current = l.data; const s = last.current;
+  return <>{l.error && <p className="error">{l.error}</p>}{!s ? !l.error && <p className="muted" role="status">Asking Roblox what players can buy…</p> : <>{s.problems.map((x) => <p key={x} className="error small">{x}</p>)}<Sale ask={ask} title="Passes" about="Bought once and kept." list={s.passes} none="No passes." /><Sale ask={ask} title="Developer products" about="Can be bought again and again." list={s.products} none={s.needs ? 'Your Roblox key may not read these. The Roblox page on your PC shows how to allow it.' : 'No developer products.'} /></>}</>;
 }

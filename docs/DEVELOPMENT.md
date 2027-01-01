@@ -178,10 +178,10 @@ Three parts, all about the published game: controls (`server/admin.ts`), feedbac
 
 Being tried out: only for the admins of the sharing service and the accounts in its `PHONES`.
 
-- `web/phone/`: the page, built by `vite.phone.config.js` into `share/public/` and served by the sharing service at `/brickforeman/`. `looking.tsx` has the pages that only show something, Usage and Numbers. Their graphs are the app's own, from `web/src/plot.tsx`.
+- `web/phone/`: the page, built by `vite.phone.config.js` into `share/public/` and served by the sharing service at `/brickforeman/`. `looking.tsx` has the pages that only show something: Usage, Numbers and the Roblox page. Their graphs are the app's own, from `web/src/plot.tsx`.
 - `share/src/phone.ts`: one room (a Durable Object) for each account. It passes messages between the PC and the phones, and keeps and logs nothing.
 - `server/phone.ts`: the PC's side. The app opens the connection, so nothing at home listens. It also holds the list of linked phones.
-- `server/phoneapp.ts`: everything a phone may ask for. Add to this list with care. Cards with an action are only for the PC unless they are named there.
+- `server/phoneapp.ts`: everything a phone may ask for. Add to this list with care. Cards with an action are only for the PC unless they are named there. Pictures from Roblox get a name of their own (`/onroblox/…`), so a phone can only fetch what the page showed it and never names an address.
 - `server/push.ts`: notifications (Web Push). The PC encrypts each one for that phone and sends it to Apple, Google, Mozilla or Microsoft itself, and to no other address, because the address comes from the phone. `web/phone/public/sw.js` shows them. `phones()` decides what is new: each question and finished job is told once, after 20 seconds, and not while the page or the app is being looked at.
 - `server/tunnel.ts`: the encryption, used on both ends. Lasting and fresh P-256 keys on both sides, HKDF, and AES-GCM with a counter, so messages cannot be read, changed, repeated or left out without the line ending.
 

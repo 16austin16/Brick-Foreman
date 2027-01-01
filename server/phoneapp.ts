@@ -1,11 +1,13 @@
-// Everything a linked phone may see and do. What is not in this list does not exist for it: no settings, no accounts or keys, nothing about the published game,
+// Everything a linked phone may see and do. What is not in this list does not exist for it: no settings, no accounts or keys, no publishing (what it sees of the published game is only to look at),
 // no files of the PC apart from the pictures and videos agents made or the owner sent, and no cards that change the live game.
+import { createHash } from 'node:crypto';
 import { createReadStream, existsSync, statSync } from 'node:fs';
 import { extname, join } from 'node:path';
 import type { Db, Game, Question, Review, Task } from './db.ts';
 import type { Engine } from './engine.ts';
 import { UserError } from './engine.ts';
-import type { NumbersPage } from './roblox.ts';
+import type { NumbersPage, RobloxPage, Store } from './roblox.ts';
+import type { Releases } from './releases.ts';
 import type { PlanLimit, UsageRow } from './usage.ts';
 import type { Numbers } from './numbers.ts';
 
@@ -26,18 +28,34 @@ export interface PhonePlan { name: string; list: PlanLimit[] | null; error: stri
 export interface PhoneUsage { plans: PhonePlan[]; /** Dollars on the API key this month. left: null without an amount. */ credit: { left: number | null; may: number; spent: number; since: number; again: number; empty: boolean } | null; /** All of Claude runs on a key. */ paid: boolean; total: { cost: number; tokens: number; runs: number; unpriced: number }; agents: { name: string; model: string; cost: number; tokens: number; runs: number }[]; games: { name: string; cost: number; tokens: number }[] }
 /** wait: Roblox is still answering, so ask again. */
 export type PhoneNumbers = { wait: true } | { wait: false; needs: NumbersPage['needs']; numbers: (Omit<Numbers, 'fix'> & { fix: { id: string; title: string; why: string }[] }) | null };
+/** The game's page on Roblox, without anything about the key. */
+export type PhoneRoblox = { wait: true } | { wait: false; link: string | null; title: string; about: string; by: string; icon: string | null; iconWait: boolean; /** shown: null while Roblox checks it. */ images: { id: string; shown: string | null }[]; visibility: 'public' | 'private' | null; stats: { players: number; visits: number; favorites: number } | null; busy: string; problem: string; unsent: boolean;
+  /** When it was last published from the app. */ pushed: { at: number; version: number } | null; /** Last saved in its place on Roblox, when it is built there. */ saved: { at: number; version: number; live: boolean } | null; plan: { at: number; publish: boolean; restart: string; every: number } | null; last: Releases['last']; /** Approved and not on Roblox yet. */ todo: { animations: string[]; sounds: string[] } };
+export interface PhoneSale { name: string; about: string; price: number | null; onSale: boolean; varies: boolean; icon: string | null }
+export type PhoneStore = { wait: true } | { wait: false; passes: PhoneSale[]; products: PhoneSale[]; /** The key may not see developer products. */ needs: boolean; problems: string[] };
 
 const cut = (s: string | null | undefined, n = LONG) => { const t = s ?? ''; return t.length > n ? `${t.slice(0, n)}\n\n(The rest is on your PC.)` : t; };
 const int = (v: unknown) => { if (!Number.isInteger(v) || (v as number) < 1) throw new UserError('Unknown number'); return v as number; };
 const words = (v: unknown, need = true) => { if (typeof v !== 'string' || v.length > 20_000) throw new UserError('That text is too long'); if (need && !v.trim()) throw new UserError('Write something first'); return v.trim(); };
 
-export function phoneApp(d: { db: Db; engine: Engine; dataDir: string; /** How full each plan is. */ plans?: () => Promise<{ paid: boolean; list: PhonePlan[] }>; numbers?: (game: number) => Promise<NumbersPage>; /** What a model is called. */ model?: (id: string) => string; /** How long a phone waits for one answer about the numbers. */ patience?: number }) {
+export function phoneApp(d: { db: Db; engine: Engine; dataDir: string; /** How full each plan is. */ plans?: () => Promise<{ paid: boolean; list: PhonePlan[] }>; numbers?: (game: number) => Promise<NumbersPage>; /** The game's page on Roblox. picture only fetches what that page shows. */ roblox?: { page: (game: number) => Promise<RobloxPage>; store: (game: number) => Promise<Store>; picture: (game: number, url: string) => Promise<Buffer>; plan: (game: number) => Releases }; /** What a model is called. */ model?: (id: string) => string; /** How long a phone waits for one answer from Roblox. */ patience?: number }) {
   const { db, engine } = d, state = (id: number) => engine.state(id);
   const ready = (t: { status: string; busy: boolean }) => t.status === 'review' && !t.busy;
   const message = (m: any): PhoneMessage => ({ id: m.id, role: m.role, text: cut(m.text), pictures: JSON.parse(m.pictures || '[]').map((p: string) => `/pasted/${m.game_id}/${p}`), created: m.created });
   const reviewOf = (id: number) => { const r = db.get<Review>('SELECT * FROM reviews WHERE id=?', id), t = r && db.get<Task>('SELECT * FROM tasks WHERE id=?', r.task_id); if (!r || !t) throw new UserError('That version is not there any more'); return { r, t }; };
   const card = (id: number) => { const q = db.get<Question>('SELECT * FROM questions WHERE id=?', id); if (!q) throw new UserError('That question is not there any more'); return q; };
   const PIC = /\.(png|jpe?g)$/i, shot = (x: unknown) => typeof x === 'string' && x ? `/shots/${x}` : undefined;
+
+  const there = (v: unknown) => { const id = int(v); if (!db.get('SELECT id FROM games WHERE id=?', id)) throw new UserError('That game is not there any more'); return id; }, mine = <T,>(x: T | undefined): T => { if (!x) throw new UserError('This is only possible on your PC.'); return x; };
+  /** Roblox can take a while. The phone then hears null, and asks again for the same answer. */
+  const asked = new Map<string, Promise<any>>();
+  async function inTime<T>(key: string, get: () => Promise<T>): Promise<T | null> {
+    let p = asked.get(key) as Promise<T> | undefined; if (!p) { p = get().finally(() => asked.delete(key)); asked.set(key, p); p.catch(() => {}); } let late: NodeJS.Timeout | undefined;
+    return Promise.race([p, new Promise<null>((ok) => { late = setTimeout(() => ok(null), d.patience ?? 15_000); })]).finally(() => clearTimeout(late));
+  }
+  /** Pictures of the Roblox page get a name here, so a phone can only ask for one the page showed, and never names an address itself. */
+  const shownThere = new Map<string, { game: number; url: string }>();
+  const named = (game: number, url: string | null) => { if (!url) return null; const name = `${createHash('sha256').update(`${game} ${url}`).digest('hex').slice(0, 24)}.png`; shownThere.delete(name); shownThere.set(name, { game, url }); if (shownThere.size > 2000) shownThere.delete(shownThere.keys().next().value!); return `/onroblox/${name}`; };
 
   const can: Record<string, (b: any) => unknown> = {
     games: () => db.all<Game>('SELECT * FROM games ORDER BY id DESC').map((g) => ({ id: g.id, name: g.name, asks: db.get<{ n: number }>('SELECT COUNT(*) n FROM questions WHERE game_id=? AND answer IS NULL', g.id)!.n, ready: db.get<{ n: number }>(`SELECT COUNT(*) n FROM tasks WHERE game_id=? AND status='review'`, g.id)!.n })),
@@ -54,8 +72,9 @@ export function phoneApp(d: { db: Db; engine: Engine; dataDir: string; /** How f
       const made = (JSON.parse(r.pictures || '[]') as any[]).map((p) => ({ name: String(p.name), before: shot(p.before), after: shot(p.after), shot: shot(p.shot), video: shot(p.video) })), own = files.filter((f) => f.status !== 'D' && PIC.test(f.path) && !/textures\//i.test(f.path)).slice(0, 12).map((f) => ({ name: f.path.split('/').at(-1)!, shot: `/review/${r.id}/${f.path}` }));
       return { id: r.id, task: t.id, title: t.title, agent: s.agent, version: r.version, open: r.status === 'pending' && ready(s), status: r.status, summary: cut(r.summary), details: cut(r.details), check: cut(r.how_to_check), checks: JSON.parse(r.checks || '[]'), report: cut(r.report), asked: before?.note ? cut(before.note) : '', pictures: [...made, ...own], files: files.slice(0, 200).map((f) => ({ status: f.status, path: f.path })) };
     },
-    file(b) {
-      const path = words(b.path), at = path.match(/^\/(?:shots|pasted\/(\d+))\/([\w-][\w.-]*)$/), of = path.match(/^\/review\/(\d+)\/(.+)$/);
+    async file(b) {
+      const path = words(b.path), shop = path.match(/^\/onroblox\/([\da-f]{24}\.png)$/); if (shop) { const x = shownThere.get(shop[1]); if (!x) throw new UserError('This picture is not there any more'); return limited([await mine(d.roblox).picture(x.game, x.url).catch(() => { throw new UserError('This picture did not load'); })]); }
+      const at = path.match(/^\/(?:shots|pasted\/(\d+))\/([\w-][\w.-]*)$/), of = path.match(/^\/review\/(\d+)\/(.+)$/);
       if (of) { if (!PIC.test(of[2])) throw new UserError('Only pictures can be opened here'); const { r } = reviewOf(Number(of[1])), p = engine.reviewBlob(r.id, of[2]); p.stderr.resume(); return limited(p.stdout); }
       if (!at || !['.png', '.jpg', '.jpeg', '.mp4', '.webp'].includes(extname(at[2]).toLowerCase())) throw new UserError('Only pictures and videos can be opened here');
       const full = join(at[1] ? engine.pictureDir(Number(at[1])) : join(d.dataDir, 'shots'), at[2]); if (!existsSync(full) || !statSync(full).isFile()) throw new UserError('This picture is not there any more'); if (statSync(full).size > BIGGEST) throw new UserError('This is too big for the phone. Look at it on your PC.'); return limited(createReadStream(full, { highWaterMark: 128 * 1024 }));
@@ -68,9 +87,18 @@ export function phoneApp(d: { db: Db; engine: Engine; dataDir: string; /** How f
     },
     /** How the published game does. Roblox can take a minute, so the phone hears that it goes on and asks again. */
     async numbers(b): Promise<PhoneNumbers> {
-      const game = int(b.game); if (!db.get('SELECT id FROM games WHERE id=?', game)) throw new UserError('That game is not there any more'); if (!d.numbers) throw new UserError('This is only possible on your PC.'); let late: NodeJS.Timeout | undefined;
-      const v = await Promise.race([d.numbers(game), new Promise<null>((ok) => { late = setTimeout(() => ok(null), d.patience ?? 15_000); })]).finally(() => clearTimeout(late)); if (!v) return { wait: true };
+      const game = there(b.game), get = mine(d.numbers), v = await inTime(`numbers ${game}`, () => get(game)); if (!v) return { wait: true };
       return { wait: false, needs: v.needs, numbers: v.numbers && { ...v.numbers, fix: v.numbers.fix.map(({ id, title, why }) => ({ id, title, why })) } };
+    },
+    /** The game's page on Roblox, only to look at: changing it and publishing stay on the PC. */
+    async roblox(b): Promise<PhoneRoblox> {
+      const game = there(b.game), r = mine(d.roblox), p = await inTime(`page ${game}`, () => r.page(game)); if (!p) return { wait: true }; const { plan, last } = r.plan(game), off = (l: { name: string; state: string }[]) => l.filter((x) => x.state !== 'on').map((x) => x.name).slice(0, 100);
+      return { wait: false, link: p.linked && `https://www.roblox.com/games/${Number(p.linked.place)}`, title: p.title, about: cut(p.about), by: p.info?.by || p.group?.name || '', icon: named(game, p.icon), iconWait: p.iconWait, images: p.images.map((x) => ({ id: x.id, shown: named(game, x.url) })), visibility: p.visibility, stats: p.info && { players: p.info.players, visits: p.info.visits, favorites: p.info.favorites }, busy: p.busy, problem: cut(p.problem, 1500), unsent: p.unsent,
+        pushed: p.pushed && { at: p.pushed.at, version: p.pushed.version }, saved: p.online?.saved ? { at: p.online.saved.at, version: p.online.saved.version, live: p.online.saved.live } : null, plan: plan && { at: plan.at, publish: plan.publish, restart: plan.restart, every: plan.every }, last, todo: { animations: off(p.animations), sounds: off(p.sounds) } };
+    },
+    async store(b): Promise<PhoneStore> {
+      const game = there(b.game), r = mine(d.roblox), s = await inTime(`store ${game}`, () => r.store(game).catch((e) => { throw new UserError(e.message); })); if (!s) return { wait: true }; const row = (l: Store['passes']): PhoneSale[] => l.slice(0, 200).map((x) => ({ name: x.name, about: cut(x.about, 1000), price: x.price, onSale: x.onSale, varies: x.varies, icon: named(game, x.icon) }));
+      return { wait: false, passes: row(s.passes), products: row(s.products), needs: s.needs, problems: s.problems };
     },
     chat: (b) => { engine.chat(int(b.game), words(b.text)); },
     hush: (b) => { engine.stopLead(int(b.game)); },
@@ -83,4 +111,4 @@ export function phoneApp(d: { db: Db; engine: Engine; dataDir: string; /** How f
   };
   return async (what: string, body: any) => { if (!Object.hasOwn(can, what)) throw new UserError('This is only possible on your PC.'); return await can[what](body && typeof body === 'object' ? body : {}) as any; };
 }
-async function* limited(s: AsyncIterable<Uint8Array>) { let n = 0; for await (const x of s) { n += x.length; if (n > BIGGEST) throw new UserError('This is too big for the phone. Look at it on your PC.'); yield x; } }
+async function* limited(s: AsyncIterable<Uint8Array> | Iterable<Uint8Array>) { let n = 0; for await (const x of s) { n += x.length; if (n > BIGGEST) throw new UserError('This is too big for the phone. Look at it on your PC.'); yield x; } }
