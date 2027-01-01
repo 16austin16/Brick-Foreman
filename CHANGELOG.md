@@ -1,6 +1,6 @@
 # What's new
 
-## Next version
+## 0.1.0 beta 11, 31 December 2026
 
 **New**
 - Wherever the app asks you to add a permission to your Roblox key, it now links to your keys in the Creator Hub. The orchestrator gives you the link too.
