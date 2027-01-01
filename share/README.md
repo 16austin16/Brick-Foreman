@@ -8,6 +8,8 @@ It keeps an account number, a name and a username for each person, who shared wh
 
 Tests: `npm install` here, then `node --test test/share.test.ts` in the project folder. They run this service on your PC, with stand-ins for GitHub and Discord.
 
+The page for the owner's phone is here too, at `/brickforeman/`. The service passes messages between the phone and the PC, which are encrypted between those two, and keeps none of them. For now only admins and the accounts in `PHONES` can use it. See "The phone page" in `docs/DEVELOPMENT.md`.
+
 It also notes the player counts in Roblox's public charts every hour, for the graphs on the Trending page: hourly for five weeks, then one a day for two years. Anyone may read those; they say nothing about people.
 
 ## Going online
@@ -18,7 +20,7 @@ Run these in this folder.
 2. `npx wrangler d1 create brick-foreman`, and put the `database_id` it prints in `wrangler.jsonc`.
    Make two R2 buckets: `npx wrangler r2 bucket create brick-foreman-pending` and `npx wrangler r2 bucket create brick-foreman-models`.
 3. `npx wrangler d1 migrations apply brick-foreman --remote`
-4. `npx wrangler deploy`. It prints the address, `https://brick-foreman-share.<your name>.workers.dev`.
+4. `npm run deploy`, which builds the phone page and puts everything online. Run `npm install` in the project folder first. It prints the address, `https://brick-foreman-share.<your name>.workers.dev`.
 5. Make the two sign-ins:
    - GitHub: Settings > Developer settings > OAuth Apps > New. Callback URL: `<address>/signin/github/callback`
    - Discord: discord.com/developers/applications > New Application > OAuth2. Redirect: `<address>/signin/discord/callback`

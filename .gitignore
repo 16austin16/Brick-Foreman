@@ -11,3 +11,4 @@ config.json
 .dev.vars
 .claude/
 *.log
+share/public/

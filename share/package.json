@@ -4,7 +4,7 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "deploy": "wrangler deploy",
+    "deploy": "cd .. && npx vite build --config vite.phone.config.js && cd share && wrangler deploy",
     "check": "tsc --noEmit"
   },
   "devDependencies": {

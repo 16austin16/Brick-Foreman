@@ -9,7 +9,7 @@ import { build } from 'vite';
 /** The files of this folder that the app itself needs. */
 const PARTS = ['start.mjs', 'home.mjs', 'main.mjs', 'preload.cjs', 'draw.mjs', 'trailer.mjs', 'mp4.mjs', 'menu.mjs', 'update.mjs', 'links.mjs', 'icon.ico'];
 /** What is not part of the app. */
-export const LEFT_OUT = [/^\/(app|data|games|library|release|share|web|test|docs|\.claude|\.git|\.github)($|\/)/, /^\/[^/]+\.(md|cmd|lnk)$/, /^\/(config\.json|vite\.config\.js|tsconfig\.json|package-lock\.json|\.git\w+)$/, /^\/desktop\/(build\.mjs|release\.mjs|installer\.nsh)$/];
+export const LEFT_OUT = [/^\/(app|data|games|library|release|share|web|test|docs|\.claude|\.git|\.github)($|\/)/, /^\/[^/]+\.(md|cmd|lnk)$/, /^\/(config\.json|vite(\.phone)?\.config\.js|tsconfig\.json|package-lock\.json|\.git\w+)$/, /^\/desktop\/(build\.mjs|release\.mjs|installer\.nsh)$/];
 /** Puts a new version beside the one that is open. */
 export function wait(root, resources) {
   const next = join(resources, 'next'), half = `${next}.new`; for (const d of [half, next]) rmSync(d, { recursive: true, force: true });

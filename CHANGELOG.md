@@ -3,6 +3,7 @@
 ## Next version
 
 **New**
+- Being tried out, and not open to everybody yet: Brick Foreman on your phone. Read the chat, write to the orchestrator, answer questions, and look at finished work and approve it, while your PC runs at home. You sign in with the GitHub or Discord account you use for sharing and link the phone once with a code. It is off until you turn it on under Settings, Phone.
 - The orchestrator can read the feedback from your players, after you allow it once. Ask what they want, and it tells you what it would build and what you could answer. It cannot answer players itself.
 
 **Fixed**

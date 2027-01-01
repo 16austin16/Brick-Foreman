@@ -12,7 +12,7 @@ import { linkKind } from './links.mjs';
 import { changesSince, updater } from './update.mjs';
 
 const KEY = randomBytes(32).toString('hex'); // only this window knows it, so a browser cannot open the app
-const keyFiles = { claude: join(data, 'claude-key.bin'), roblox: join(data, 'roblox-key.bin') }, passFile = join(data, 'share-pass.bin'), answers = new Map();
+const keyFiles = { claude: join(data, 'claude-key.bin'), roblox: join(data, 'roblox-key.bin') }, passFile = join(data, 'share-pass.bin'), phoneFile = join(data, 'phone-key.bin'), answers = new Map();
 /** Closes the app and turns this PC off. */ let leaveFor = null, /** Closes it to install an update. */ updateNow = null, /** Closes it and opens it again. */ restart = null;
 let win = null, server = null, origin = '', quitting = false;
 
@@ -38,11 +38,12 @@ function startServer() {
     env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', GAME_MAKER_HOME: HOME, GAME_MAKER_PORT: '0', GAME_MAKER_KEY: KEY },
   });
   // The owner's API keys, if there are any: only this Windows user can unlock the files.
-  for (const [which, f] of [...Object.entries(keyFiles), ['share', passFile]]) { let savedKey = ''; try { savedKey = safeStorage.decryptString(readFileSync(f)); } catch { /* none, or made by another user */ } server.send({ savedKey, which }); }
+  for (const [which, f] of [...Object.entries(keyFiles), ['phone', phoneFile], ['share', passFile]]) { let savedKey = ''; try { savedKey = safeStorage.decryptString(readFileSync(f)); } catch { /* none, or made by another user */ } server.send({ savedKey, which }); }
   let tail = '';
   for (const s of [server.stdout, server.stderr]) s.on('data', (d) => { tail = (tail + d).slice(-1500); appendFileSync(log, d); });
   return new Promise((ok, no) => {
     server.on('message', (m) => { if (m.port) ok(m.port); if (m.restoring) bringingBack(m.restoring); if (m.restart === true) void restart?.();
+      if (m.keep === 'phone' && typeof m.saved === 'string' && safeStorage.isEncryptionAvailable()) writeFileSync(phoneFile, safeStorage.encryptString(m.saved));
       if (m.keep === 'share') { if (m.saved === null) rmSync(passFile, { force: true }); else if (safeStorage.isEncryptionAvailable()) writeFileSync(passFile, safeStorage.encryptString(m.saved)); }
       if (m.powerOff === true) void leaveFor?.();
       if (m.updateNow === true) void updateNow?.();

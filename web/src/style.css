@@ -168,3 +168,4 @@ dl{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}dt{font-size:13px;c
 .sale li:has(>.play){grid-template-columns:minmax(0,200px) minmax(0,1fr) auto}
 
 .trailer .ba{max-width:860px}.trailer .sale-head select{width:auto;max-width:60%}
+.steps{margin:0;padding-left:22px;display:grid;gap:6px}.link-code{width:150px!important;font:600 20px Consolas,monospace;letter-spacing:.08em}

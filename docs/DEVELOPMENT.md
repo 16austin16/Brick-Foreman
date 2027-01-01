@@ -174,6 +174,20 @@ Three parts, all about the published game: controls (`server/admin.ts`), feedbac
 
 **Feedback:** one entry per player, under a common start of the key. Which fields a message has is worked out from the message. A reply is saved beside the message as `fromApp` and never among the replies, because it is not filtered yet and only a running game can filter it. Whether a script handles `fromApp` is looked up in the code. The orchestrator reads the same list with `read_feedback`, after the owner allowed that data store once (`askToRead` in `server/engine.ts`, shared with `read_saved_data`). It gets names, not user numbers, and cannot answer or close anything.
 
+## The phone page
+
+Being tried out: only for the admins of the sharing service and the accounts in its `PHONES`.
+
+- `web/phone/`: the page, built by `vite.phone.config.js` into `share/public/` and served by the sharing service at `/brickforeman/`.
+- `share/src/phone.ts`: one room (a Durable Object) for each account. It passes messages between the PC and the phones, and keeps and logs nothing.
+- `server/phone.ts`: the PC's side. The app opens the connection, so nothing at home listens. It also holds the list of linked phones.
+- `server/phoneapp.ts`: everything a phone may ask for. Add to this list with care. Cards with an action are only for the PC unless they are named there.
+- `server/tunnel.ts`: the encryption, used on both ends. Lasting and fresh P-256 keys on both sides, HKDF, and AES-GCM with a counter, so messages cannot be read, changed, repeated or left out without the line ending.
+
+**What protects what.** The sign-in only decides who gets to the room. The PC decides which phone gets in, by the phone's own key. To link one, both ends work out six digits from all keys, and the owner types on the PC what the phone shows. The phone commits to its keys before it sees the PC's, so somebody in between has one guess in a million, and three wrong codes end the linking.
+
+**What is left.** The page itself comes from the sharing service. Whoever controls that could send out a changed page and then act as a linked phone. That is one reason why a phone cannot do more than the list in `phoneapp.ts`. A phone that is open in somebody else's hands can be used by them until it is removed on the PC.
+
 ## The game's own notes
 
 `server/notes.ts` shows the notes admins write in the game's own menu. They stay in the game's data store; the app keeps only where they are (`notes-<game>` in `settings`) and which ones went to the orchestrator. The place is guessed from the code and confirmed by the owner. What a note looks like is worked out from the ones that are there, so a new one has the same fields; if every note has a field the app does not know, it only reads. Each change is written over exactly the version that was read, and starts again if the game saved a newer one. Text for other admins has to go through Roblox's filter, which only a running game can ask for, so they get a stand-in for it. Nothing reaches the AI before the owner sends a note to the orchestrator.

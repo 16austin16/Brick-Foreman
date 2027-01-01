@@ -3,6 +3,7 @@ import { Fragment, lazy, StrictMode, Suspense, useCallback, useEffect, useMemo, 
 import { createRoot } from 'react-dom/client';
 import { Icon, useBar } from './bars.tsx';
 import { useAct } from './act.tsx';
+import { PhoneSection } from './phone.tsx';
 import { keyed, KeyLink } from './keylink.tsx';
 import { copyText, Rich } from './rich.tsx';
 import { STEPS as TOUR, stepOf, Tour } from './tour.tsx';
@@ -466,11 +467,11 @@ function ModelingSection({ set }: { set: SettingsData }) {
         {i?.error && <p className="error small" role="alert">{i.error} You can also get it from <a href={m.site} target="_blank" rel="noreferrer">its website</a> and choose its folder.</p>}
         {i && !busy && <div className="row">{i.state === 'missing' && <button className={on ? 'primary' : ''} disabled={a.busy} onClick={() => a.act(() => api('/programs/install', { which: m.id }))}>Download</button>}{i.opens && <button disabled={a.busy} onClick={() => a.act(() => api('/programs/open', { which: m.id }))}>Open</button>}{window.desktop && <button className="quiet" disabled={a.busy} onClick={() => choose(m.id)}>{i.state === 'ready' ? 'Use another folder…' : 'I have it, choose its folder…'}</button>}</div>}</div>; })}</div>{a.note}{p.error && <p className="error">{p.error}</p>}</section>;
 }
-const SETS = [['agents', 'Agents'], ['accounts', 'Accounts'], ['studio', 'Roblox Studio'], ['modeling', '3D modeling'], ['backups', 'Backups'], ['about', 'About']] as const;
+const SETS = [['agents', 'Agents'], ['accounts', 'Accounts'], ['studio', 'Roblox Studio'], ['modeling', '3D modeling'], ['phone', 'Phone'], ['backups', 'Backups'], ['about', 'About']] as const;
 /** All categories stay on the page, only hidden, so that a half filled in form is still there after a look at another one. */
 function SettingsPage({ page, set, accounts, studio, tour }: { /** Shows the tour of the pages again. */ tour: () => void; page: string | null; set: SettingsData; accounts: Accounts; studio?: StudioState | null }) {
   const a = useAct(), save = (p: object) => a.act(() => api('/settings', p)), at = SETS.find(([x]) => x === page)?.[0] ?? 'agents', box = useRef<HTMLDivElement>(null); useEffect(() => { box.current?.scrollTo(0, 0); }, [at]);
-  return <div className="scroll" ref={box}><div className="settings"><header><h1>Settings</h1><nav className="tabs" aria-label="Settings pages">{SETS.map(([x, l]) => <a key={x} href={`#settings/${x}`} aria-current={x === at ? 'page' : undefined}>{l}</a>)}</nav></header>{a.note}
+  return <div className="scroll" ref={box}><div className="settings"><header><h1>Settings</h1><nav className="tabs" aria-label="Settings pages">{SETS.filter(([x]) => x !== 'phone' || accounts.share.user?.phone).map(([x, l]) => <a key={x} href={`#settings/${x}`} aria-current={x === at ? 'page' : undefined}>{l}</a>)}</nav></header>{a.note}
     <div className="set-page" hidden={at !== 'agents'}>
       <section><h2 id="n">Agents at the same time</h2><p className="muted">You can have more agents than this. The others wait their turn. A higher number finishes sooner, uses up your plan faster and needs a stronger PC.</p>
         <select className="how-many" aria-labelledby="n" value={set.maxAgents} disabled={a.busy} onChange={(e) => save({ maxAgents: Number(e.target.value) })}>{Array.from({ length: set.max }, (_, i) => i + 1).map((n) => <option key={n} value={n}>{n}</option>)}</select></section>
@@ -489,6 +490,7 @@ function SettingsPage({ page, set, accounts, studio, tour }: { /** Shows the tou
       <section><h2>Roblox</h2><p className="muted">Your Roblox API key is on the <a href="#roblox">Roblox page</a>.</p></section></div>
     <div className="set-page" hidden={at !== 'studio'}><StudioSection s={studio} set={set} /></div>
     <div className="set-page" hidden={at !== 'modeling'}><ModelingSection set={set} /></div>
+    {accounts.share.user?.phone && <div className="set-page" hidden={at !== 'phone'}><PhoneSection /></div>}
     <div className="set-page" hidden={at !== 'backups'}><BackupsSection /></div>
     <div className="set-page" hidden={at !== 'about'}><AboutSection tour={tour} /></div>
   </div></div>;

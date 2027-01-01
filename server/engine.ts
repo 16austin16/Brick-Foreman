@@ -551,6 +551,8 @@ export class Engine extends EventEmitter {
         } },
     ];
   }
+  /** What the orchestrator has written so far of its answer. */
+  leadSays(gameId: number) { return this.leadText.get(gameId) ?? ''; }
   stopLead(gameId: number) { this.lead.get(gameId)?.stop(); }
 
   /** The Roblox page in words, with its pictures. They are kept with those of the chat, where agents find them too. */

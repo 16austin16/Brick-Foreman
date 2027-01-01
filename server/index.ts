@@ -35,6 +35,8 @@ import { hearsRestarts } from './restartnote.ts';
 import { gameNotes } from './notes.ts';
 import { adminControls } from './admin.ts';
 import { gameFeedback } from './feedback.ts';
+import { phones } from './phone.ts';
+import { phoneApp } from './phoneapp.ts';
 import { releases } from './releases.ts';
 import { powerOff } from './poweroff.ts';
 import { updating } from './updating.ts';
@@ -126,13 +128,18 @@ let keyThere = () => {}; const robloxKey = process.send ? new Promise<void>((ok)
 process.on('message', async (m: any) => {
   if (m?.drawn) return drawings.get(m.drawn)?.(m); if (m?.joined) return cuts.get(m.joined)?.(m);
   if (m?.update) return update.start();
+  if (m?.which === 'phone') return void (typeof m.savedKey === 'string' && await phone.restore(m.savedKey));
   if (m?.which === 'share') return void (typeof m.savedKey === 'string' && await sharing.restore(m.savedKey));
   const to = m?.which === 'roblox' ? onRoblox : accounts.claude;
   if (typeof m?.savedKey === 'string') try { await to.restore(m.savedKey); } finally { if (m.which === 'roblox') keyThere(); }
   else if (typeof m?.newKey === 'string') process.send?.({ keyAnswer: m.id, error: await to.use(m.newKey).catch((e) => String(e.message)) });
   else if (m?.forgetKey) await to.forget();
 });
-const sharing = shareAccount({ url: cfg.shareUrl, keep: (saved) => { process.send?.({ keep: 'share', saved }); }, changed: () => { send('auth', {}); send('shares', {}); } });
+const sharing = shareAccount({ url: cfg.shareUrl, keep: (saved) => { process.send?.({ keep: 'share', saved }); }, changed: () => { send('auth', {}); send('shares', {}); phone.check(); } });
+/** The owner's phone. It hears what changed, about once a second. */
+const phone = phones({ db, url: () => `${sharing.url}/brickforeman`, may: () => !!sharing.info().user?.phone, open: () => sharing.line(), ask: phoneApp({ db, engine, dataDir: cfg.dataDir }), keep: (saved) => { process.send?.({ keep: 'phone', saved }); }, changed: () => send('phone', {}), note: (title, body) => process.send?.({ note: { title, body } }) });
+const toPhone = new Map<string, NodeJS.Timeout>(), tellPhone = (game: number, what: 'changed' | 'writing', after: number) => { const k = `${what} ${game}`; if (!phone.any() || toPhone.has(k)) return; toPhone.set(k, setTimeout(() => { toPhone.delete(k); phone.tell(what === 'changed' ? { changed: game } : { writing: game, text: engine.leadSays(game).slice(-6000) }); }, after)); };
+for (const kind of ['change', 'event']) engine.on(kind, (v: { gameId: number }) => tellPhone(v.gameId, 'changed', 1200)); engine.on('delta', (v: { gameId: number }) => tellPhone(v.gameId, 'writing', 700));
 const shared = uploads({ ask: sharing.ask, user: () => sharing.info().user, models: engine.models, styles: engine.styles, dir: join(cfg.dataDir, 'shared'), changed: () => send('shares', {}) });
 const wrapAsync = <T>(fn: () => T | Promise<T>): Promise<T> => (async () => fn())().catch((e) => { throw e instanceof UserError ? e : new UserError(e.message); });
 const planned = releases({ db, hinders: (id, publish, here) => onRoblox.hinders(id, publish, here), busy: (id) => onRoblox.sending(id), publish: (id, here) => onRoblox.publish(id, here), restart: (id, o) => onRoblox.restart(id, o), say: (id, text) => engine.tell(id, text), changed: () => send('roblox', {}),
@@ -234,6 +241,8 @@ const routes: [string, RegExp, Handler][] = [
     if (typeof b.folder === 'string') backup.choose(b.folder.trim()); else if (b.run === true) backup.run(); else if (b.seen === true) backup.seen(); else if (typeof b.restore === 'string' && Array.isArray(b.parts)) backup.restore(b.restore, b.parts); else if (typeof b.show === 'string') { const x = backup.info(); if (!x.list.some((y) => y.name === b.show)) throw new UserError('This backup is not there any more'); process.send?.({ show: join(x.folder, b.show, 'backup.json') }); } else throw new UserError('Nothing to do'); }); return backup.info(); }],
   ['GET', /^\/api\/updating$/, () => update.info()],
   ['POST', /^\/api\/updating$/, async (q) => { const b = await body(q); if (b.wait === false) update.hurry(); else if (b.cancel === true) update.cancel(); return update.info(); }],
+  ['GET', /^\/api\/phone$/, () => phone.info()],
+  ['POST', /^\/api\/phone\/(switch|link|cancel|code|remove)$/, async (q, _r, _i, url) => { const b = await body(q), what = url.pathname.split('/').pop(); await wrapAsync(async () => what === 'switch' ? phone.switch(b.on === true) : what === 'link' ? phone.link() : what === 'cancel' ? phone.cancel() : what === 'code' ? phone.code(text(b.code)) : phone.remove(text(b.id))); return phone.info(); }],
   ['GET', /^\/api\/reminders$/, () => remind.all()],
   ['POST', /^\/api\/reminders\/(\d+)$/, async (q, _r, id) => { const b = await body(q); wrap(() => { if (b.minutes === undefined) remind.remove(id); else remind.again(id, b.minutes); }); return remind.all(); }],
   ['GET', /^\/api\/busy$/, () => ({ busy: engine.busy(), importing: imports.busy(), release: planned.next() })],
@@ -379,9 +388,9 @@ server.listen(cfg.port, '127.0.0.1', () => {
   const { port } = server.address() as { port: number };
   own.add(`localhost:${port}`).add(`127.0.0.1:${port}`);
   if (process.send) process.send({ port }); else console.log(`Brick Foreman: http://localhost:${port}`);
-  engine.oldDrawings(); engine.oldDrawn(); engine.oldVideos(); engine.wake(); void Promise.race([robloxKey, new Promise((r) => setTimeout(r, 20_000).unref())]).then(() => { if (!closing) planned.start(); }); remind.start(); backup.start(); forgeUpdates.start(); void studioSync.start(); void studioSync.lookBack(); engine.goOn(); engine.tick(); accounts.claude.check(); accounts.codex.check(); if (!process.send) void sharing.check();
+  engine.oldDrawings(); engine.oldDrawn(); engine.oldVideos(); engine.wake(); void Promise.race([robloxKey, new Promise((r) => setTimeout(r, 20_000).unref())]).then(() => { if (!closing) planned.start(); }); remind.start(); backup.start(); forgeUpdates.start(); void studioSync.start(); void studioSync.lookBack(); engine.goOn(); engine.tick(); accounts.claude.check(); accounts.codex.check(); if (!process.send) { void sharing.check(); void phone.restore(''); }
 });
 let closing = false;
-const close = () => { if (closing) return; closing = true; planned.stop(); remind.stop(); tokenUse.stop(); backup.stop(); forgeUpdates.stop(); sharing.stop(); accounts.claude.stop(); ahead.stop(); studioSync.stop(); engine.shutdown(); const t0 = Date.now(); setInterval(() => { if (engine.idle() || Date.now() - t0 > 6000) process.exit(0); }, 100); };
+const close = () => { if (closing) return; closing = true; phone.stop(); planned.stop(); remind.stop(); tokenUse.stop(); backup.stop(); forgeUpdates.stop(); sharing.stop(); accounts.claude.stop(); ahead.stop(); studioSync.stop(); engine.shutdown(); const t0 = Date.now(); setInterval(() => { if (engine.idle() || Date.now() - t0 > 6000) process.exit(0); }, 100); };
 for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(s, close);
 process.on('disconnect', close); // the desktop window closed, or crashed
