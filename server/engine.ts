@@ -1052,7 +1052,8 @@ export class Engine extends EventEmitter {
           : `This run ends by itself in about ${left} steps. What you have not handed in by then does not reach the owner. Start nothing new: bring what you have to a state that works, take out what is only half done, check it once${studio.length ? ', take the pictures it still needs' : ''}, and call submit_for_review. Say plainly in the summary what is still missing. The owner can ask for the rest, and then you go on with new steps.`;
       },
       onEvent: (e) => { if (e.kind === 'text' || e.kind === 'tool') run.didAnything = true; if (e.kind === 'text') run.lastSaid = e.text;
-        if (e.kind === 'compacted' && !run.submitted && !run.already && !run.cannot) this.live.get(t.id)?.handle.push(`${AGAIN} So that nothing is lost, here is your task again, word for word:\n\n${this.brief(t, game, files)}${(() => { const m = db.all<{ text: string }>(`SELECT text FROM events WHERE task_id=? AND kind IN ('owner','orchestrator') ORDER BY id`, t.id); return m.length ? `\n\nWhat was said to you since:\n${m.map((x) => `- ${x.text}`).join('\n')}` : ''; })()}\n\nYour files are as you left them. Go on where you were.`); this.onAgentEvent(t, e, dir, provider); },
+        if (e.kind === 'compacted' && !run.submitted && !run.already && !run.cannot) ((text: string) => { // during a stop before an update it would start the agent's work again, so it waits until that goes on
+          if (this.easing && this.eased.has(t.id)) db.update('tasks', t.id, { inbox: JSON.stringify([...JSON.parse(this.task(t.id).inbox || '[]'), text]) }); else this.live.get(t.id)?.handle.push(text); })(`${AGAIN} So that nothing is lost, here is your task again, word for word:\n\n${this.brief(t, game, files)}${(() => { const m = db.all<{ text: string }>(`SELECT text FROM events WHERE task_id=? AND kind IN ('owner','orchestrator') ORDER BY id`, t.id); return m.length ? `\n\nWhat was said to you since:\n${m.map((x) => `- ${x.text}`).join('\n')}` : ''; })()}\n\nYour files are as you left them. Go on where you were.`); this.onAgentEvent(t, e, dir, provider); },
     });
     const push = handle.push.bind(handle); handle.push = (text) => push(this.withPhotos(t, text));
     this.live.set(t.id, { handle, since: run.startedAt }); this.changed(game.id);
@@ -1262,7 +1263,7 @@ export class Engine extends EventEmitter {
           if (got?.next) { this.inWindow.delete(id); await use('execute_luau', { datamodel_type: 'Edit', code: `local S = game:GetService("ServerStorage") S:SetAttribute("BrickForemanReady", nil) S:SetAttribute("BrickForemanNext", "${tests.saves.next(slot, got.next)}") return "ok"`, timeout: 10 }, 20_000); s = await load(); soft = !!s?.ready && !s.ready.startsWith('failed'); }
         } catch { if (wrong) throw wrong; /* a mistake in the work: a new window would not change that */ }
         if (!soft) try { this.inWindow.delete(id); await desk.open(seat, async () => { line('Opening Studio'); start();
-          return got = (await this.prepare(before ? game.path : this.dir(id), game, deskFile(cfg.dataDir, id).replace(/\.rbxlx$/, ''), t.title, slot, !no_datastores, true, true))!; }, (why) => { line(`Waiting for Studio: ${why}`); this.event(t, 'step', `Waiting for Studio: ${why}`); }); } catch (e: any) { drop(); this.blind.set(id, e.message); throw e; }
+          return got = (await this.prepare(before ? game.path : this.dir(id), game, deskFile(cfg.dataDir, id).replace(/\.rbxlx$/, ''), t.title, slot, !no_datastores, true, true))!; }, (why) => { line(`Waiting for Studio: ${why}`); this.event(t, 'step', `Waiting for Studio: ${why}`); }); } catch (e: any) { drop(); if (!this.easing) this.blind.set(id, e.message); throw e; }
         const { saves, map, saved, script, online, why } = got!; stored = saves; line('Waiting for the map to load');
         if (!soft) s = await load(); if (script && s && !s.ready) throw new Error('Studio opened, but putting your work into the map stopped getting further. Look at studio_output for the reason. If there is none, call open_studio once more; if it happens again, finish without it and say what you could not test.');
         if (got!.base && s?.ready && desk.window(id)) this.inWindow.set(id, { base: got!.base, maps: got!.maps!, window: desk.window(id)! });
@@ -1729,6 +1730,8 @@ export class Engine extends EventEmitter {
   easeOff(most = 5 * 60_000) {
     if (this.easing) return; const all = this.d.db.all<Task>(`SELECT * FROM tasks WHERE status='running' OR (status='checking' AND line<>?)`, WAITS);
     this.easing = { ids: new Set(all.map((t) => t.id)), leads: new Map(), timer: setTimeout(() => this.hurry(), most) }; this.easing.timer.unref(); this.keepEasing();
+    // Messages reach an agent after its step, and waiting for Studio is one: without this, each would get the window of somebody who just paused.
+    this.d.desk?.hold(`${EASE} No Studio opens before that. Save your work, do not hand in anything unfinished, and end your turn now with one short sentence. You go on with this afterwards.`);
     for (const t of all) {
       if (t.status === 'checking') { this.holdCheck(t.id, 'Paused for an update of the app, before the Reviewer was done'); continue; }
       this.eased.add(t.id); this.live.get(t.id)?.handle.push(`${EASE} Come to a good stopping point now: finish only the step you are in the middle of, start nothing new, and save your work${t.role === 'modeler' ? ', the project file too' : ''}. Do not hand in anything unfinished; if all of it is done already, hand it in. Then end your turn with one short sentence. After the update you go on from there with everything you know now.`);
@@ -1746,14 +1749,16 @@ export class Engine extends EventEmitter {
   }
   /** After the update, or when it was called off. */
   goOn() {
-    const was = this.easing, row = this.d.db.get<{ value: string }>(`SELECT value FROM settings WHERE key='easing'`); if (was) clearTimeout(was.timer); this.easing = null; if (!row) return;
+    const was = this.easing, row = this.d.db.get<{ value: string }>(`SELECT value FROM settings WHERE key='easing'`); if (was) clearTimeout(was.timer); this.easing = null; if (was) this.d.desk?.hold(); if (!row) return;
     const { ids, leads } = JSON.parse(row.value) as { ids: number[]; leads: [number, boolean][] }; this.d.db.run(`DELETE FROM settings WHERE key='easing'`);
     const again = (id: number, tries: number) => { // a check that was stopped just now needs a moment to end
       const t = this.d.db.get<Task>('SELECT * FROM tasks WHERE id=?', id); if (t?.status !== 'stopped' || this.easing || ![PAUSED, HELD, CLOSED].includes(t.line)) return;
       try { if (t.line !== HELD) this.back.add(id); this.resume(id); this.event(t, 'step', was ? 'Goes on, because the update was called off' : 'Goes on after the update'); } catch { if (tries) setTimeout(() => again(id, tries - 1), 500).unref(); }
     };
     this.ticking = true; // all of them get their places back before anybody new starts
-    for (const id of ids) if (this.eased.has(id) && this.live.get(id)?.handle.push('[App] The update was called off. Go on with your work.')) this.eased.delete(id); else again(id, 40);
+    for (const id of ids) if (this.eased.has(id) && this.live.get(id)?.handle.push('[App] The update was called off. Go on with your work.')) {
+      this.eased.delete(id); const box = JSON.parse(this.task(id).inbox || '[]') as string[], kept = box.filter((x) => x.startsWith(AGAIN)); if (kept.length) { this.d.db.update('tasks', id, { inbox: JSON.stringify(box.filter((x) => !kept.includes(x))) }); for (const x of kept) this.live.get(id)?.handle.push(x); }
+    } else again(id, 40);
     for (const [id, cut] of leads) if (this.d.db.get('SELECT 1 FROM games WHERE id=?', id)) { if (cut) this.hold(id, `[App] ${was ? 'You were stopped for an update of the app that was then called off' : 'The app was updated in the middle of your work'}. Look at what is done already, and go on where you stopped.`, false); if (!this.lead.has(id)) this.runLead(id); else this.leadAgain.add(id); }
     this.ticking = false; this.tick();
   }

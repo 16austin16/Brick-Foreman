@@ -36,6 +36,13 @@ test('without room for more: one at a time, in order, and each call goes only to
   assert.deepEqual(order, [2, 3]); assert.equal(x.most(), 1); assert.equal(x.open.size, 0); assert.deepEqual(x.desk.state().using, []);
   assert.ok(x.calls.filter((c) => c.name !== 'list_roblox_studios').every((c) => /^w\d$/.test(c.args.studio_id)), 'never the owner\'s windows'); assert.ok(x.calls.some((c) => c.name === 'save_place'));
 });
+test('before an update nobody gets a window any more, and whoever has one finishes in it', async () => {
+  let slow: (() => void) | undefined; const x = fake({ limit: () => 2 }), says = /update comes/; await x.desk.open(seat(1), build);
+  const opening = x.desk.open(seat(2), async () => { await new Promise<void>((ok) => { slow = ok; }); return build(); }), line = x.desk.open(seat(3), build), both = [assert.rejects(opening, says), assert.rejects(line, says)]; while (!slow) await wait(5); assert.equal(x.desk.state().waiting.length, 1);
+  x.desk.hold('The update comes.'); slow(); await Promise.all(both); await assert.rejects(x.desk.open(seat(4), build), says); await assert.rejects(x.desk.together(1, 2), says); assert.deepEqual([x.desk.state().using.map((u) => u.task), x.desk.state().waiting, x.desk.room()], [[1], [], false]);
+  assert.ok((await x.desk.call(1, 'execute_luau', {})).length, 'its window still works'); await x.desk.leave(1); await wait(40); assert.deepEqual(x.log, ['open w1', 'close w1'], 'and nobody takes its place');
+  x.desk.hold(); await x.desk.open(seat(3), build); assert.equal(x.desk.state().using[0].task, 3); await x.desk.leave(3);
+});
 test('with room: together, but started one after another, and each closed on its own', async () => {
   let opening = 0, most = 0, memory = 100; const waits: string[] = [], x = fake({ limit: () => 3, free: () => memory, idleMs: 400 }), slow = async () => { const f = await build(); return f; };
   const start = x.desk.open.bind(x.desk), watch = setInterval(() => { opening = x.open.size - x.desk.state().using.filter((u) => ready.has(u.task)).length; most = Math.max(most, opening); }, 1), ready = new Set<number>();

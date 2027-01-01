@@ -62,7 +62,7 @@ const LIST_AWAY = `local S = game:GetService("StarterGui") if S:GetCoreGuiEnable
 export function studioDesk(d: DeskDeps) {
   type Turn = Seat & { since: number; last: number; over?: boolean; closing?: Promise<void>; link?: Link; window?: Window; id?: string; file?: string; script?: string; /** The Studio its window was started with. */ version?: string | null; calls: number; /** The windows of a test with several players. */ many?: Together; /** Windows that a test with several players adds. */ extra?: number; starting?: boolean; /** Runs in the window before it closes. */ parting?: string; /** Until when it is booked, and since when. */ booked?: number; bookedFrom?: number };
   type Waiter = Seat & { since: number; go: () => void; no: (e: Error) => void };
-  const idleMs = d.idleMs ?? 5 * 60_000, turnMs = d.turnMs ?? 15 * 60_000; const free = d.free ?? (() => freemem() / 2 ** 30), using: Turn[] = []; let opening: Promise<unknown> = Promise.resolve(), /** Who waits for room for a test with several players. One at a time, or two could wait for each other's window for ever. */ crowd: Turn | null = null, /** The windows and GB it needs. */ needs = { windows: 0, gb: 0 }; const waiting: Waiter[] = [], why = new Map<number, string>(), barred = new Set<number>();
+  const idleMs = d.idleMs ?? 5 * 60_000, turnMs = d.turnMs ?? 15 * 60_000; const free = d.free ?? (() => freemem() / 2 ** 30), using: Turn[] = []; let opening: Promise<unknown> = Promise.resolve(), /** Who waits for room for a test with several players. One at a time, or two could wait for each other's window for ever. */ crowd: Turn | null = null, /** The windows and GB it needs. */ needs = { windows: 0, gb: 0 }; const waiting: Waiter[] = [], why = new Map<number, string>(), barred = new Set<number>(); let /** Why no window opens for anybody now. */ shut = '';
   const brief = ({ task, title, who, game, gameName, since }: Seat & { since: number }) => ({ task, title, who, game, gameName, since });
   const booked = (t: Turn) => !t.over && (t.booked ?? 0) > Date.now(), clock = (ms: number) => new Date(ms).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
   /** Another agent's booking, when the test with several players cannot start before that is over. Nobody else has to wait for the test until then. */
@@ -100,7 +100,7 @@ export function studioDesk(d: DeskDeps) {
   /** Why the next one has to wait, if it has to. The first window always may open. */
   const open = () => using.reduce((n, t) => n + 1 + (t.extra ?? 0), 0), allowed = () => d.windows?.() || Infinity;
   const version = d.version ?? (() => d.start ? null : studioFolder());
-  const full = (game = which(waiting[0] ?? using[0] ?? { task: -1, game: 0 })) => !using.length ? '' : crowd && !blocked() ? 'another agent is first in line, for a test with several players' : using.some((t) => t.version && t.version !== version()) ? 'Studio got an update, so the windows of the old version close first' : open() >= allowed() ? `the owner allows ${allowed()} Studio ${allowed() === 1 ? 'window' : 'windows'} at the same time` : using.length >= Math.max(1, d.limit?.() ?? 8) ? 'the others are still using it' : room() < sizes.of(game).gb + SPARE_GB ? `this PC is short of free memory for another window, which takes about ${round(sizes.of(game).gb)} GB` : '';
+  const full = (game = which(waiting[0] ?? using[0] ?? { task: -1, game: 0 })) => shut ? shut : !using.length ? '' : crowd && !blocked() ? 'another agent is first in line, for a test with several players' : using.some((t) => t.version && t.version !== version()) ? 'Studio got an update, so the windows of the old version close first' : open() >= allowed() ? `the owner allows ${allowed()} Studio ${allowed() === 1 ? 'window' : 'windows'} at the same time` : using.length >= Math.max(1, d.limit?.() ?? 8) ? 'the others are still using it' : room() < sizes.of(game).gb + SPARE_GB ? `this PC is short of free memory for another window, which takes about ${round(sizes.of(game).gb)} GB` : '';
   function next() { while (waiting.length && !full()) { const w = waiting.shift()!; using.push({ ...brief(w), since: Date.now(), last: Date.now(), calls: 0 }); w.go(); } }
   function release(t: Turn, reason?: string, force = false): Promise<void> {
     if (t.over) return t.closing ?? Promise.resolve(); if (reason) why.set(t.task, reason);
@@ -128,6 +128,7 @@ export function studioDesk(d: DeskDeps) {
     state: (): DeskState => ({ using: using.filter((t) => !t.over).map((t) => ({ ...brief(t), ...(booked(t) ? { until: t.booked } : {}) })), waiting: waiting.map(brief) }),
     /** Opens this agent's version, once there is room for its window. Called again, it opens the newest version instead. */
     async open(seat: Seat, build: () => Promise<string | { path: string; script?: string }>, onWait?: (why: string) => void) {
+      if (shut) throw new Error(shut);
       if (barred.has(seat.task)) throw new Error('The owner took Studio back. Finish without it, and say in your summary what you could not test.');
       why.delete(seat.task);
       if (!mine(seat.task)) { await new Promise<void>((go, no) => { waiting.push({ ...seat, since: Date.now(), go, no }); next(); if (waiting.some((w) => w.go === go)) onWait?.(full() || 'others are first in line'); d.changed(); }); d.changed(); }
@@ -180,6 +181,7 @@ export function studioDesk(d: DeskDeps) {
     },
     /** Plays with several players at once, each in a window of its own. Waits until there is room for all of them. Ends like any other test. */
     async together(task: number, players: number, onWait?: (why: string) => void) {
+      if (shut) throw new Error(shut);
       if (read && mine(task)?.id) await measure();
       const t = mine(task); if (!t?.id) throw new Error(why.get(task) ?? 'Call open_studio first.'); if (t.many || t.starting) throw new Error('A test with several players is running already.');
       const more = players + 1, gb = () => Math.ceil(more * sizes.of(which(t), true).gb + SPARE_GB), tell = 'and say in your summary what you could not test.', same = t.id, here = () => { if (mine(task) !== t || t.id !== same) throw new Error(why.get(task) ?? 'Studio was closed.'); if (!t.window!.alive()) { void release(t); throw new Error('The Studio window was closed. Call open_studio if you still need it.'); } };
@@ -196,7 +198,7 @@ export function studioDesk(d: DeskDeps) {
       if (crowd && !blocked()) { const e = 'Another agent waits for room for a test with several players, so your window was closed to let it start. Your turn comes next: call open_studio, which waits for it, and then studio_play_together again.'; void release(t, e); throw new Error(e); }
       if (first) {
         crowd = t; needs = { windows: more + 1, gb: gb() }; t.calls++; const by = blocked(); onWait?.(by ? `another agent has booked its window until ${clock(by.booked!)}` : first); next(); d.changed();
-        try { while (short()) { await wait(d.connect ? 10 : 1000); here(); } t.extra = more; t.since = Date.now(); } finally { crowd = null; t.calls--; t.last = Date.now(); next(); d.changed(); }
+        try { while (short()) { await wait(d.connect ? 10 : 1000); here(); if (shut) throw new Error(shut); } t.extra = more; t.since = Date.now(); } finally { crowd = null; t.calls--; t.last = Date.now(); next(); d.changed(); }
       }
       const { link, window, id } = t, still = () => { if (mine(task) !== t || t.id !== id) throw new Error(why.get(task) ?? 'Studio was closed.'); }; t.calls++; t.starting = true; t.extra = players + 1;
       try { const many = await begin(link!, window!, id, players, still, (pid) => { if (!d.start) keepBehind(pid); }, d.openMs ? d.openMs * 2 : undefined, d.connect ? 5 : undefined); try { still(); } catch (e) { await finish(link, window, many); throw e; } t.many = many; } finally { t.starting = false; if (!t.many) t.extra = 0; t.calls--; t.last = Date.now(); }
@@ -220,6 +222,11 @@ export function studioDesk(d: DeskDeps) {
     async leave(task: number) {
       for (let i = waiting.length; i--;) if (waiting[i].task === task) { waiting.splice(i, 1)[0].no(new Error('Stopped')); d.changed(); }
       const t = using.find((x) => x.task === task); if (t) await release(t);
+    },
+    /** Before an update: whoever waits for a window, or has one that is still opening, is told why there is none, and nobody gets a new one. Open windows stay until their agents are done. Nothing said opens them again. */
+    hold(reason = '') {
+      shut = reason; if (!shut) { next(); return d.changed(); }
+      for (const w of waiting.splice(0)) w.no(new Error(shut)); for (const t of [...using]) if (!t.over && !t.id) void release(t, shut, true); d.changed();
     },
     /** Whether the owner keeps this agent out of Studio. */ barred: (task: number) => barred.has(task),
     /** A new run of an agent may use Studio again, whatever happened in the one before. */
