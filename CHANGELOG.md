@@ -2,6 +2,9 @@
 
 ## Next version
 
+**New**
+- The orchestrator can read the feedback from your players, after you allow it once. Ask what they want, and it tells you what it would build and what you could answer. It cannot answer players itself.
+
 **Fixed**
 - The Feedback tab on the Admin page could stay empty although players had sent feedback. Roblox answers the way the app asked for the list with nothing, and no error. The app now asks differently, and says so when it really finds no feedback.
 - One damaged message hid all other feedback of that player.

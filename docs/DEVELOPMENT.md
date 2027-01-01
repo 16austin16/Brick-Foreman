@@ -172,7 +172,7 @@ Three parts, all about the published game: controls (`server/admin.ts`), feedbac
 
 **Controls:** the orchestrator describes them with `set_admin_control`: fields, buttons, texts, and when a field shows. They are kept as `controls-<game>` in `settings`. A press checks the values on the server and publishes one message on the MessagingService topic `BrickForeman`; `CONTRACT` in `server/admin.ts` says what is in it and is what scripters get. A control can only be used when a script in the approved game names both the topic and its id. No tool lets an agent use one.
 
-**Feedback:** one entry per player, under a common start of the key. Which fields a message has is worked out from the message. A reply is saved beside the message as `fromApp` and never among the replies, because it is not filtered yet and only a running game can filter it. Whether a script handles `fromApp` is looked up in the code.
+**Feedback:** one entry per player, under a common start of the key. Which fields a message has is worked out from the message. A reply is saved beside the message as `fromApp` and never among the replies, because it is not filtered yet and only a running game can filter it. Whether a script handles `fromApp` is looked up in the code. The orchestrator reads the same list with `read_feedback`, after the owner allowed that data store once (`askToRead` in `server/engine.ts`, shared with `read_saved_data`). It gets names, not user numbers, and cannot answer or close anything.
 
 ## The game's own notes
 
