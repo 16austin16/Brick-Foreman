@@ -91,6 +91,8 @@ const RULES = '[App] What is settled about the game changed.';
 const PLAN: Record<Host, string> = { claude: 'Claude', codex: 'ChatGPT', local: 'the AI on this PC' };
 /** What runs a job: as the owner chose it, or the model on this PC. */
 type RunAi = Omit<Ai, 'provider'> & { provider: Host };
+/** What the orchestrator calls the model on this PC. */
+const ON_PC = 'this-pc';
 const LOCAL_REST = 10 * 60_000, LOCAL_WORKER = `\n\nYou run on a model on the owner's own PC, and a stronger reviewer checks what you hand in. So keep to the point:\n- Change only what the task asks for, in as few files as it needs, and leave everything else as it is.\n- Before you hand in, search the whole game once for every place the task is about, and name the ones you left alone.\n- Test with short pieces of code. Write a test file only when the task asks for one, and never one longer than the change itself.\n- You cannot see pictures. Check things in words: names, sizes, positions, what a script prints.\n- Say only what you have read in the files or tried. When you are not sure, say so.`;
 const WAITS = 'Waits for your usage to reset, then goes on by itself', SOON = 15 * 60_000;
 /** The line of a stopped task whose version was handed in, but not checked yet. Resuming it starts the check, not its agent. */
@@ -203,11 +205,14 @@ export class Engine extends EventEmitter {
   /** The owner's plan reached the percentage from which coding goes to the model on this PC. */
   private near({ provider, model }: Pick<Ai, 'provider' | 'model'>, now = Date.now()) { return !!this.rest.near?.some((p) => p.provider === provider && p.until > now && (!p.only || model.toLowerCase().includes(p.only))); }
   /** Whether the model on this PC does this task. Careful work, trailers, which need eyes, and what it failed at stay with the owner's account, and so does what is under way there. */
-  private local(t: Task, main: Ai, instead: Ai): boolean {
-    const s = this.settings.get().local; if (t.role !== 'scripter' || !s.on || main.stay || t.careful || t.trailer || this.localDown > Date.now() || this.rest.notLocal?.includes(t.id) || !this.d.local?.can()) return false;
+  private local(t: Task, main: Ai, instead: Ai, /** Given to an agent that is made for it. */ own = false): boolean {
+    const s = this.settings.get().local; if (t.role !== 'scripter' || !s.on || (main.stay && !own) || t.careful || t.trailer || this.localDown > Date.now() || this.rest.notLocal?.includes(t.id) || !this.d.local?.can()) return false;
     if (t.session_id && t.provider === 'local') return true; const out = !!this.paused(instead); if (t.session_id && (t.provider ?? 'claude') === instead.provider && !out) return false;
-    return !s.from || out || this.near(main);
+    return own || !s.from || out || this.near(main);
   }
+  private pcReady() { return this.settings.get().local.on && !!this.d.local?.can() && this.localDown <= Date.now(); }
+  /** What one of the owner's own agents runs on now. */
+  private kindOn(k: Kind): RunAi { return k.pc && this.pcReady() ? { provider: 'local', model: this.d.local!.name(), effort: '' } : this.now(k.pc ? this.settings.get().ai.scripter : k, k.role); }
   private notLocal(id: number) { this.rest.notLocal = [...(this.rest.notLocal ?? []).filter((x) => x !== id).slice(-200), id]; this.keepRest(); }
   /** For the page: whether it takes the coding now, and how far the plan is. */
   localNow() { const s = this.settings.get(), main = s.ai.scripter; if (this.watches() && Date.now() - (this.looked[main.provider] ?? 0) > 115_000) void this.weigh(main.provider); const working = [...this.atLocal].filter((id) => this.live.has(id) || this.starting.has(id)).flatMap((id) => { const t = this.d.db.get<Task>('SELECT * FROM tasks WHERE id=?', id); return t && t.status !== 'checking' ? [{ id, title: t.title }] : []; }); return { plan: main.provider, full: this.full[main.provider] ?? null, takes: s.local.on && (!s.local.from || this.near(main) || !!this.paused(this.now(main, 'scripter'))), rests: this.localDown > Date.now() ? this.localDown : null, working }; }
@@ -340,9 +345,9 @@ export class Engine extends EventEmitter {
   removeKind(id: string) { return this.setSettings({ crew: this.settings.get().crew.filter((k) => k.id !== id) }); }
   /** Who does a task: one of the owner's own kinds, or the standard one. A thinking time chosen for a kind is kept, also for careful work. */
   private maker(t: Task): { name: string; about: string; kind: Kind | null; ai: RunAi } {
-    const s = this.settings.get(), kind = s.crew.find((k) => k.id === t.kind) ?? null, main = kind ?? s.ai[t.role], { provider, model, effort } = this.now(main, t.role);
-    if (this.local(t, main, { provider, model, effort })) return { name: kind?.name ?? ROLE_NAMES[t.role], about: kind?.about ?? '', kind, ai: { provider: 'local', model: this.d.local!.name(), effort: '' } };
-    return { name: kind?.name ?? ROLE_NAMES[t.role], about: kind?.about ?? '', kind, ai: { provider, model, effort: t.careful && !(kind && effort) ? atLeastXhigh(effort) : effort } };
+    const s = this.settings.get(), kind = s.crew.find((k) => k.id === t.kind) ?? null, own = !!kind?.pc, main: Ai = kind && !own ? kind : s.ai[t.role], { provider, model, effort } = this.now(main, t.role);
+    if (this.local(t, main, { provider, model, effort }, own)) return { name: kind?.name ?? ROLE_NAMES[t.role], about: kind?.about ?? '', kind, ai: { provider: 'local', model: this.d.local!.name(), effort: '' } };
+    return { name: kind?.name ?? ROLE_NAMES[t.role], about: kind?.about ?? '', kind, ai: { provider, model, effort: t.careful && !(kind && !own && effort) ? atLeastXhigh(effort) : effort } };
   }
   private runsOn({ provider, model, effort }: RunAi) { if (provider === 'local') return `${model} on this PC`; return `${this.d.models?.()[provider]?.find((m) => m.id === model)?.name ?? (model || PROVIDER_NAMES[provider])}${effort ? `, ${{ low: 'low', medium: 'medium', high: 'high', xhigh: 'extra high', max: 'max' }[effort] ?? effort} thinking` : ''}`; }
   usage(since: number, game: number | null) { return usage(this.d.db, since, game, this.rest.notLocal); }
@@ -435,7 +440,7 @@ export class Engine extends EventEmitter {
     const busy = [...at.filter((t) => t.status !== 'checking'), ...asking], known = (t: Task) => s.crew.some((k) => k.id === t.kind), free = (key: string, name: string, about: string, ai: Ai, n: number): IdleAgent[] => Array.from({ length: Math.max(0, n) }, (_, i) => ({ key: `${key}-${i}`, name, about, runsOn: this.runsOn(this.now(ai, key === 'reviewer' ? 'reviewer' : key === 'modeler' || s.crew.find((k) => k.id === key)?.role === 'modeler' ? 'modeler' : 'scripter')) }));
     const own = (role: Role) => busy.some((t) => t.role === role && !known(t)) ? 0 : 1;
     return [...free('scripter', ROLE_NAMES.scripter, 'Writes the code', s.ai.scripter, own('scripter')), ...free('modeler', ROLE_NAMES.modeler, 'Makes the 3D models', s.ai.modeler, own('modeler')),
-      ...s.crew.flatMap((k) => free(k.id, k.name, k.about, k, k.count - busy.filter((t) => t.kind === k.id).length)), ...free('reviewer', 'Reviewer', 'Checks finished work before you see it', s.ai.reviewer, s.review && !at.some((t) => t.status === 'checking') ? 1 : 0)];
+      ...s.crew.flatMap((k) => free(k.id, k.name, k.about, k, k.pc ? s.local.count - busy.filter((t) => this.atLocal.has(t.id)).length : k.count - busy.filter((t) => t.kind === k.id).length).map((x) => ({ ...x, runsOn: this.runsOn(this.kindOn(k)) }))), ...free('reviewer', 'Reviewer', 'Checks finished work before you see it', s.ai.reviewer, s.review && !at.some((t) => t.status === 'checking') ? 1 : 0)];
   }
   state(gameId: number) {
     const { db } = this.d, game = this.game(gameId), now = Date.now();
@@ -493,7 +498,7 @@ export class Engine extends EventEmitter {
     const before = !resume && (game.session_id || game.imported) ? this.history(gameId) : '', gone = before ? this.rules.dropped(gameId, 0) : [], settled = this.rules.list(gameId).map((x) => x.text);
     let didAnything = false, /** The other account takes over. */ over = false;
     const handle = this.run(provider, {
-      cwd: game.path, window: LONG_LEAD, afterSummary: () => { const said = this.history(gameId).slice(-8000); return said ? `The last messages between you and the owner, word for word. They are for context only: answer nothing in them again.\n${said}\n\nlist_tasks has the state of the work.` : ''; }, prompt: before ? `You are taking over this conversation. The last messages, for context:\n${before}${gone.length ? `\n\nThe owner has removed these rules since they were settled. They no longer apply, whatever was said about them above:\n${gone.map((x) => `- ${x}`).join('\n')}` : ''}\n\nUse list_tasks for the state of the work. New:\n${prompt}` : prompt, resume, system: ORCHESTRATOR(game.name, { maxAgents, crew: crew.map((k) => ({ ...k, runsOn: this.runsOn(k) })), images: !!this.d.draw, paints: this.paints, photos: !!this.d.photos, friends: !!this.d.friends, linked: !!this.d.linked?.any(), store: this.settings.get().store && this.settings.get().studio, addsModels: this.settings.get().addModels, settled, runsOn: { scripter: this.runsOn(ai.scripter), modeler: this.runsOn(ai.modeler) }, styles: this.styles.list(), models: this.models.list() }), model, effort, maxTurns: 60,
+      cwd: game.path, window: LONG_LEAD, afterSummary: () => { const said = this.history(gameId).slice(-8000); return said ? `The last messages between you and the owner, word for word. They are for context only: answer nothing in them again.\n${said}\n\nlist_tasks has the state of the work.` : ''; }, prompt: before ? `You are taking over this conversation. The last messages, for context:\n${before}${gone.length ? `\n\nThe owner has removed these rules since they were settled. They no longer apply, whatever was said about them above:\n${gone.map((x) => `- ${x}`).join('\n')}` : ''}\n\nUse list_tasks for the state of the work. New:\n${prompt}` : prompt, resume, system: ORCHESTRATOR(game.name, { maxAgents, crew: crew.map((k) => ({ ...k, ...(k.pc ? { count: Math.min(k.count, this.settings.get().local.count) } : {}), runsOn: k.pc ? this.pcReady() ? this.runsOn(this.kindOn(k)) : `the AI on this PC, which is not ready now, so the scripter's account does its work` : this.runsOn(k) })), images: !!this.d.draw, paints: this.paints, photos: !!this.d.photos, friends: !!this.d.friends, linked: !!this.d.linked?.any(), store: this.settings.get().store && this.settings.get().studio, addsModels: this.settings.get().addModels, settled, runsOn: { scripter: this.runsOn(ai.scripter), modeler: this.runsOn(ai.modeler) }, styles: this.styles.list(), models: this.models.list() }), model, effort, maxTurns: 60,
       files: ['Read', 'Glob', 'Grep'], tools: [...this.leadTools(gameId), ...this.chatImageTool(gameId), ...this.chatPaintTool(gameId), ...this.photoTools(gameId)].map((t) => ({ ...t, run: (a: any) => { let r: ReturnType<typeof t.run>; try { r = t.run(a); } catch (e) { this.doing(gameId); throw e; } if (r instanceof Promise) return r.finally(() => this.doing(gameId)); this.doing(gameId); return r; } })), gate: makeGate(game.path, { write: false, read: [this.pictureDir(gameId), ...(this.d.linked ? [this.d.linked.dir] : [])] }),
       onEvent: (e) => {
         if (!didAnything && ['delta', 'text', 'tool'].includes(e.kind)) { didAnything = true; this.wasRead(gameId, held); }
@@ -621,6 +626,9 @@ export class Engine extends EventEmitter {
       const want = String(agent).trim().toLowerCase(), crew = this.settings.get().crew, kind = crew.find((k) => k.id === want || k.name.toLowerCase() === want), role = (kind?.role ?? want) as Role;
       if (role !== 'scripter' && role !== 'modeler') throw new Error(`There is no agent "${agent}". There are: ${['scripter', 'modeler', ...crew.map((k) => k.id)].join(', ')}.`); return { role, kind };
     };
+    /** An agent on the model of this PC takes no careful work and no trailers. */
+    const pcTakes = (kind: Kind | undefined | null, slow: unknown, trailer: unknown) => { if (kind?.pc && (slow || trailer)) throw new Error(`${kind.name} runs on the AI on this PC, which does no careful work and no trailers. Give this to another agent.`); };
+    const pcSays = (kind: Kind | undefined | null) => !kind?.pc ? '' : this.pcReady() ? ` It works on ${this.d.local!.name()} on this PC.` : ' The AI on this PC is not ready, so the account of the scripter does it. Tell the owner; they can look on the Agents page, under "AI on this PC".';
     const PICS = '\n\nPictures of the real thing. ', pictured = (l: string[]) => l.length ? `${PICS}Open every one with Read before you start, and compare your work with them. One that is not in your folder comes with get_big_files:\n${l.map((p) => `- ${p}`).join('\n')}` : '';
     /** Work only starts once: from then on its agent knows the old task, so it has to be told instead. */
     const begun = (t: Task) => !!t.base || this.live.has(t.id) || this.starting.has(t.id);
@@ -636,12 +644,12 @@ export class Engine extends EventEmitter {
         run: ({ title, agent, brief: text, depends_on, styles, careful, references = [], no_references = '', trailer = false }) => {
           const used = (styles as string[]).map((id) => this.styles.get(id)); needs(depends_on); const { role, kind } = who(agent);
           if (trailer && role !== 'scripter') throw new Error('A trailer is filmed by a scripter.'); if (trailer && (!this.d.rojo || !this.settings.get().studio || !this.d.desk?.available())) throw new Error('A trailer is filmed in Roblox Studio, which agents cannot open now. The owner can allow it in Settings, under Roblox Studio.');
-          const real = [...new Set((references as string[]).map((p) => this.reference(gameId, p)))], slow = careful || used.some((x) => x.careful);
+          const real = [...new Set((references as string[]).map((p) => this.reference(gameId, p)))], slow = careful || used.some((x) => x.careful); pcTakes(kind, slow, trailer);
           if (role === 'modeler' && slow && !real.length && !no_references.trim()) throw new Error(`This is a complicated model and there are no pictures of the real thing with it. Find pictures in the project${this.d.photos ? ', look for more with find_photos,' : ''} or ask the owner for them with ask_owner, saying which views are missing, and pass them in references. If it is made up, or the owner said to start without, say so in no_references.`);
           const brief = text + pictured(real), now = Date.now();
           const id = db.run('INSERT INTO tasks(game_id, title, role, kind, brief, depends_on, styles, careful, trailer, created, updated) VALUES(?,?,?,?,?,?,?,?,?,?,?)', gameId, title, role, kind?.id ?? null, brief, JSON.stringify(depends_on), JSON.stringify(styles), slow ? 1 : 0, trailer ? 1 : 0, now, now);
           this.changed(gameId); setImmediate(() => this.tick());
-          return `Created task ${id}.`;
+          return `Created task ${id}.${pcSays(kind)}`;
         } },
       { name: 'change_task', description: 'Change a task that is still waiting and has not started: give only what should change. With first it starts before the others that wait, also when it is one that was started before.',
         schema: { id: z.number().int(), title: z.string().min(1).max(80).optional(), agent: z.string().max(60).optional(), brief: z.string().min(1).optional().describe('The whole new brief, not only the difference. Pictures of the real thing stay with it'), depends_on: z.array(z.number().int()).optional(), styles: z.array(z.string()).optional(), careful: z.boolean().optional(), references: z.array(z.string()).max(40).optional().describe('Replaces the pictures it has'), first: z.boolean().optional().describe('true: goes before the others. false: waits its normal turn') },
@@ -662,22 +670,23 @@ export class Engine extends EventEmitter {
             if (styles !== undefined || careful !== undefined) f.careful = careful || (JSON.parse(f.styles ?? t.styles) as string[]).some((s) => { try { return this.styles.get(s).careful; } catch { return false; } }) ? 1 : 0;
             if ((f.role ?? t.role) === 'modeler' && (f.careful ?? t.careful) && !pics && !(t.role === 'modeler' && t.careful)) throw new Error('A complicated model needs pictures of the real thing. Pass them in references.');
           }
-          this.setTask(id, f); this.event(this.task(id), 'orchestrator', `Changed before it started: ${said.join(', ')}`); setImmediate(() => this.tick()); return `Changed task ${id}: ${said.join(', ')}.`;
+          pcTakes(this.settings.get().crew.find((k) => k.id === (f.kind !== undefined ? f.kind : t.kind)), f.careful ?? t.careful, t.trailer); this.setTask(id, f); this.event(this.task(id), 'orchestrator', `Changed before it started: ${said.join(', ')}`); setImmediate(() => this.tick()); return `Changed task ${id}: ${said.join(', ')}.`;
         } },
       { name: 'move_task', description: 'Give a task to another agent, also when it was started already. Its files, pictures and what was said stay, and the new agent reads them and carries on. A running or failed task goes on by itself with the new agent. One that was stopped stays stopped until resume_agents. The new agent has to read into it first, which costs usage, so move a task only when the other one really fits better or the owner wants it.',
         schema: { id: z.number().int(), agent: z.string().max(60).describe('Id or name of the one that goes on'), note: z.string().max(4000).default('').describe('What the new agent should know or do differently') },
         run: ({ id, agent, note }) => {
           const t = mine(id), { role, kind } = who(agent), to = kind?.name ?? ROLE_NAMES[role], from = this.maker(t).name;
           if (!['queued', 'running', 'stopped', 'failed'].includes(t.status)) throw new Error(`Task ${id} is ${t.status}. ${t.status === 'review' ? 'It waits for the owner. If something has to change, use request_change first and move it then.' : t.status === 'checking' ? 'Wait until the Reviewer is done.' : t.status === 'waiting' ? 'Its agent waits for an answer of the owner. Move it after that.' : 'It is finished, so create a new one.'}`);
-          if (t.role === role && t.kind === (kind?.id ?? null)) throw new Error(`${to} has this task already.`); if (this.moving.has(id)) throw new Error('It is being handed over already.');
+          if (t.role === role && t.kind === (kind?.id ?? null)) throw new Error(`${to} has this task already.`); if (this.moving.has(id)) throw new Error('It is being handed over already.'); pcTakes(kind, t.careful, t.trailer);
           if (role === 'modeler' && t.role !== 'modeler' && t.careful && !t.brief.includes(PICS)) throw new Error('A complicated model needs pictures of the real thing. Create a new task with references instead.');
           const live = this.live.get(id); if (!live && this.starting.has(id)) throw new Error('It is starting right now. Try again in a moment.'); if (live?.checking) throw new Error('Its check is still being stopped. Try again in a moment.');
+          if (kind?.pc && this.rest.notLocal?.includes(id)) { this.rest.notLocal = this.rest.notLocal.filter((x) => x !== id); this.keepRest(); } // it gets another try there
           // An unknown provider makes the next run a new conversation, which gets the files, the brief and what was said.
           const f: Partial<Task> = { role, kind: kind?.id ?? null, provider: '', status: t.status === 'stopped' ? 'stopped' : 'queued', error: null, line: t.line === HELD ? HELD : t.status === 'stopped' ? `Stopped. ${to} goes on with it` : `${to} goes on with it` };
           this.event(t, 'orchestrator', `Handed over from ${from} to ${to}.${note ? ` ${note}` : ''}`); this.more.delete(id);
-          if (live) { this.moving.set(id, f); live.handle.stop(); return `${from} is being stopped. ${to} then goes on with the files of task ${id}.`; }
+          if (live) { this.moving.set(id, f); live.handle.stop(); return `${from} is being stopped. ${to} then goes on with the files of task ${id}.${pcSays(kind)}`; }
           if (note && !t.session_id) f.inbox = JSON.stringify([...JSON.parse(t.inbox), `Message from the orchestrator: ${note}`]); // there is no earlier conversation that would bring it
-          this.setTask(id, f); setImmediate(() => this.tick()); return `${to} has task ${id} now, with its files. ${t.status === 'stopped' ? 'It is stopped; use resume_agents when it should go on.' : 'It goes on when an agent is free.'}`;
+          this.setTask(id, f); setImmediate(() => this.tick()); return `${to} has task ${id} now, with its files. ${t.status === 'stopped' ? 'It is stopped; use resume_agents when it should go on.' : 'It goes on when an agent is free.'}${pcSays(kind)}`;
         } },
       { name: 'pause_agents', description: 'Stop agents for now, when the owner asks for it, for example before they restart the app or to save usage. Their files and conversations are kept. Tasks that wait their turn are held too, so no other one starts instead. The Reviewer is stopped as well; its check starts again when the task is resumed. Work that waits for the owner is left alone.', schema: { ids: ids.default([]).describe('Tasks. Leave out for all of this game') },
         run: ({ ids: want }) => {
@@ -725,9 +734,14 @@ export class Engine extends EventEmitter {
         run: async ({ id, reason }) => { const t = mine(id); if (t.status === 'review') throw new Error('The owner is reviewing it. Leave the decision to them.'); await this.discard(t, `Cancelled by the orchestrator: ${reason}`); return 'Cancelled.'; } },
       { name: 'save_agent', description: 'Add an agent with its own speciality and model for the owner, for all their games, or change one that has this name. How many work at the same time overall stays the owner\'s setting.',
         schema: { name: z.string().max(40).describe('Short, like "Car Modeler"'), role: z.enum(['modeler', 'scripter']), makes: z.string().max(1000).describe('What it is for, and anything it must always keep to'),
-          how_many: z.number().int().min(1).max(MAX_AGENTS).describe('How many of them may work side by side'), model: z.string().describe(`One of: ${this.modelList().map((m) => m.id).join(', ')}`), thinking: z.enum(['', ...EFFORTS]).default('').describe('Leave empty for the model\'s own choice'),
+          how_many: z.number().int().min(1).max(MAX_AGENTS).describe('How many of them may work side by side'), model: z.string().describe(`One of: ${this.modelList().map((m) => m.id).join(', ')}${this.d.local ? `. Or ${ON_PC}: the free AI on the owner's own PC, only for a scripter, slower and less able` : ''}`), thinking: z.enum(['', ...EFFORTS]).default('').describe('Leave empty for the model\'s own choice'),
           never_switch: z.boolean().optional().describe('True when the owner wants it to wait until its own plan is back instead of going on with their other AI account when the usage runs out. Leave out to keep what is set') },
         run: ({ name, role, makes, how_many, model, thinking, never_switch }) => {
+          if (this.d.local && model.trim().toLowerCase() === ON_PC) {
+            if (!this.settings.get().local.on || !this.d.local.can()) throw new Error('The AI on this PC is not set up or not turned on. Only the owner can do that: on the Agents page, under "AI on this PC".');
+            const old = this.settings.get().crew.find((k) => k.name.toLowerCase() === name.trim().toLowerCase()), k = this.saveKind({ ...this.settings.get().ai.scripter, id: old?.id, name, role, about: makes, count: Math.min(how_many, 2), pc: true });
+            return `${old ? 'Changed' : 'Added'}. It runs on ${this.d.local.name()} on this PC. Use "${k.id}" as agent in create_task.`;
+          }
           const m = this.modelList().find((x) => x.id === model || x.name.toLowerCase() === model.toLowerCase()); if (!m) throw new Error(`"${model}" is not available. There are: ${this.modelList().map((x) => x.id).join(', ')}.`);
           if (thinking && m.efforts.length && !m.efforts.includes(thinking)) throw new Error(`${m.name} can think: ${m.efforts.join(', ')}.`);
           const old = this.settings.get().crew.find((k) => k.name.toLowerCase() === name.trim().toLowerCase());
@@ -980,7 +994,7 @@ export class Engine extends EventEmitter {
   private startable() {
     // Of a kind the owner added, no more than its own number at once. Waiting ones let others go first.
     let places = this.settings.get().local.count - [...this.atLocal].filter((id) => (this.live.has(id) || this.starting.has(id)) && this.task(id).status !== 'checking').length;
-    const left = new Map(this.settings.get().crew.map((k) => [k.id, k.count]));
+    const left = new Map(this.settings.get().crew.filter((k) => !k.pc).map((k) => [k.id, k.count])); // the places above are the limit on this PC, and what an account took over from there does not count
     const take = (t: Task) => { const n = t.kind ? left.get(t.kind) : undefined; if (n === undefined) return true; left.set(t.kind!, n - 1); return n > 0; };
     for (const id of new Set([...this.live.keys(), ...this.starting])) { const t = this.task(id); if (t.status !== 'checking') take(t); }
     return this.d.db.all<Task>(`SELECT * FROM tasks WHERE status='queued' ORDER BY urgent DESC, id`).filter((t) => !this.starting.has(t.id) && !this.live.has(t.id) && (JSON.parse(t.depends_on) as number[]).every((x) => ['approved', 'unneeded'].includes(this.task(x).status)) && !this.paused(this.maker(t).ai)).sort((a, b) => Number(this.back.has(b.id)) - Number(this.back.has(a.id))).filter((t) => this.maker(t).ai.provider !== 'local' || places-- > 0).filter(take);

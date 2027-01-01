@@ -4,6 +4,7 @@
 
 **New**
 - **AI on this PC**, on the Agents page: a free model on your own graphics card writes code, so your plan lasts longer. You choose the percentage of your plan from which scripting tasks go to it, or let it do all of them, and where everything else stops. The app starts the model when a task needs it and ends it a few minutes later. The orchestrator, modeling, careful tasks and the Reviewer stay with your own account, and a task it gets stuck on goes back there. It needs llama.cpp, a model and a strong graphics card. [How to set it up](docs/TUTORIAL.md#save-on-usage)
+- **An agent of its own for the AI on this PC**: add it with one click, or ask your orchestrator to. What you or the orchestrator give to that agent always goes to this AI, whatever the percentage. What it gets stuck on goes to the Scripter's account.
 - **Tokens saved** on the Usage page: what the AI on this PC read and wrote instead of your plan, and about what that would have cost. Work your own account had to take over is not counted.
 - Being tried out, and not open to everybody yet: the games of a **friend** are in your list of games now, and open in the same pages as your own. You can look at everything there, but not change it. You link with a friend in Settings, Friends. Both of you need this version.
 - You and a friend can **write to each other**, also right under a piece of work. What they say about your game can go to your orchestrator with one click. A message waits when their PC is off.

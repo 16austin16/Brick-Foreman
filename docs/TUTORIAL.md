@@ -156,6 +156,7 @@ Agents use up your Claude or ChatGPT plan. In **Settings**, **Agents** you choos
   2. Put a model beside it, as a `.gguf` file. With a graphics card of 12 GB and 64 GB of memory, Qwen4 35B A3B in the size Q4_K_M worked well for us. A model that does not fit the card is very slow, unless its name has an A with a number, like A3B.
   3. On the **Agents** page, click **Set up** next to **AI on this PC**, choose the folder, turn it on, and click **Try it**.
   4. Choose when scripting moves to it. The app starts and ends the model by itself. While it works it fills the graphics card, so turn it off before you play a big game.
+  5. To decide yourself what it does, click **Add an agent** there. Then tell the orchestrator, for example: "Give this to the Local Scripter". Small, clear tasks suit it best.
 
 ## When something goes wrong
 

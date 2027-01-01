@@ -8,10 +8,10 @@ export type Provider = 'claude' | 'codex';
 /** What a run goes on: one of the plans, or the model on this PC. */
 export type Host = Provider | 'local';
 /** The model on this PC, for agents that write code. */
-export interface LocalSet { on: boolean; /** It takes the coding from this percentage of a plan on; 0: always. */ from: number; /** How many agents may work with it at the same time. */ count: number; /** Where llama.cpp and the models are. */ folder: string; /** The model's file in there; '': the first one. */ model: string }
+export interface LocalSet { on: boolean; /** It takes the coding from this percentage of a plan on; 0: always, 100: when nothing is left. */ from: number; /** How many agents may work with it at the same time. */ count: number; /** Where llama.cpp and the models are. */ folder: string; /** The model's file in there; '': the first one. */ model: string }
 export const NO_LOCAL: LocalSet = { on: false, from: 70, count: 1, folder: '', model: '' };
 export function cleanLocal(l: LocalSet): LocalSet {
-  if (!Number.isInteger(l.from) || l.from < 0 || l.from > 99) throw new Error('Choose a percentage between 0 and 99'); if (l.count !== 1 && l.count !== 2) throw new Error('Choose one or two');
+  if (!Number.isInteger(l.from) || l.from < 0 || l.from > 100) throw new Error('Choose a percentage between 0 and 100'); if (l.count !== 1 && l.count !== 2) throw new Error('Choose one or two');
   if (typeof l.folder !== 'string' || typeof l.model !== 'string' || l.model.length > 300 || /(^|[\\/])\.\.([\\/]|$)|^[\\/]|:/.test(l.model) || (l.model && !/\.gguf$/i.test(l.model))) throw new Error('Unknown model');
   return { on: l.on === true, from: l.from, count: l.count, folder: checkFolder(l.folder.trim()), model: l.model };
 }
@@ -22,7 +22,7 @@ export type Who = 'orchestrator' | 'scripter' | 'modeler' | 'reviewer';
 /** effort '' leaves the thinking time to the model's own default. */
 export interface Ai { provider: Provider; model: string; effort: string; /** Waits until its own plan is back instead of going on with the other account. */ stay?: boolean }
 /** A kind of agent the owner (or the orchestrator for them) added: a Scripter or Modeler with its own speciality and model. */
-export interface Kind extends Ai { id: string; name: string; role: Role; about: string; /** How many of them may work at the same time. */ count: number }
+export interface Kind extends Ai { id: string; name: string; role: Role; about: string; /** How many of them may work at the same time. */ count: number; /** Its work always goes to the model on this PC. The Scripter's account does what that cannot do. */ pc?: boolean }
 export interface Settings { local: LocalSet; /** The API key beside the plan, and its monthly amount. */ credit: Credit; maxAgents: number; /** Studio windows agents may have open at the same time; 0: as many as fit in this PC's memory. */ maxStudios: number; /** Approved models go into the owner's connected place without a click, which uploads them to their Roblox account. Off until the owner turns it on. */ addModels: boolean; /** From this percentage of a plan on, nothing of it is used any more until it resets; 0: use all of it. */ stopAt: Record<Provider, number>; /** So many percent of the ChatGPT plan are only for making pictures: agents stop that much earlier. 0: none. */ paintKeep: number; crew: Kind[]; ai: Record<Who, Ai>; review: boolean; /** Agents may try their work in Roblox Studio. */ studio: boolean; /** Agents may use free models and sounds from the Creator Store. */ store: boolean; /** Agents that write code keep their summaries short. */ brief: boolean; /** When the plan of one account is used up, the other one goes on until it is back. */ switchOver: boolean; /** Agents may make pictures with OpenAI's image model, on the ChatGPT plan. */ paint: boolean; modeling: Modeling; /** Where the owner said a program is. */ folders: Partial<Record<Modeling, string>>; setupDone: boolean; /** The tour of the pages was finished or skipped. It opens by itself until then. */ tourSeen: boolean }
 export interface Model { id: string; name: string; about: string; efforts: string[] }
 export const MAX_AGENTS = 20, MAX_KINDS = 20;
@@ -46,7 +46,8 @@ function cleanKind(k: Kind): Kind {
   if (about.length > 1000) throw new Error('Keep what it makes under 1000 letters');
   if (k.role !== 'modeler' && k.role !== 'scripter') throw new Error('Choose whether it makes models or writes code');
   if (!Number.isInteger(k.count) || k.count < 1 || k.count > MAX_AGENTS) throw new Error(`Choose between 1 and ${MAX_AGENTS} of them`);
-  return { id: k.id, name, about, role: k.role, count: k.count, ...cleanAi(k) };
+  if (k.pc === true && k.role !== 'scripter') throw new Error('The AI on this PC only writes code');
+  return { id: k.id, name, about, role: k.role, count: k.pc === true ? Math.min(k.count, 2) : k.count, ...cleanAi(k), ...(k.pc === true ? { pc: true } : {}) };
 }
 
 /** From this percentage of a plan on, agents and the orchestrator leave it alone. 0: they use all of it. */
@@ -85,7 +86,7 @@ export function openSettings(db: Db, cfg: Config) {
       if (k.id && !old) throw new Error('That agent was removed');
       const twin = (x: string) => x.toLowerCase() === String(k.name).trim().toLowerCase();
       if (!k.id && (old || (WHO as readonly string[]).includes(id)) || (WHO as readonly string[]).some(twin) || now.crew.some((x) => x.id !== id && twin(x.name))) throw new Error('There is already an agent with that name');
-      const kind = cleanKind({ ...k, id }); this.set({ crew: old ? now.crew.map((x) => x.id === id ? kind : x) : [...now.crew, kind] }); return kind;
+      const kind = cleanKind({ ...k, ...(k.pc ? { ...now.ai.scripter, stay: false } : {}), id }); this.set({ crew: old ? now.crew.map((x) => x.id === id ? kind : x) : [...now.crew, kind] }); return kind;
     },
   };
 }

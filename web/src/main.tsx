@@ -335,19 +335,19 @@ type SettingsData = Settings & { max: number; /** What a Studio window of each g
 const JOBS: [Who, string, string][] = [['orchestrator', 'Orchestrator', 'Talks with you, plans and hands out the work'], ['scripter', 'Scripter', 'Writes the code'], ['modeler', 'Modeler', 'Makes the 3D models'], ['reviewer', 'Reviewer', 'Checks finished work and sends it back if something is wrong, before you see it']];
 const EFFORT: Record<string, string> = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' };
 /** Model and thinking time. Shared by the standard jobs and the owner's own agents. */
-function ModelPick({ now, set, accounts, disabled, off, by, onChange }: { now: Ai; set: SettingsData; accounts: Accounts; disabled: boolean; /** Only for a job that can be switched off. */ off?: boolean; by?: string; onChange: (a: Ai | null) => void }) {
+function ModelPick({ now, set, accounts, disabled, off, by, pc, onChange }: { now: Ai & { pc?: boolean }; /** The AI on this PC can be chosen too. */ pc?: boolean; set: SettingsData; accounts: Accounts; disabled: boolean; /** Only for a job that can be switched off. */ off?: boolean; by?: string; onChange: (a: (Ai & { pc?: boolean }) | null) => void }) {
   const model = set.models[now.provider].find((m) => m.id === now.model), efforts = model?.efforts ?? Object.keys(EFFORT);
   const pick = (v: string) => {
-    if (v === 'off') return onChange(null);
+    if (v === 'off') return onChange(null); if (v === 'pc') return onChange({ ...now, pc: true });
     const [p, ...rest] = v.split(':'), provider = p as Provider, id = rest.join(':'), can = set.models[provider].find((m) => m.id === id)?.efforts ?? [];
-    onChange({ provider, model: id, effort: can.includes(now.effort) ? now.effort : '', stay: now.stay });
+    onChange({ provider, model: id, effort: can.includes(now.effort) ? now.effort : '', stay: now.stay, ...(pc !== undefined ? { pc: false } : {}) });
   };
-  return <><label><span>Model</span><select aria-describedby={by} value={off ? 'off' : `${now.provider}:${now.model}`} disabled={disabled} onChange={(e) => pick(e.target.value)}>
+  return <><label><span>Model</span><select aria-describedby={by} value={off ? 'off' : now.pc ? 'pc' : `${now.provider}:${now.model}`} disabled={disabled} onChange={(e) => pick(e.target.value)}>
       {off !== undefined && <option value="off">Off, straight to me</option>}
       {(['claude', 'codex'] as Provider[]).map((p) => <optgroup key={p} label={`${PROGRAM[p]}${accounts[p].state === 'in' ? '' : ' (not set up)'}`}>{set.models[p].map((m) => <option key={m.id} value={`${p}:${m.id}`} disabled={accounts[p].state !== 'in' && now.provider !== p}>{m.name}</option>)}
-        {now.provider === p && !model && <option value={`${p}:${now.model}`}>{now.model}</option>}</optgroup>)}</select></label>
-    <label><span>Thinking</span><select aria-describedby={by} value={now.effort} disabled={disabled || off || !efforts.length} onChange={(e) => onChange({ ...now, effort: e.target.value })}>
-      <option value="">Automatic</option>{efforts.map((e) => <option key={e} value={e}>{EFFORT[e] ?? e}</option>)}{now.effort && !efforts.includes(now.effort) && <option value={now.effort}>{EFFORT[now.effort] ?? now.effort}</option>}</select></label></>;
+        {now.provider === p && !model && <option value={`${p}:${now.model}`}>{now.model}</option>}</optgroup>)}{pc !== undefined && <optgroup label={`On this PC${pc ? '' : ' (not turned on)'}`}><option value="pc" disabled={!pc && !now.pc}>AI on this PC</option></optgroup>}</select></label>
+    {!now.pc && <label><span>Thinking</span><select aria-describedby={by} value={now.effort} disabled={disabled || off || !efforts.length} onChange={(e) => onChange({ ...now, effort: e.target.value })}>
+      <option value="">Automatic</option>{efforts.map((e) => <option key={e} value={e}>{EFFORT[e] ?? e}</option>)}{now.effort && !efforts.includes(now.effort) && <option value={now.effort}>{EFFORT[now.effort] ?? now.effort}</option>}</select></label>}</>;
 }
 /** Only there when the app may switch accounts at all. */
 function Stay({ now, set, disabled, onChange }: { now: Ai; set: SettingsData; disabled: boolean; onChange: (stay: boolean) => void }) {
@@ -358,20 +358,21 @@ function Stay({ now, set, disabled, onChange }: { now: Ai; set: SettingsData; di
 function Crew({ set, accounts }: { set: SettingsData; accounts: Accounts }) {
   const [open, setOpen] = useState<string | null>(null), named = (k: Kind) => set.models[k.provider].find((m) => m.id === k.model)?.name ?? (k.model || 'Codex');
   return <section id="crew"><h2>Your own agents</h2><p className="muted">Add as many as you like, such as a car modeler on a strong model and a prop modeler on a cheaper one. The orchestrator gives each piece of work to the one that fits, and can add agents when you ask. Other work goes to the Scripter and Modeler above.</p>
-    {set.crew.map((k) => open === k.id ? <KindForm key={k.id} k={k} {...{ set, accounts }} done={() => setOpen(null)} /> : <div key={k.id} className="kind"><div><strong>{k.name}</strong>{k.about && <p className="muted">{k.about}</p>}<p className="small">{k.role === 'modeler' ? 'Makes 3D models' : 'Writes code'}, {named(k)}, {k.effort ? `${(EFFORT[k.effort] ?? k.effort).toLowerCase()} thinking` : 'automatic thinking'}, {k.count === 1 ? 'one at a time' : `up to ${k.count} at once`}{k.stay && set.switchOver ? `, never switches to ${PLAN[k.provider === 'claude' ? 'codex' : 'claude']}` : ''}</p>
-      {accounts[k.provider].state !== 'in' && accounts[k.provider].state !== 'checking' && <p className="error small">{PROGRAM[k.provider]} is not set up, so it cannot work.</p>}</div><button aria-label={`Edit ${k.name}`} onClick={() => setOpen(k.id)}>Edit</button></div>)}
+    {set.crew.map((k) => open === k.id ? <KindForm key={k.id} k={k} {...{ set, accounts }} done={() => setOpen(null)} /> : <div key={k.id} className="kind"><div><strong>{k.name}</strong>{k.about && <p className="muted">{k.about}</p>}<p className="small">{k.pc ? <>Writes code, AI on this PC, {set.local.count === 1 ? 'one at a time' : 'up to 2 at once'}</> : <>{k.role === 'modeler' ? 'Makes 3D models' : 'Writes code'}, {named(k)}, {k.effort ? `${(EFFORT[k.effort] ?? k.effort).toLowerCase()} thinking` : 'automatic thinking'}, {k.count === 1 ? 'one at a time' : `up to ${k.count} at once`}{k.stay && set.switchOver ? `, never switches to ${PLAN[k.provider === 'claude' ? 'codex' : 'claude']}` : ''}</>}</p>
+      {k.pc && !set.local.on && <p className="muted small">The AI on this PC is off, so the Scripter's account does its work. <a href="#agents">Turn it on</a></p>}
+      {!k.pc && accounts[k.provider].state !== 'in' && accounts[k.provider].state !== 'checking' && <p className="error small">{PROGRAM[k.provider]} is not set up, so it cannot work.</p>}</div><button aria-label={`Edit ${k.name}`} onClick={() => setOpen(k.id)}>Edit</button></div>)}
     {open === '' ? <KindForm {...{ set, accounts }} done={() => setOpen(null)} /> : <div><button onClick={() => setOpen('')}>Add an agent</button></div>}</section>;
 }
 function KindForm({ k, set, accounts, done }: { k?: Kind; set: SettingsData; accounts: Accounts; done: () => void }) {
   const [v, setV] = useState<Omit<Kind, 'id'>>(k ?? { name: '', role: 'modeler', about: '', count: 1, ...set.ai.modeler }), [sure, setSure] = useState(false), a = useAct();
   return <form className="kind-form" aria-label={k ? `Edit ${k.name}` : 'New agent'} onSubmit={(e) => { e.preventDefault(); a.act(async () => { await api('/agents', { ...v, id: k?.id }); done(); }); }}>
     <div className="field"><label htmlFor="kn">Name</label><input id="kn" autoFocus value={v.name} maxLength={40} placeholder="Car Modeler" onChange={(e) => setV({ ...v, name: e.target.value })} /></div>
-    <div className="field"><span className="lbl" id="kr">What it does</span><div className="seg" role="group" aria-labelledby="kr">{([['modeler', 'Makes 3D models'], ['scripter', 'Writes code']] as const).map(([r, l]) => <button type="button" key={r} aria-pressed={v.role === r} onClick={() => setV({ ...v, role: r })}>{l}</button>)}</div></div>
+    <div className="field"><span className="lbl" id="kr">What it does</span><div className="seg" role="group" aria-labelledby="kr">{([['modeler', 'Makes 3D models'], ['scripter', 'Writes code']] as const).map(([r, l]) => <button type="button" key={r} aria-pressed={v.role === r} onClick={() => setV({ ...v, role: r, ...(r === 'modeler' ? { pc: false } : {}) })}>{l}</button>)}</div></div>
     <div className="field"><label htmlFor="ka">What is it for?</label><textarea id="ka" rows={2} maxLength={1000} value={v.about} placeholder="Cars and trucks. Doors open, the inside is modeled too." onChange={(e) => setV({ ...v, about: e.target.value })} /></div>
-    <div className="kind-ai"><ModelPick now={v} disabled={a.busy} {...{ set, accounts }} onChange={(x) => x && setV({ ...v, ...x })} />
-      <label><span>At once, up to</span><select value={v.count} onChange={(e) => setV({ ...v, count: Number(e.target.value) })}>{Array.from({ length: set.max }, (_, i) => <option key={i} value={i + 1}>{i + 1}</option>)}</select></label></div>
-    <Stay now={v} set={set} disabled={a.busy} onChange={(stay) => setV({ ...v, stay })} />
-    {v.count > set.maxAgents && <p className="muted small">Only {set.maxAgents} {set.maxAgents === 1 ? 'agent works' : 'agents work'} at the same time now. You can raise that at the top of this page.</p>}{a.note}
+    <div className="kind-ai"><ModelPick now={v} pc={v.role === 'scripter' ? set.local.on : undefined} disabled={a.busy} {...{ set, accounts }} onChange={(x) => x && setV({ ...v, ...x })} />
+      {!v.pc && <label><span>At once, up to</span><select value={v.count} onChange={(e) => setV({ ...v, count: Number(e.target.value) })}>{Array.from({ length: set.max }, (_, i) => <option key={i} value={i + 1}>{i + 1}</option>)}</select></label>}</div>
+    {v.pc ? <p className="muted small">Uses nothing of your plan, and works whatever percentage you set. It is slower and makes more mistakes, so it fits small, clear tasks. What it gets stuck on goes to the Scripter's account.</p> : <Stay now={v} set={set} disabled={a.busy} onChange={(stay) => setV({ ...v, stay })} />}
+    {!v.pc && v.count > set.maxAgents && <p className="muted small">Only {set.maxAgents} {set.maxAgents === 1 ? 'agent works' : 'agents work'} at the same time now. You can raise that at the top of this page.</p>}{a.note}
     <div className="row"><button className="primary" disabled={a.busy || !v.name.trim()}>{k ? 'Save' : 'Add agent'}</button><button type="button" onClick={done}>Cancel</button>{k && !sure && <button type="button" className="danger-quiet" onClick={() => setSure(true)}>Remove</button>}</div>
     {k && sure && <div className="row"><span>Remove {k.name}? Its remaining work goes to the {ROLE[k.role]}.</span><button type="button" className="danger" disabled={a.busy} onClick={() => a.act(async () => { await api('/agents/remove', { id: k.id }); done(); })}>Remove</button><button type="button" onClick={() => setSure(false)}>Keep</button></div>}</form>;
 }
