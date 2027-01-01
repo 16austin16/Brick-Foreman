@@ -10,13 +10,13 @@ type Ask = ReturnType<typeof connect>['ask'];
 type Big = (url: string, alt: string) => void;
 
 export function Feedback({ ask, game }: { ask: Ask; game: number }) {
-  const l = useLook<PhoneFeedback>(() => ask('feedback', { game }), String(game), (v) => v.wait ? 1500 : 3 * 60_000), last = useRef<Extract<PhoneFeedback, { wait: false }> | null>(null), [done, setDone] = useState(false); if (l.data && !l.data.wait) last.current = l.data; const f = last.current, list = f?.messages.filter((m) => m.open !== done) ?? [];
+  const l = useLook<PhoneFeedback>(() => ask('feedback', { game }), String(game), (v) => v.wait ? 1500 : v.problem ? 30_000 : 3 * 60_000), last = useRef<Extract<PhoneFeedback, { wait: false }> | null>(null), [done, setDone] = useState(false); if (l.data && !l.data.wait && (!l.data.problem || !last.current?.messages.length)) last.current = l.data; const f = last.current, problem = l.data && !l.data.wait ? l.data.problem : '', list = f?.messages.filter((m) => m.open !== done) ?? [];
   return <div className="list"><header><h1>Player feedback</h1><p className="muted small">You answer on your PC, on the Admin page.</p></header>{l.error && <p className="error" role="alert">{l.error}</p>}
-    {!f ? !l.error && <p className="muted" role="status">Asking Roblox…</p> : !f.connected ? <p>This game's feedback is not connected yet. Open the Admin page on your PC and choose Feedback.</p> : f.problem ? <p className="error">{f.problem}</p> : <>
+    {!f ? !l.error && <p className="muted" role="status">Asking Roblox…</p> : !f.connected ? <p>This game's feedback is not connected yet. Open the Admin page on your PC and choose Feedback.</p> : <>{problem && <div className="pauseall" role="alert"><p className="error">{problem}</p><p className="muted small">{f.messages.length ? 'These are the messages from before. ' : ''}This page tries again by itself.</p><button onClick={l.again}>Try again now</button></div>}{(!problem || f.messages.length > 0) && <>
       <div className="seg" role="group" aria-label="Which messages"><button aria-pressed={!done} onClick={() => setDone(false)}>To answer ({f.open})</button><button aria-pressed={done} onClick={() => setDone(true)}>Done</button></div>
       {!list.length && <p className="muted">{!f.messages.length ? 'No player has sent feedback yet.' : done ? 'Nothing is done yet.' : 'Nothing waits for an answer.'}</p>}
       {list.length > 0 && <div className="things">{list.map((m, i) => <article key={i} className="wrote"><p className="muted small"><strong>{m.from}</strong>{m.kind && `, ${m.kind}`}{m.at && `, ${day(m.at)}`}</p><p className="lines">{m.text}</p>{m.replies.map((r, j) => <p key={j} className="reply lines"><strong className="small">{r.mine ? 'You' : 'Answer'}</strong>{'\n'}{r.text}</p>)}{m.waiting && <p className="reply lines"><strong className="small">You, sent when they play again</strong>{'\n'}{m.waiting}</p>}</article>)}</div>}
-      {f.more && <p className="muted small">There are more messages than fit here.</p>}</>}</div>;
+      {f.more && <p className="muted small">There are more messages than fit here.</p>}</>}</>}</div>;
 }
 
 function Item({ x, ask, big }: { x: PhoneItem; ask: Ask; big: Big }) {
