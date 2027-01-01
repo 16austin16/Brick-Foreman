@@ -47,6 +47,7 @@ export function openDb(file: string) {
   CREATE TABLE IF NOT EXISTS usage(id INTEGER PRIMARY KEY, game_id INT, task_id INT, who TEXT, name TEXT, provider TEXT, model TEXT, effort TEXT, session TEXT,
     cost REAL, input INT DEFAULT 0, cached INT DEFAULT 0, output INT DEFAULT 0, ms INT DEFAULT 0, created INT);
   CREATE INDEX IF NOT EXISTS usage_session ON usage(session);
+  CREATE TABLE IF NOT EXISTS told(session TEXT PRIMARY KEY, said TEXT, at INT);
   CREATE TABLE IF NOT EXISTS token_reads(session TEXT PRIMARY KEY, key TEXT, days TEXT);
   CREATE TABLE IF NOT EXISTS store_finds(id TEXT PRIMARY KEY, kind TEXT, name TEXT, creator TEXT, mark TEXT, parts INT, scripts INT, found INT);
   CREATE TABLE IF NOT EXISTS reminders(id INTEGER PRIMARY KEY, game_id INT, text TEXT, at INT, created INT, fired INT);

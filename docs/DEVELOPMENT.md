@@ -106,6 +106,10 @@ Code: `server/importing.ts`, `server/sessions.ts`; tests: `test/import.test.ts`.
 - **API key beside the plan** (`server/credit.ts`, `Engine.credit` and `onKey` in `server/engine.ts`): the plan stays the main account. When a run starts, the engine decides whether the key pays for it (`RunOptions.key`). Such runs are marked in the `usage` table (`key`), and the month is their sum plus what running ones say they cost, asked every 10 seconds. At the owner's amount they are stopped and go on like after a used-up plan. A run also gets what is left as its budget. A run on the key that is under way when the plan is back finishes on the key. Anthropic has no way to ask for the balance of a key.
 - Code: `server/claude.ts`, `desktop/main.mjs`. `test/key-smoke.mjs <scratch folder>` checks saving, restarting and removing in the built app with a made-up key.
 
+## Instructions that change
+
+Code: `server/told.ts`; test: `test/told.test.ts`. Claude Code records the system prompt and the tool descriptions of a conversation at its first request and sends those again on every `resume`, until it is summarized. What a later run passes is ignored. That saves tokens, because the kept beginning stays cached, so the app leaves it on. Instead it remembers what each conversation was told (table `told`) and puts only the lines that changed in front of the next message. For conversations from before this table, the kept text is read from the end of Claude Code's own file. New tools are announced by Claude Code itself; new inputs of a tool it already had are not, so those are listed too. Codex takes new instructions at every start.
+
 ## Fewer tokens
 
 - Chats go on from a summary at a length that depends on who it is: `LONG`, `LONG_MODEL` and `LONG_LEAD` in `server/engine.ts`. Claude Code does it at about 90% of that number. The orchestrator then gets its last messages with the owner word for word (`afterSummary`).
