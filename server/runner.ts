@@ -38,7 +38,7 @@ export function stepWarnings(max: number, say: RunOptions['nearEnd'], per = 1) {
   const soon = Math.min(25, Math.floor(max / 4)), last = Math.min(8, Math.floor(max / 10)); let told = 0;
   return (used: number) => { const left = max * per - used, now = left <= last * per ? 2 : left <= soon * per ? 1 : 0; if (now <= told) return ''; told = now; return say?.(Math.max(left, 0), now === 2) ?? ''; };
 }
-export const SIGNED_OUT = 'You are not signed in to Claude.', SIGNED_OUT_CODEX = 'You are not signed in to Codex.';
+export const SIGNED_OUT = 'You are not signed in to Claude.', SIGNED_OUT_CODEX = 'You are not signed in to Codex.', SIGNED_OUT_GEMINI = 'You are not signed in to Gemini.';
 
 /** Agents get a clean environment: when the app is started from another Claude session, that session's settings must not leak in. */
 export function cleanEnv() {

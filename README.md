@@ -29,7 +29,7 @@ There is more: import a game you already have, share models with friends, see ho
 - Windows 10 or 11
 - [Roblox Studio](https://create.roblox.com), signed in
 - [Git](https://git-scm.com/download/win)
-- Something for the agents to run on: a Claude plan with [Claude Code](https://code.claude.com), a ChatGPT plan, or an Anthropic API key
+- Something for the agents to run on: a Claude plan with [Claude Code](https://code.claude.com), a ChatGPT plan, a Google account (Gemini), or an Anthropic API key
 
 The app can download the rest: [Rojo](https://rojo.space), which builds the games, and [Vertex Forge](https://github.com/16austin16/Vertex-Forge) or Blender for 3D models.
 

@@ -15,12 +15,13 @@ You will make a small food truck game, from the first message to playing it in S
 
 Install [Roblox Studio](https://create.roblox.com) and [Git](https://git-scm.com/download/win), then Brick Foreman from the [Releases page](https://github.com/16austin16/Brick-Foreman/releases).
 
-The first time, choose what your agents run on. You can add the other one later in **Settings**, **Accounts**.
+The first time, choose what your agents run on. You can add the others later in **Settings**, **Accounts**.
 
-![The first screen, with a choice between Claude and Codex](images/welcome.webp)
+![The first screen, with a choice between Claude, Codex and Gemini](images/welcome.webp)
 
 - **Claude** uses the Claude Code on your PC and your plan, or an API key that costs money for each use.
 - **Codex** uses your ChatGPT plan.
+- **Gemini** uses your Google AI plan, or the small free amount that Google gives without one.
 
 Then open **Settings**, **3D modeling**, pick [**Vertex Forge**](https://github.com/16austin16/Vertex-Forge) or **Blender**, and press **Download** if it is not on your PC yet. Skip this if you do not need 3D models.
 
@@ -144,7 +145,7 @@ New games normally start private. You choose who can play in Roblox's Creator Hu
 
 ## Save on usage
 
-Agents use up your Claude or ChatGPT plan. In **Settings**, **Agents** you choose how many work at the same time, and which model each one uses.
+Agents use up your Claude, ChatGPT or Gemini plan. In **Settings**, **Agents** you choose how many work at the same time, and which model each one uses.
 
 ![The settings for agents: how many work at once, and the model of each](images/settings.webp)
 

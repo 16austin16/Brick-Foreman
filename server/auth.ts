@@ -2,10 +2,10 @@ import { execFile, spawn } from 'node:child_process';
 import { homedir } from 'node:os';
 
 export type SignIn = 'checking' | 'in' | 'out' | 'signing-in' | 'unfinished' | 'missing' | 'installing';
-export interface Program { exe: () => string | null; env: () => Record<string, string | undefined>; status: string[]; login: string[]; isIn: (failed: boolean, out: string) => boolean; install?: (progress: (percent: number | null) => void) => Promise<void> }
+export interface Program { exe: () => string | null; env: () => Record<string, string | undefined>; /** For its own window, when that needs another one. */ loginEnv?: () => Record<string, string | undefined>; status: string[]; login: string[]; isIn: (failed: boolean, out: string) => boolean; install?: (progress: (percent: number | null) => void) => Promise<void> }
 
 /**
- * Signing in to Codex is done entirely by Codex, in its own window and on OpenAI's page in the browser.
+ * Signing in to Codex or Gemini is done entirely by their own programs, in a window of theirs and on OpenAI's or Google's page in the browser.
  * This app only starts it and asks "signed in, yes or no"; it never sees a password, code or token.
  */
 export function programSignIn(p: Program, changed: (s: SignIn) => void) {
@@ -22,7 +22,7 @@ export function programSignIn(p: Program, changed: (s: SignIn) => void) {
     // Start-Process gives the program a real window of its own (starting it directly would tie it to this hidden process),
     // where it can show its link and ask for a code if the browser cannot report back.
     const cmd = `Start-Process -FilePath '${p.exe()!.replaceAll("'", "''")}' -ArgumentList ${p.login.map((x) => `'${x}'`).join(',')} -WindowStyle Normal -Wait`;
-    const w = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', cmd], { env: p.env() as NodeJS.ProcessEnv, windowsHide: true, stdio: 'ignore', cwd: homedir() });
+    const w = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', cmd], { env: (p.loginEnv ?? p.env)() as NodeJS.ProcessEnv, windowsHide: true, stdio: 'ignore', cwd: homedir() });
     const end = async () => { if (!open) return; open = false; set(await isIn() ? 'in' : 'unfinished'); };
     w.on('error', end); w.on('exit', end);
   };

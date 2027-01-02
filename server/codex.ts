@@ -1,15 +1,12 @@
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { execFile, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { z } from 'zod';
 import { fetchPackage } from './download.ts';
-import { FILE_TOOLS, type Content } from './filetools.ts';
+import { caller, ourTools } from './ourtools.ts';
 import type { Model } from './settings.ts';
 import type { PlanLimit, Total } from './usage.ts';
-import { cleanEnv, GONE, OUT_OF_STEPS, SIGNED_OUT_CODEX, stepWarnings, USED_UP, type Runner, type RunResult } from './runner.ts';
+import { cleanEnv, GONE, SIGNED_OUT_CODEX, USED_UP, type Runner, type RunResult } from './runner.ts';
 
 // OpenAI's own Codex program, unmodified, fetched only when somebody chooses Codex. The checksum is the one npm lists for this version.
 const PACKAGE = {
@@ -79,13 +76,12 @@ const OFF = Object.fromEntries(['apps', 'browser_use', 'browser_use_external', '
 const CAN_WRITE = 'Write and Edit save files in your project folder. A note about a sandbox that only permits reading is not about your tools.';
 
 export const codexRunner = (program: () => string | null, env: () => Record<string, string | undefined>): Runner => (o) => {
-  let stopped = false, open = true, turn: string | null = null, thread = '', calls = 0, used: Total | undefined; const warn = stepWarnings(o.maxTurns, o.nearEnd);
+  let stopped = false, open = true, turn: string | null = null, thread = '', used: Total | undefined;
   // A step is one answer of the model, however many tools it uses, as with Claude. Its use of tokens is told once for each.
   let answers = 0, next = true;
-  let conn: ReturnType<typeof connect> | undefined, vf: Client | undefined;
+  let conn: ReturnType<typeof connect> | undefined;
   const queue: string[] = []; let finish = (_e?: string) => {};
-  const tools = new Map<string, { full: string; spec: { description: string; inputSchema: unknown }; run: (a: any) => Promise<Content[]> }>();
-  const schema = (s: z.ZodRawShape) => { const { $schema: _, ...j } = z.toJSONSchema(z.object(s), { io: 'input' }) as any; return j; };
+  let ours: Awaited<ReturnType<typeof ourTools>> | undefined, answer: ReturnType<typeof caller> | undefined;
 
   const input = (text: string) => [{ type: 'text', text, text_elements: [] }];
   const steer = async (text: string) => { try { await conn!.call('turn/steer', { threadId: thread, input: input(text), expectedTurnId: turn }); o.onEvent({ kind: 'read', texts: [text] }); } catch { queue.push(text); } };
@@ -94,21 +90,7 @@ export const codexRunner = (program: () => string | null, env: () => Record<stri
     let error: string | undefined, limited = false;
     try {
       const exe = program(); if (!exe) throw new Error(SIGNED_OUT_CODEX);
-      for (const n of o.files) tools.set(n, { full: n, spec: { description: FILE_TOOLS[n].description, inputSchema: schema(FILE_TOOLS[n].schema) }, run: async (a) => FILE_TOOLS[n].run(o.cwd, z.object(FILE_TOOLS[n].schema).parse(a)) });
-      for (const t of o.tools) tools.set(t.name, { full: `mcp__app__${t.name}`, spec: { description: t.description, inputSchema: schema(t.schema) }, run: async (a) => { const r = await t.run(z.object(t.schema).parse(a)); return typeof r === 'string' ? [{ type: 'text', text: r }] : r; } });
-      for (const [server, c] of Object.entries(o.mcp ?? {}) as [string, any][]) {
-        vf = new Client({ name: 'brick-foreman', version: '1' });
-        try { await vf.connect(new StdioClientTransport({ command: c.command, args: c.args, env: { ...(cleanEnv() as Record<string, string>), ...c.env }, stderr: 'ignore' })); }
-        catch { throw new Error(`Could not connect to ${server}`); }
-        for (const t of (await vf.listTools()).tools) {
-          const full = `mcp__${server}__${t.name}`; if (o.hidden?.includes(full)) continue;
-          tools.set(`vf_${t.name}`, { full, spec: { description: t.description ?? t.name, inputSchema: t.inputSchema }, run: async (a) => {
-            const r: any = await vf!.callTool({ name: t.name, arguments: a }, undefined, { timeout: 300_000 });
-            const parts: Content[] = r.content.map((x: any) => x.type === 'image' ? { type: 'image', data: x.data, mime: x.mimeType } : { type: 'text', text: x.text ?? '' });
-            if (r.isError) throw new Error(parts.map((x) => x.type === 'text' ? x.text : '').join('\n')); return parts;
-          } });
-        }
-      }
+      ours = await ourTools(o); const { tools } = ours; answer = caller(o, tools, (calls) => { if (next) { answers++; next = false; } return Math.max(answers, Math.ceil(calls / 20)); } /* the second only for when that is not told */, (why) => finish(why));
       if (stopped) throw new Error('stopped');
 
       const over = new Promise<string | undefined>((ok) => { finish = ok; });
@@ -130,17 +112,8 @@ export const codexRunner = (program: () => string | null, env: () => Record<stri
         },
         request: async (method, p) => {
           if (method !== 'item/tool/call') throw new Error('Not available.'); // no approvals, no extra permissions, no sign-in on the agent's behalf
-          const reply = (parts: Content[], success: boolean) => ({ success, contentItems: parts.map((c) => c.type === 'image' ? { type: 'inputImage', imageUrl: `data:${c.mime};base64,${c.data}` } : { type: 'inputText', text: c.text }) });
-          const t = tools.get(p.tool), problem = (text: string) => { o.onEvent({ kind: 'problem', text: text.slice(0, 600) }); return reply([{ type: 'text', text }], false); };
-          if (!t) return problem(`There is no tool ${p.tool}.`);
-          calls++; if (next) { answers++; next = false; } const steps = Math.max(answers, Math.ceil(calls / 20)); // the second only for when that is not told
-          if (steps > o.maxTurns) { finish(OUT_OF_STEPS); return problem('Reached the step limit.'); }
-          let args = p.arguments ?? {}; if (typeof args === 'string') try { args = JSON.parse(args); } catch { return problem('The arguments were not valid.'); }
-          o.onEvent({ kind: 'tool', name: t.full, input: args });
-          const v = o.gate(t.full, args); if (!v.allow) return problem(`Not allowed: ${v.reason}`);
-          const near = warn(steps), more: Content[] = near ? [{ type: 'text', text: near }] : [];
-          try { const parts = await t.run(v.input ?? args); for (const c of parts) if (c.type === 'image') o.onEvent({ kind: 'image', data: c.data, mime: c.mime }); return reply([...parts, ...more], true); }
-          catch (e: any) { const r = problem(e instanceof z.ZodError ? z.prettifyError(e) : String(e?.message ?? e)); return near ? { ...r, contentItems: [...r.contentItems, ...reply(more, false).contentItems] } : r; }
+          const r = await answer!(p.tool, p.arguments);
+          return { success: r.ok, contentItems: r.parts.map((c) => c.type === 'image' ? { type: 'inputImage', imageUrl: `data:${c.mime};base64,${c.data}` } : { type: 'inputText', text: c.text }) };
         },
       });
       await conn.hello();
@@ -154,7 +127,7 @@ export const codexRunner = (program: () => string | null, env: () => Record<stri
       error = await over;
     } catch (e: any) { error = e?.message ?? String(e); }
     if (error && /401|unauthorized|not logged in/i.test(error)) error = SIGNED_OUT_CODEX;
-    open = false; conn?.close(); await vf?.close().catch(() => {});
+    open = false; conn?.close(); await ours?.close();
     return { ok: !error && !stopped, stopped, error: stopped ? undefined : error, lost: !!o.resume && !stopped && GONE.test(error ?? ''), used, limit: error && !stopped && (limited || USED_UP.test(error)) ? { resets: null } : undefined, undelivered: queue.splice(0) };
   })();
   return {
