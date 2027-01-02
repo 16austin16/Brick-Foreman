@@ -8,6 +8,7 @@ import { luaText } from './testplace.ts';
 import { imageSize } from './images.ts';
 import type { Content } from './filetools.ts';
 import type { AppTool } from './runner.ts';
+import { CannotWalk, type View, type Walked } from './walking.ts';
 
 export interface Play { /** What this person plays on. */ device: Device; /** The save it starts with, one of the game's test players. The agent is not told. */ save?: string; /** So long the game runs at most. */ minutes: number; /** Attributes of the copy, such as a game's own switch against its admin menu. */ switches?: Switch[] }
 export interface Switch { on: 'Workspace' | 'ServerStorage' | 'ReplicatedStorage'; name: string; value: string | number | boolean }
@@ -26,7 +27,7 @@ export const PLAYER = `You play a Roblox game as the made-up person in your brie
 - When the game cannot be opened, a picture stays black or a key does nothing at all, that may be this PC and not the game. Write it down as that.
 - Stop when this person would stop, also after two minutes: because it got boring, annoying or too hard, because they have to go, or because they are satisfied. Then call leave_game and say why in their words. You are also told when the time is over.
 
-Your tools: join_game starts the game. press_keys walks (W, A, S, D), jumps (Space), turns the view (Left and Right arrow) and presses whatever key the game names. point moves and clicks the mouse, or a finger on a phone, at a spot in the last picture, counted in its pixels from the top left. Both show you the screen afterwards. look and wait do that without doing anything. You have no files and cannot ask anyone.`;
+Your tools: join_game starts the game. walk_to walks to a spot you see in the last picture, such as a door, a floor or a counter, the way feet do it by themselves: around what is in the way and through open doors. turn looks around, and zooms in or out, which helps in small rooms. press_keys is for everything else a hand does on the keyboard: jumping (Space), single steps (W, A, S, D), driving, and whatever key the game names. point moves and clicks the mouse, or a finger on a phone, at a spot in the last picture, counted in its pixels from the top left. All of them show you the screen afterwards. look and wait do that without doing anything. You have no files and cannot ask anyone.`;
 /** Everything else it is told. Nothing of the game's rules, files, other work, not even the title of the task, which could give away what it is for. */
 export const playBrief = (game: string, brief: string, p: Play, diary: string[]) => `The game: ${game}\nYou play on: ${p.device}\n\nWho you are:\n${brief}${diary.length ? `\n\nYou have played already. Your diary so far:\n${diary.map((x) => `- ${x}`).join('\n')}` : ''}`;
 
@@ -77,18 +78,20 @@ end
 return "ok " .. n`;
 export interface PlayDeps {
   play: Play; /** One of the app's own tools for Studio. */ use: (tool: string, args: object) => Promise<unknown>; /** The window is open and the game runs in it. */ open: () => boolean; /** Gives the player an ordinary look and no passes, once its copy is open. */ dress: () => Promise<unknown>;
-  /** The player's whole screen, as the mouse counts it. */ screen: () => Promise<Area>;
+  /** The player's whole screen, as the mouse counts it. */ screen: () => Promise<Area>; /** Walks to what is seen at that spot of it, from 0 to 1. */ walk: (spot: { x: number; y: number }) => Promise<Walked>; turn: (view: View) => Promise<void>;
   write: (text: string) => void; written: () => number; /** What went wrong on this PC, for the owner only. */ trouble: (text: string) => void; left: (why: string, minutes: number) => void | Promise<void>; wait?: (ms: number) => Promise<unknown>;
 }
 /** Kept between two runs of the same agent. `seen`: the last time the game was surely there, because a closed game does not count. */
 export interface Clock { since: number | null; before: number; seen: number }
+const NO_WALK: Record<string, string> = { nothing: 'There is nothing there to walk to, only the sky.', sits: 'You are sitting, so you cannot walk. In a car, drive with press_keys.', held: 'You cannot walk right now. Maybe the game wants something else from you first.', body: 'You are not in the world yet.', dead: 'You cannot walk right now.' };
 const KEY = z.string().max(20).describe('Like W, Space, E, LeftShift, Left'), MOODS = ['would leave', 'annoyed', 'it is okay', 'having fun', 'loves it'];
 export function playerTools(d: PlayDeps, clock: Clock): AppTool[] {
   const rest = d.wait ?? ((ms: number) => new Promise((r) => setTimeout(r, ms))); let size: [number, number] | null = null, tries = 0;
   const at = () => { if (d.open()) clock.seen = Date.now(); return clock.seen; }, minutes = () => (clock.before + (clock.since ? Math.max(0, at() - clock.since) : 0)) / 60_000, pause = () => { clock.before = minutes() * 60_000; clock.since = null; };
   const over = (): Content[] => minutes() >= d.play.minutes ? [{ type: 'text', text: 'The time is over. Write the last thing in your diary and call leave_game. If the person would have gone on, say so.' }] : [];
   /** What the app's own tools say about an error names things a player does not know. */
-  const safe = async (tool: string, args: object): Promise<Content[]> => { try { const r = await d.use(tool, args); return typeof r === 'string' ? [{ type: 'text', text: r }] : r as Content[]; } catch (e: any) { d.trouble(e.message); throw new Error(e.message === LOST ? 'This PC did not answer for a moment. That is not the game\'s fault. Look at the screen first, because some of it may have been done.' : d.open() ? 'That did not work on this PC. It is not the game\'s fault. Try it once more or do something else.' : 'The game is closed on this PC. That is not the game\'s fault. Call join_game.'); } };
+  const trouble = (e: any): string => { d.trouble(e.message); return e.message === LOST ? 'This PC did not answer for a moment. That is not the game\'s fault. Look at the screen first, because some of it may have been done.' : d.open() ? 'That did not work on this PC. It is not the game\'s fault. Try it once more or do something else.' : 'The game is closed on this PC. That is not the game\'s fault. Call join_game.'; };
+  const safe = async (tool: string, args: object): Promise<Content[]> => { try { const r = await d.use(tool, args); return typeof r === 'string' ? [{ type: 'text', text: r }] : r as Content[]; } catch (e) { throw new Error(trouble(e)); } };
   /** The app's own tools take at most 30 actions at once, and one step here can be several. A step is never cut in two, so no key stays down in between. */
   const send = async (tool: string, steps: object[][]) => { let now: object[] = []; for (const s of steps) { if (now.length + s.length > 30) { await safe(tool, { actions: now }); now = []; } now.push(...s); } if (now.length) await safe(tool, { actions: now }); };
   const inGame = () => { if (!clock.since || !d.open()) { pause(); throw new Error('You are not in the game. Call join_game.'); } };
@@ -96,7 +99,8 @@ export function playerTools(d: PlayDeps, clock: Clock): AppTool[] {
     const got = await safe('studio_look', { side: 'Client', sharp }), im = got.find((x) => x.type === 'image'); if (im?.type === 'image') size = imageSize(Buffer.from(im.data, 'base64')) ?? size;
     return [im ?? { type: 'text', text: 'The screen looks exactly as in the last picture.' }, ...(im && size ? [{ type: 'text' as const, text: `The picture is ${size[0]} wide and ${size[1]} high.` }] : []), ...over()];
   };
-  const spot = async (x: number, y: number) => { if (!size) throw new Error('Look at the screen first.'); if (x < 0 || y < 0 || x > size[0] || y > size[1]) throw new Error(`The last picture is ${size[0]} wide and ${size[1]} high, so that is outside the screen.`); const s = await d.screen(); return { x: Math.round(s.x + x * s.w / size[0]), y: Math.round(s.y + y * s.h / size[1]) }; };
+  const onPicture = (x: number, y: number) => { if (!size) throw new Error('Look at the screen first.'); if (x < 0 || y < 0 || x > size[0] || y > size[1]) throw new Error(`The last picture is ${size[0]} wide and ${size[1]} high, so that is outside the screen.`); };
+  const spot = async (x: number, y: number) => { onPicture(x, y); const s = await d.screen(); return { x: Math.round(s.x + x * s.w / size![0]), y: Math.round(s.y + y * s.h / size![1]) }; };
   return [
     { name: 'join_game', description: 'Start the game. It can take a few minutes until it is there.', schema: {}, run: async () => {
       if (clock.since && d.open()) return ['You are in the game already.', ...await see()].map((x) => typeof x === 'string' ? { type: 'text' as const, text: x } : x); const again = clock.before > 0 || !!clock.since || d.written() > 0; pause();
@@ -107,6 +111,13 @@ export function playerTools(d: PlayDeps, clock: Clock): AppTool[] {
     } },
     { name: 'look', description: 'Look at the screen.', schema: { closely: z.boolean().default(false).describe('true: a larger picture, only for text this person really tries to read') }, run: async ({ closely }) => { inGame(); return see(closely); } },
     { name: 'wait', description: 'Let the game go on without doing anything, then see the screen.', schema: { seconds: z.number().min(1).max(60) }, run: async ({ seconds }) => { inGame(); await rest(seconds * 1000); return see(); } },
+    { name: 'walk_to', description: 'Walk to a spot in the last picture, then see the screen. Pick the floor where you want to stand, the floor behind an open door to go through it, or the thing you want to stand in front of. Only what you see now, so for something further away look around and go on from there.', schema: { x: z.number(), y: z.number() }, run: async ({ x, y }) => {
+      inGame(); onPicture(x, y); let w: Walked; try { w = await d.walk({ x: x / size![0], y: y / size![1] }); } catch (e) { const no = e instanceof CannotWalk ? NO_WALK[e.why] : undefined; if (no) return [{ type: 'text', text: no }, ...await see()]; throw new Error(trouble(e)); }
+      await rest(300); return [{ type: 'text', text: w.there ? 'You are there.' : w.gone ? 'Something happened on the way.' : w.late ? 'You are still on the way.' : w.moved < 2 ? 'You did not get anywhere. Something is in the way.' : 'You did not get all the way there. Something is in the way.' }, ...await see()];
+    } },
+    { name: 'turn', description: 'Look around without walking, then see the screen. Like moving the mouse or dragging with a finger.', schema: { right: z.number().min(-180).max(180).optional().describe('Degrees to the right; below 0 to the left. 90 is a quarter turn, 180 looks behind you'), up: z.number().min(-90).max(90).optional().describe('Degrees up; below 0 down'), zoom: z.enum(['first_person', 'close', 'far']).optional().describe('first_person: through your own eyes, good when walls or your own head fill the screen') }, run: async (v) => {
+      inGame(); if (!v.right && !v.up && !v.zoom) throw new Error('Say where to look: right, up or zoom.'); try { await d.turn(v); } catch (e) { if (e instanceof CannotWalk) return [{ type: 'text', text: 'The game holds the view right now, so you cannot turn it.' }, ...await see()]; throw new Error(trouble(e)); } await rest(200); return see();
+    } },
     { name: 'press_keys', description: 'Press keys one after another, then see the screen.', schema: { keys: z.array(z.object({ key: KEY.optional(), with: z.array(KEY).max(2).optional().describe('Held down at the same time'), seconds: z.number().min(0.1).max(8).optional().describe('Hold it that long, such as for walking'), type: z.string().max(200).optional().describe('Types this text instead. Click the text box first') })).min(1).max(8) }, run: async ({ keys }) => {
       inGame(); const all: object[][] = []; for (const k of keys) {
         const actions: object[] = []; all.push(actions);
