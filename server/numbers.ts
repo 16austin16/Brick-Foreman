@@ -45,7 +45,7 @@ export async function readNumbers({ ask, universe, names = new Map(), now = Date
   add('seen', 'how many people see the game', () => get('UniqueUsersWithImpressions', last, to - HALF)); add('played', 'how many people see the game', () => get('UniqueUsersWithPlaySessions', last, to - HALF)); add('visits', 'crashes', () => get('Visits', last, to - 27)); add('crashes', 'crashes', () => get('ClientCrashCount', {}, to - 27)); add('sells', 'what sells', () => get('ItemMonetizationRevenue', { ...last, breakdown: ['ProductKey'], limit: 8 }, to - HALF));
   add('funnels', 'the steps the game reports', async () => {
     const found = (await query(ask, universe, 'dimension-values', { metric: 'FunnelUserTotalCount', dimensions: ['FunnelName'], startTime: iso(to - HALF), endTime: iso(to) }, wait)).find((x) => x.dimension === 'FunnelName')?.values ?? [], out: Numbers['funnels'] = [];
-    for (const f of found.slice(0, 4)) { const rows = await get('FunnelUserTotalCount', { ...last, breakdown: ['FunnelStep'], filter: [{ dimension: 'FunnelName', values: [f.value], operation: 'In' }] }, to - HALF); out.push({ name: String(f.displayValue || f.value), steps: rows.map((r) => ({ at: Number(r.breakdowns?.[0]?.value) || 0, label: name(r), players: total(r) })).sort((a, b) => a.at - b.at).slice(0, 30).map(({ label, players: n }) => ({ label, players: n })) }); } return out;
+    for (const f of found.slice(0, 4)) { const rows = await get('FunnelUserTotalCount', { ...last, breakdown: ['FunnelStep'], filter: [{ dimension: 'FunnelName', values: [f.value], operation: 'In' }] }, to - HALF); out.push({ name: funnelName(String(f.displayValue || f.value)), steps: rows.map((r) => ({ at: Number(r.breakdowns?.[0]?.value) || 0, label: name(r), players: total(r) })).sort((a, b) => a.at - b.at).slice(0, 30).map(({ label, players: n }) => ({ label, players: n })) }); } return out;
   });
   const named = async (metric: string, dimension: string) => (await query(ask, universe, 'dimension-values', { metric, dimensions: [dimension], startTime: iso(to - HALF), endTime: iso(to) }, wait)).find((x) => x.dimension === dimension)?.values ?? [], only = (dimension: string, value: string) => ({ filter: [{ dimension, values: [value], operation: 'In' }] });
   add('money', "the game's own money", async () => {
@@ -75,6 +75,9 @@ export async function readNumbers({ ask, universe, names = new Map(), now = Date
   };
   return { ...n, ...advice(n, names.size > 0 || n.sells.length > 0 || lines.some((l) => l.id === 'robux' && !!l.now)) };
 }
+
+/** Roblox has no name for the funnel of LogOnboardingFunnelStepEvent and sends its own code word instead. */
+const funnelName = (sent: string) => sent === 'FUNNEL_TYPE_ONBOARDING' ? "New players' first steps" : sent;
 
 /** What is worth fixing, in the order players meet it: whoever leaves early never gets to the rest. */
 export function advice(n: Numbers, sellsSomething: boolean): { few: boolean; fix: Fix[] } {

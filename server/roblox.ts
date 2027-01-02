@@ -322,10 +322,10 @@ export function roblox({ db, dataDir, build, changed, animations: motions, sound
     /** How the live game is doing. Kept for six hours, since Roblox itself counts by the day. */
     async numbers(id: number, fresh = false): Promise<NumbersPage> {
       const { universe } = saved(game(id)), at = join(dataDir, 'roblox', String(id), 'numbers.json'); if (!universe) return { needs: 'link', numbers: null }; if (!key) return { needs: 'key', numbers: null };
-      if (!fresh) try { const old = JSON.parse(readFileSync(at, 'utf8')); if (old.universe === universe && old.form === 1 && Date.now() - old.numbers.at < 6 * 3_600_000) return { needs: null, numbers: old.numbers }; } catch { /* never read yet */ }
+      if (!fresh) try { const old = JSON.parse(readFileSync(at, 'utf8')); if (old.universe === universe && old.form === 2 && Date.now() - old.numbers.at < 6 * 3_600_000) return { needs: null, numbers: old.numbers }; } catch { /* never read yet */ }
       if (!reading.has(id)) reading.set(id, (async () => {
         const sale = await this.store(id).catch(() => null), names = new Map([...(sale?.passes ?? []), ...(sale?.products ?? [])].map((x) => [String(x.id), x.name])), numbers = await readNumbers({ ask: askNumbers, universe, names, wait });
-        mkdirSync(join(dataDir, 'roblox', String(id)), { recursive: true }); writeFileSync(at, JSON.stringify({ universe, form: 1, numbers })); return numbers;
+        mkdirSync(join(dataDir, 'roblox', String(id)), { recursive: true }); writeFileSync(at, JSON.stringify({ universe, form: 2, numbers })); return numbers;
       })().finally(() => reading.delete(id)));
       try { return { needs: null, numbers: await reading.get(id)! }; } catch (e: any) { if (e.needs) return { needs: 'permission', numbers: null }; throw e; }
     },
