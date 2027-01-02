@@ -151,6 +151,8 @@ Code: `server/numbers.ts` (asks Roblox and says what to fix), `server/measuring.
 
 **Did an update help?** (`compareUpdate`, route `/numbers/update?day=`): funnels can only be asked for as a whole (`granularity: None`) and not by place version, so it asks for two ranges of days: up to 14 full days after the update and as many before it, in UTC. The day of the update and today are left out. The updates are the published versions of the place, grouped by day. `better` and `worse` need 30 players on both sides and a difference of 2.6 standard errors. Everything is kept for an hour in memory.
 
+Roblox allows 30 questions a minute for each owner of a key (`/metrics` and `/dimension-values` counted apart, fetching a slow answer hardly at all). `askNumbers` in `server/roblox.ts` sends at most 27, holds everything when Roblox answers 429, and lets the game's events go last, because each takes two questions. The page gets the rest first (`more: true`) and asks again every 5 seconds. Numbers with something missing are kept for 15 minutes instead of six hours.
+
 ## Roblox page
 
 - Connect a game that is already on Roblox by its link; its public details show without a key.

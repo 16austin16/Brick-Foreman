@@ -18,7 +18,8 @@ export const DAYS = 56, HALF = 28;
 const DAY = 86_400_000, mean = (l: number[]) => l.length ? l.reduce((a, b) => a + b, 0) / l.length : null, whole = (n: number) => Math.round(n).toLocaleString('en-US'), pct = (n: number) => `${n >= 0.1 || n === 0 ? Math.round(n * 100) : Math.round(n * 1000) / 10}%`;
 const stamp = (d: number) => new Date(d * DAY).toISOString().replace('.000', '');
 type Row = { breakdowns?: { dimension: string; value: string; displayValue?: string }[]; dataPoints?: { time: string; value: number }[] };
-export type Ask = (path: string, body?: object) => Promise<any>;
+/** late: others go first when Roblox allows no more for the moment. */
+export type Ask = (path: string, body?: object, late?: boolean) => Promise<any>;
 
 /** Runs one question. Roblox answers slow ones later, under a path of their own. */
 async function query(ask: Ask, universe: number, kind: 'metrics' | 'dimension-values', body: object, wait: number): Promise<any[]> {
@@ -48,7 +49,7 @@ const stepsOf = async (ask: Ask, universe: number, funnel: string, from: number,
   .map((r) => ({ at: Number(r.breakdowns?.[0]?.value) || 0, label: nameOf(r), players: r.dataPoints?.[0]?.value ?? 0 })).sort((a, b) => a.at - b.at).slice(0, 30);
 const funnelsOf = async (ask: Ask, universe: number, from: number, to: number, wait: number): Promise<{ value: string; name: string }[]> => ((await query(ask, universe, 'dimension-values', { metric: 'FunnelUserTotalCount', dimensions: ['FunnelName'], startTime: stamp(from), endTime: stamp(to) }, wait)).find((x) => x.dimension === 'FunnelName')?.values ?? []).slice(0, 4).map((f: any) => ({ value: f.value, name: funnelName(String(f.displayValue || f.value)) }));
 
-export async function readNumbers({ ask, universe, names = new Map(), now = Date.now(), wait = 1000 }: { ask: Ask; universe: number; /** Names of passes and products by their ID. */ names?: Map<string, string>; now?: number; wait?: number }): Promise<Numbers> {
+export async function readNumbers({ ask, universe, names = new Map(), now = Date.now(), wait = 1000, soon }: { /** Gets everything but the events, which take two questions each. */ soon?: (n: Numbers) => void; ask: Ask; universe: number; /** Names of passes and products by their ID. */ names?: Map<string, string>; now?: number; wait?: number }): Promise<Numbers> {
   const to = Math.floor(now / DAY), from = to - DAYS, iso = stamp, missing: string[] = [];
   const get = (metric: string, more: object = {}, start = from) => query(ask, universe, 'metrics', { metric, granularity: 'OneDay', startTime: iso(start), endTime: iso(to), ...more }, wait) as Promise<Row[]>, last = { granularity: 'None' };
   const daily = (rows: Row[]) => { const out: (number | null)[] = Array(DAYS).fill(null); for (const p of rows[0]?.dataPoints ?? []) { const i = Math.floor(Date.parse(p.time) / DAY) - from; if (i >= 0 && i < DAYS && Number.isFinite(p.value)) out[i] = p.value; } return out; };
@@ -73,11 +74,10 @@ export async function readNumbers({ ask, universe, names = new Map(), now = Date
       out.push({ name: String(c.displayValue || c.value), earned: side(/source/i), spent: side(/sink/i), wallet: wallet[0]?.dataPoints?.[0]?.value ?? null });
     } return out.filter((m) => m.earned.length || m.spent.length);
   });
-  add('events', 'the events the game reports', async () => {
-    const out: NonNullable<Numbers['events']> = []; for (const e of (await named('CustomEventCount', 'CustomEventName')).slice(0, 20)) { const [times, people] = await Promise.all(['CustomEventCount', 'CustomEventCountUser'].map((m) => get(m, { ...last, ...only('CustomEventName', e.value) }, to - HALF))); out.push({ name: String(e.displayValue || e.value), times: times[0] ? total(times[0]) : 0, players: people[0] ? total(people[0]) : 0 }); } return out.filter((e) => e.times > 0).sort((a, b) => b.times - a.times);
-  });
-  const todo = [...jobs]; await Promise.all(Array.from({ length: 4 }, async () => { for (let j = todo.shift(); j; j = todo.shift()) try { await j[1](); } catch (e: any) { if (e.needs) throw e; if (j[0] && !missing.includes(j[0])) missing.push(j[0]); } }));
-
+  const events = async () => {
+    const out = await Promise.all((await named('CustomEventCount', 'CustomEventName')).slice(0, 20).map(async (e: any) => { const [times, people] = await Promise.all(['CustomEventCount', 'CustomEventCountUser'].map((m) => query((p, b) => ask(p, b, true), universe, 'metrics', { metric: m, startTime: iso(to - HALF), endTime: iso(to), ...last, ...only('CustomEventName', e.value) }, wait) as Promise<Row[]>)); return { name: String(e.displayValue || e.value), times: times[0] ? total(times[0]) : 0, players: people[0] ? total(people[0]) : 0 }; })); return out.filter((e) => e.times > 0).sort((a, b) => b.times - a.times);
+  };
+  const work = (todo: typeof jobs) => Promise.all(Array.from({ length: 4 }, async () => { for (let j = todo.shift(); j; j = todo.shift()) try { await j[1](); } catch (e: any) { if (e.needs) throw e; if (j[0] && !missing.includes(j[0])) missing.push(j[0]); } })), made = (): Numbers => {
   const fresh = (rows?: Row[]) => rows?.filter((r) => /^(true|yes|new|1)/i.test(r.breakdowns?.[0]?.value ?? '')) ?? [], newOnes = daily(fresh(results.split)), buyers = daily(results.buyers ?? []), cvr = daily(results.cvr ?? []);
   // Roblox does not say whether its shares run to 1 or to 100. Its own share of buyers, next to the one worked out from its counts, tells.
   const both = cvr.flatMap((c, i) => c && buyers[i] && players[i] ? [c / (buyers[i]! / players[i]!)] : []), d1 = daily(results.d1 ?? []), d7 = daily(results.d7 ?? []), hundred = both.length ? mean(both)! > 10 : [...d1, ...d7].some((x) => x !== null && x > 1), share = (l: (number | null)[], late: number) => l.map((x, i) => x === null || i >= DAYS - late ? null : hundred ? x / 100 : x);
@@ -88,9 +88,11 @@ export async function readNumbers({ ask, universe, names = new Map(), now = Date
   const sum = (rows?: Row[]) => (rows?.[0]?.dataPoints ?? []).reduce((s, p) => s + (p.value || 0), 0);
   const n: Numbers = {
     at: now, from, lines, leaving: leavingOf(results.leaving ?? []), funnels: (results.funnels ?? []).filter((f: any) => f.steps.length > 1), money: results.money ?? [], events: results.events ?? [], sells: ((results.sells ?? []) as Row[]).flatMap((r) => { const raw = name(r), id = /\d{4,}/.exec(r.breakdowns?.[0]?.value ?? '')?.[0], robux = total(r); return robux > 0 ? [{ name: (id && names.get(id)) || raw || 'Unnamed', robux }] : []; }).sort((a, b) => b.robux - a.robux),
-    page: sum(results.seen) > 0 ? { seen: sum(results.seen), played: sum(results.played) } : null, crashes: sum(results.visits) > 0 && results.crashes ? { count: sum(results.crashes), visits: sum(results.visits) } : null, newPlayers: newOnes.slice(HALF).reduce<number>((s, x) => s + (x ?? 0), 0), few: false, fix: [], missing,
+    page: sum(results.seen) > 0 ? { seen: sum(results.seen), played: sum(results.played) } : null, crashes: sum(results.visits) > 0 && results.crashes ? { count: sum(results.crashes), visits: sum(results.visits) } : null, newPlayers: newOnes.slice(HALF).reduce<number>((s, x) => s + (x ?? 0), 0), few: false, fix: [], missing: [...missing],
   };
   return { ...n, ...advice(n, names.size > 0 || n.sells.length > 0 || lines.some((l) => l.id === 'robux' && !!l.now)) };
+  };
+  await work([...jobs]); soon?.(made()); jobs.length = 0; add('events', 'the events the game reports', events); await work(jobs); return made();
 }
 
 /** A day on which players got a new version. at: the last one of that day. Days are counted like Roblox does, in UTC since 1970. */

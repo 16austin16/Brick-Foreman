@@ -14,6 +14,7 @@
 - When Studio broke down in an agent's window, because the graphics card stopped answering, the agent waited for it until you clicked the message away. The app closes that window by itself now, and the agent goes on in a new one.
 - An agent on ChatGPT could stop at once and say that the project is read-only, although it can save files. Codex told it so about tools of its own, which the app does not use.
 - When you raised the percentage from which scripting moves to the AI on your PC, new scripting tasks still went there until your usage reset, even after a restart. The new percentage counts right away now.
+- The Numbers page asked Roblox more than the 30 questions a minute it allows, so some numbers were left out or it said "Roblox answered 429". Questions wait their turn now. What is there already shows at once, and what players do follows within a minute or two.
 - **When new players leave** on the Numbers page was wrong: it took seconds for minutes, and players who were still there for players who left. Far more can leave in the first five minutes than it said, so "What to fix first" may change too.
 - On the Numbers page, the steps of new players had the heading FUNNEL_TYPE_ONBOARDING, a code word of Roblox. They are called "New players' first steps" now.
 - When an agent tried your game as a phone with a notch, its clicks landed beside the button it meant. They hit now.

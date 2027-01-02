@@ -328,7 +328,7 @@ const routes: [string, RegExp, Handler][] = [
   ['GET', /^\/api\/games\/(\d+)\/roblox$/, (_q, _r, id) => onRoblox.page(id)],
   ['GET', /^\/api\/games\/(\d+)\/roblox\/store$/, (_q, _r, id, url) => onRoblox.store(id, url.searchParams.has('fresh')).catch((e) => { throw new UserError(e.message); })],
   ['GET', /^\/api\/games\/(\d+)\/numbers\/update$/, (_q, _r, id, url) => onRoblox.effect(id, url.searchParams.has('day') ? Number(url.searchParams.get('day')) : null, url.searchParams.has('fresh')).catch((e) => { throw new UserError(e.message); })],
-  ['GET', /^\/api\/games\/(\d+)\/numbers$/, (_q, _r, id, url) => onRoblox.numbers(id, url.searchParams.has('fresh')).catch((e) => { throw new UserError(e.message); })],
+  ['GET', /^\/api\/games\/(\d+)\/numbers$/, (_q, _r, id, url) => onRoblox.numbers(id, url.searchParams.has('fresh'), false).catch((e) => { throw new UserError(e.message); })],
   ['POST', /^\/api\/games\/(\d+)\/roblox\/sell$/, async (q, _r, id) => { const b = await body(q); return onRoblox.sell(id, b).catch((e) => { throw new UserError(e.message); }); }],
   ['POST', /^\/api\/games\/(\d+)\/roblox\/restart$/, async (q, _r, id) => { const b = await body(q); await wrapAsync(() => onRoblox.restart(id, { all: b.all === true, minutes: Number(b.minutes) || 0, message: b.message })); return {}; }],
   ['GET', /^\/api\/games\/(\d+)\/roblox\/restart-note$/, (_q, _r, id) => ({ shown: hearsRestarts(engine.game(id).path) })],

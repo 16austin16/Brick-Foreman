@@ -48,7 +48,7 @@ export interface Sell { kind: 'pass' | 'product'; item?: number; name?: string; 
 /** needs: what is missing before Roblox gives any numbers. */
 /** Did an update help? updates: the days on which players got a new version, newest first. listed: false when Roblox did not give them. effect is null without a full day since. */
 export type UpdatePage = { needs: 'link' | 'key' | 'permission' } | { needs: null; updates: Update[]; listed: boolean; day: number | null; effect: Effect | null };
-export type NumbersPage = { needs: 'link' | 'key' | 'permission'; numbers: null } | { needs: null; numbers: Numbers };
+export type NumbersPage = { needs: 'link' | 'key' | 'permission'; numbers: null } | { needs: null; numbers: Numbers; /** What players do is still being asked. */ more?: boolean };
 interface Saved { universe?: number; place?: number; /** Made by this app, so there was nothing of the owner's to replace. */ made?: boolean; /** So was this one, but the owner builds in its place on Roblox since. */ moved?: boolean; group?: Group; title?: string; about?: string; icon?: string; images?: string[]; /** The icon that went to Roblox last, and which one Roblox showed before it. */ sent?: { icon: string; at: number; was: string }; pushed?: { at: number; version: number } }
 interface Deps { /** The place in the game's folder was never saved by the owner. */ untouched?: (g: Game) => boolean; db: Db; dataDir: string; build: (game: number) => Promise<string>; changed: () => void; ask?: typeof fetch; wait?: number; /** The game's own animations, which the owner puts on Roblox. */ animations?: Sending<Motion>; /** The same for sounds made from code. */ sounds?: Sending<MadeSound>; trailers?: (game: number) => RobloxPage['trailers'] }
 
@@ -93,13 +93,23 @@ export function roblox({ db, dataDir, build, changed, animations: motions, sound
     if (r.status === 401 && /key/i.test(said)) { keyInfo = { ...keyInfo, state: 'bad' }; changed(); }
     throw Object.assign(new Error(`Could not ${what}: ${r.status === 401 ? 'Roblox does not accept your API key.' : r.status === 403 ? `your account or your API key is not allowed to do this.${said ? ` (${said})` : ''}` : r.status === 409 && /^\/(game-passes|developer-products)\//.test(path) ? said || 'it clashes with something Roblox has already. Check the list and try again.' : /\/data-stores\//.test(path) && (r.status === 409 || r.status === 412) ? 'the game saved something newer there in the meantime.' : r.status === 409 ? 'the game is open in Studio with Team Create. Close it there first.' : r.status === 429 ? 'that was too often. Wait a minute.' : said || (r.status >= 500 ? `Roblox has trouble right now and answered ${r.status}. Try again in a few minutes.` : `Roblox answered ${r.status}`)}`), { unsure: r.status >= 500, status: r.status });
   }
-  const reading = new Map<number, Promise<Numbers>>();
+  const reading = new Map<number, { first: Promise<Numbers>; all: Promise<Numbers> }>();
+  // Roblox allows 30 questions a minute for everybody with a key of the same owner, counted apart for values and for names. A few are left for others.
+  const minute = wait * 60, EACH = 27, lanes = new Map<string, { sent: number[]; until: number; line: { late: boolean; go: () => void }[]; timer: NodeJS.Timeout | null }>();
+  const laneOf = (path: string) => { const k = /\/operations\//.test(path) ? '' : /dimension-values$/.test(path) ? 'names' : 'values'; let l = lanes.get(k); if (!l) lanes.set(k, l = { sent: [], until: 0, line: [], timer: null }); return { l, free: !k }; };
+  function move(l: ReturnType<typeof laneOf>['l']) {
+    const now = Date.now(); l.sent = l.sent.filter((t) => now - t < minute); while (l.line.length && now >= l.until && l.sent.length < EACH) { const i = l.line.findIndex((x) => !x.late); l.sent.push(now); l.line.splice(Math.max(0, i), 1)[0].go(); }
+    if (l.line.length && !l.timer) { l.timer = setTimeout(() => { l.timer = null; move(l); }, Math.max(5, l.until - now, l.sent.length >= EACH ? l.sent[0] + minute - now : 0)); l.timer.unref?.(); }
+  }
   /** Asks Roblox's numbers service. It answers a key without the permission the same way as a wrong key, so that says nothing about the key itself. */
-  async function askNumbers(path: string, body?: object) {
-    for (let i = 0; ; i++) {
+  async function askNumbers(path: string, body?: object, late = false) {
+    const { l, free } = laneOf(path); for (let i = 0, full = 0; ; i++) {
+      if (!free) await new Promise<void>((go) => { l.line.push({ late, go }); move(l); });
       const r = await ask(API + path, { method: body ? 'POST' : 'GET', signal: AbortSignal.timeout(60_000), headers: { 'x-api-key': key, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body && JSON.stringify(body) }).catch(() => { throw new Error('Roblox could not be reached. Try again.'); });
       if (r.status === 401 || r.status === 403) throw Object.assign(new Error('Your Roblox API key may not read the numbers of this game'), { needs: 'permission' });
-      const v: any = await r.json().catch(() => ({})); if (r.ok || (v.error && r.status < 429)) return v; if ((r.status !== 429 && r.status < 500) || v.error?.code === 3000 || i >= 2) throw new Error(String(v.error?.message ?? v.message ?? '') || `Roblox answered ${r.status}`); await new Promise((ok) => setTimeout(ok, wait * 3 * (i + 1)));
+      const v: any = await r.json().catch(() => ({})); if (r.ok || (v.error && r.status < 429)) return v;
+      if (r.status === 429 && v.error?.code !== 3000) { if (++full > 5) throw new Error('Roblox gets too many questions about your numbers right now. Try again in a few minutes.'); const s = Number(r.headers.get('retry-after') || r.headers.get('x-ratelimit-reset')) || 5 * full; l.until = Math.max(l.until, Date.now() + Math.min(60, s + 1) * wait); if (free) await new Promise((ok) => setTimeout(ok, l.until - Date.now())); i--; continue; }
+      if ((r.status !== 429 && r.status < 500) || v.error?.code === 3000 || i >= 2) throw new Error(String(v.error?.message ?? v.message ?? '') || `Roblox answered ${r.status}`); await new Promise((ok) => setTimeout(ok, wait * 3 * (i + 1)));
     }
   }
   /** Uploads are worked on by Roblox for a while after they arrive. */
@@ -336,15 +346,15 @@ export function roblox({ db, dataDir, build, changed, animations: motions, sound
     animate(id: number, name: string) { sendMade(id, 'animation', motions, [name]); },
     /** The same for sounds, also several at once. Each counts toward what Roblox lets an account upload in a month. */
     sound(id: number, names: string[]) { if (!names.length) throw new Error('Choose a sound first'); sendMade(id, 'sound', noises, [...new Set(names)]); },
-    /** How the live game is doing. Kept for six hours, since Roblox itself counts by the day. */
-    async numbers(id: number, fresh = false): Promise<NumbersPage> {
+    /** How the live game is doing. Kept for six hours, since Roblox itself counts by the day, and for a quarter of an hour when something is missing. whole: wait for all of it. */
+    async numbers(id: number, fresh = false, whole = true): Promise<NumbersPage> {
       const { universe } = saved(game(id)), at = join(dataDir, 'roblox', String(id), 'numbers.json'); if (!universe) return { needs: 'link', numbers: null }; if (!key) return { needs: 'key', numbers: null };
-      if (!fresh) try { const old = JSON.parse(readFileSync(at, 'utf8')); if (old.universe === universe && old.form === 3 && Date.now() - old.numbers.at < 6 * 3_600_000) return { needs: null, numbers: old.numbers }; } catch { /* never read yet */ }
-      if (!reading.has(id)) reading.set(id, (async () => {
-        const sale = await this.store(id).catch(() => null), names = new Map([...(sale?.passes ?? []), ...(sale?.products ?? [])].map((x) => [String(x.id), x.name])), numbers = await readNumbers({ ask: askNumbers, universe, names, wait });
+      if (!fresh && !reading.has(id)) try { const old = JSON.parse(readFileSync(at, 'utf8')); if (old.universe === universe && old.form === 3 && Date.now() - old.numbers.at < (old.numbers.missing.length ? 900_000 : 6 * 3_600_000)) return { needs: null, numbers: old.numbers }; } catch { /* never read yet */ }
+      if (!reading.has(id)) { let soon!: (n: Numbers) => void; const first = new Promise<Numbers>((ok) => { soon = ok; }), all = (async () => {
+        const sale = await this.store(id).catch(() => null), names = new Map([...(sale?.passes ?? []), ...(sale?.products ?? [])].map((x) => [String(x.id), x.name])), numbers = await readNumbers({ ask: askNumbers, universe, names, wait, soon });
         mkdirSync(join(dataDir, 'roblox', String(id)), { recursive: true }); writeFileSync(at, JSON.stringify({ universe, form: 3, numbers })); return numbers;
-      })().finally(() => reading.delete(id)));
-      try { return { needs: null, numbers: await reading.get(id)! }; } catch (e: any) { if (e.needs) return { needs: 'permission', numbers: null }; throw e; }
+      })().finally(() => reading.delete(id)); all.catch(() => {}); reading.set(id, { first, all }); }
+      const now = reading.get(id)!; try { return whole ? { needs: null, numbers: await now.all } : { needs: null, numbers: await Promise.race([now.first, now.all]), ...(reading.has(id) && { more: true }) }; } catch (e: any) { if (e.needs) return { needs: 'permission', numbers: null }; throw e; }
     },
     /** New players before and after an update. Without a day it is the newest update that players have had for a full day. */
     async effect(id: number, day: number | null = null, fresh = false): Promise<UpdatePage> {
