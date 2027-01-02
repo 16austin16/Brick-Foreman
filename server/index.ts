@@ -204,7 +204,7 @@ function planLimits(who: Provider) {
 /** The same for the phone. It does not wait long: a plan that has not answered yet comes with the next question. */
 async function plansForPhone() { return { paid: accounts.claude.info().state === 'in' && !!accounts.claude.info().payPerUse, list: (await Promise.all(PROVIDERS.map(async (who) => {
   const name = who === 'claude' ? 'Claude' : PROVIDER_NAMES[who], p = planLimits(who); if (!p) return null; let late: NodeJS.Timeout | undefined;
-  return Promise.race([p.then((v) => v.list.length ? { name, list: v.list, error: '' } : null, (e) => ({ name, list: null, error: String(e.message) })), new Promise<{ name: string; list: null; error: string }>((ok) => { late = setTimeout(() => ok({ name, list: null, error: '' }), 10_000); })]).finally(() => clearTimeout(late));
+  return Promise.race([p.then((v) => v.list.length ? { name, list: v.list.map(({ group, ...x }) => group ? { ...x, name: `${x.name}, ${group}` } : x), error: '' } : null, (e) => ({ name, list: null, error: String(e.message) })), new Promise<{ name: string; list: null; error: string }>((ok) => { late = setTimeout(() => ok({ name, list: null, error: '' }), 10_000); })]).finally(() => clearTimeout(late));
 }))).filter((x) => !!x) }; }
 const provider = (v: unknown): Provider => { if (!PROVIDERS.some((p) => p === v)) throw new UserError('Unknown account'); return v as Provider; };
 const wrap = <T>(fn: () => T): T => { try { return fn(); } catch (e: any) { throw e instanceof UserError ? e : new UserError(e.message); } };

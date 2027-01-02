@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fetchPackage } from './download.ts';
 import { caller, ourTools, type OurTool } from './ourtools.ts';
-import { cleanEnv, GONE, SIGNED_OUT_GEMINI, USED_UP, type Runner, type RunResult } from './runner.ts';
+import { cleanEnv, GONE, side, SIGNED_OUT_GEMINI, USED_UP, type Runner, type RunResult } from './runner.ts';
 import type { Content } from './filetools.ts';
 import type { Model } from './settings.ts';
 import type { PlanLimit, Total } from './usage.ts';
@@ -150,7 +150,7 @@ export function readLimits(answer: any): PlanLimit[] {
   const groups = (answer?.command?.data?.groups ?? []) as any[];
   return groups.flatMap((g) => (g.buckets ?? []).flatMap((b: any): PlanLimit[] => {
     if (typeof b.remaining_fraction !== 'number') return []; const t = Date.parse(b.reset_time), span = `${b.window} ${b.id}`, when = /week/i.test(span) ? 'This week' : /5|five/i.test(span) ? 'Current 5 hours' : String(b.name ?? '').replace(/ remaining$/i, '') || 'Current period';
-    return [{ name: groups.length > 1 && g.name ? `${when}, ${g.name}` : when, percent: Math.round(Math.max(0, Math.min(1, 1 - b.remaining_fraction)) * 100), resets: Number.isNaN(t) ? null : new Date(t).toISOString() }];
+    return [{ name: when, ...(groups.length > 1 && g.name ? { group: String(g.name).replace(/ Models$/, ' models') } : {}), percent: Math.round(Math.max(0, Math.min(1, 1 - b.remaining_fraction)) * 100), resets: Number.isNaN(t) ? null : new Date(t).toISOString() }];
   }));
 }
 
@@ -209,7 +209,7 @@ export const geminiRunner = (program: () => string | null, env: () => Env, dataD
     } catch (e: any) { error = signedOut(e) ? SIGNED_OUT_GEMINI : e?.message ?? String(e); }
     open = false; spoken();
     conn?.close(); served?.close(); await ours?.close(); await Promise.race([conn?.gone, new Promise((ok) => setTimeout(ok, 3000).unref())]);
-    return { ok: !error && !stopped, stopped, error: stopped ? undefined : error, lost: !!o.resume && !stopped && GONE.test(error ?? ''), used, limit: error && !stopped && (USED_UP.test(error) || LIMIT.test(error)) ? { resets: null } : undefined, undelivered: queue.splice(0) };
+    return { ok: !error && !stopped, stopped, error: stopped ? undefined : error, lost: !!o.resume && !stopped && GONE.test(error ?? ''), used, limit: error && !stopped && (USED_UP.test(error) || LIMIT.test(error)) ? { resets: null, only: side(o.model) } : undefined, undelivered: queue.splice(0) };
   })();
   return { push: (t) => { if (!open) return false; queue.push(t); return true; }, stop: () => { stopped = true; open = false; halt('stopped'); }, done };
 };

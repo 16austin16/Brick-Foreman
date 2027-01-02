@@ -289,6 +289,16 @@ test('at the percentage the owner set, work stops where it is, waits, and goes o
   // One kind of model only, and off again.
   name = 'This week, Opus only'; x.engine.setSettings({ stopAt: { claude: 60 } as any }); await wait(() => e.rest.pauses[0]?.only === 'opus'); assert.ok(!e.paused({ provider: 'claude', model: 'claude-sonnet-5-6' })); x.engine.setSettings({ stopAt: { claude: 0 } as any }); assert.deepEqual(e.rest.pauses, []);
 });
+test('the two allowances of Google\'s plan run out on their own', async () => {
+  const x = setup(async () => {}, { maxAgents: 1 }), d = (x.engine as any).d, e = x.engine as any, reset = new Date(Date.now() + 3_600_000).toISOString(); let own = 10, other = 10;
+  d.plan = async () => [{ name: 'Current 5 hours', group: 'Gemini models', percent: own, resets: reset }, { name: 'Current 5 hours', group: 'Claude and GPT models', percent: other, resets: reset }];
+  const held = () => ['', 'gemini-4-hydrogen', 'claude-opus-5-5'].map((model) => !!e.paused({ provider: 'gemini', model }));
+  x.engine.setSettings({ stopAt: { gemini: 80 } as any }); await e.weigh('gemini'); assert.deepEqual(held(), [false, false, false]);
+  other = 85; await e.weigh('gemini'); assert.deepEqual(held(), [false, false, true]); assert.equal(e.full.gemini, 10);
+  own = 90; other = 10; await e.weigh('gemini'); assert.deepEqual(held(), [true, true, false]);
+  x.engine.setSettings({ stopAt: { gemini: 0 } as any }); assert.deepEqual(e.rest.pauses, []); own = 100; other = 100;
+  e.usedUp('gemini', { resets: null, only: 'gemini' }); assert.deepEqual(held(), [true, true, false]); for (let i = 0; i < 100 && !e.rest.pauses[0].sure; i++) await new Promise((r) => setTimeout(r, 10)); assert.ok(e.rest.pauses[0].sure, 'the plan says when'); x.engine.wake(true);
+});
 test('an API key beside the plan pays for work up to the monthly amount: first, or only when the plan has run out', async () => {
   type Go = { r: RunOptions; end: (x?: Partial<RunResult>) => void; cost: number; stopped: boolean }; const seen: Go[] = []; let how: string | null = 'beside';
   const x = setup(async () => {}, { maxAgents: 1 }), e = x.engine as any, d = e.d, wait = async (f: () => unknown) => { for (let i = 0; i < 300 && !f(); i++) await new Promise((r) => setTimeout(r, 20)); assert.ok(f(), JSON.stringify(seen.map((s) => [s.r.key, s.stopped]))); };
