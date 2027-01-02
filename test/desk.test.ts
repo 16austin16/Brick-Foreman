@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { loadConfig } from '../server/config.ts';
+import { crashWatch } from '../server/crashlog.ts';
 import { openDb } from '../server/db.ts';
 import { openInStudio, studioDesk, studioFolder, type DeskDeps } from '../server/desk.ts';
 import { smaller } from '../server/images.ts';
@@ -14,13 +15,13 @@ import { OUT_OF_STEPS, type RunOptions, type Runner, type RunResult } from '../s
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms)), cleanup: (() => void)[] = []; after(() => cleanup.forEach((f) => f()));
 /** Studio as the desk sees it. The owner's own places are open all along. */
-function fake(o: Partial<DeskDeps> & { deaf?: boolean; /** Studio has no connection now. */ cut?: () => boolean } = {}) {
+function fake(o: Partial<DeskDeps> & { deaf?: boolean; /** Studio has no connection now. */ cut?: () => boolean; /** These windows show the message of a crash and answer nothing. */ broken?: Set<string> } = {}) {
   const open = new Map<string, string>(), calls: { name: string; args: any }[] = [], log: string[] = []; let most = 0, n = 0;
   const desk = studioDesk({ found: () => true, changed: () => {}, free: () => 100, limit: () => 1, ...o,
-    start: (file) => { const id = `w${++n}`; assert.ok(existsSync(file)); open.set(id, file); most = Math.max(most, open.size); log.push(`open ${id}`); return { alive: () => open.has(id), close: async (force) => { await wait(15); if (open.delete(id)) log.push(`${force ? 'force' : 'close'} ${id}`); } }; },
-    connect: async () => ({ close: () => {}, call: async (name, args: any) => { if (o.cut?.()) { if (name === 'list_roblox_studios') return [{ type: 'text', text: '{"studios":[]}' }]; throw new Error('No Roblox Studio instances are connected. Ask the user to confirm that Studio is running'); } calls.push({ name, args });
+    start: (file) => { const id = `w${++n}`; assert.ok(existsSync(file)); open.set(id, file); most = Math.max(most, open.size); log.push(`open ${id}`); return { alive: () => open.has(id), crashed: () => o.broken?.has(id) ? 'Device removed' : null, close: async (force) => { await wait(15); if (open.delete(id)) log.push(`${force ? 'force' : 'close'} ${id}`); } }; },
+    connect: async () => { const hung: ((e: Error) => void)[] = []; return { close: () => hung.forEach((no) => no(new Error('Connection closed'))), call: async (name, args: any) => { if (o.broken?.has(args.studio_id)) return new Promise<never>((_, no) => { hung.push(no); }); if (o.cut?.()) { if (name === 'list_roblox_studios') return [{ type: 'text', text: '{"studios":[]}' }]; throw new Error('No Roblox Studio instances are connected. Ask the user to confirm that Studio is running'); } calls.push({ name, args });
       if (name === 'list_roblox_studios') return [{ type: 'text', text: JSON.stringify({ studios: [{ id: 'owner', name: 'My Game', placeId: 5 }, { id: 'owner2', name: null, file: 'agent-test-1.rbxl.rbxl' }, ...(o.deaf ? [] : [...open].map(([id, f]) => ({ id, name: null, file: basename(f) })))] }) }];
-      if (name === 'screen_capture') return [{ type: 'image', data: 'aGk=', mime: 'image/jpeg' }]; if (name === 'get_console_output') return [{ type: 'text', text: 'a\na\na\nb' }]; return [{ type: 'text', text: 'ok' }]; } }) });
+      if (name === 'screen_capture') return [{ type: 'image', data: 'aGk=', mime: 'image/jpeg' }]; if (name === 'get_console_output') return [{ type: 'text', text: 'a\na\na\nb' }]; return [{ type: 'text', text: 'ok' }]; } }; } });
   cleanup.push(() => void desk.shutdown()); return { desk, open, calls, log, most: () => most, gone: (id: string) => open.delete(id) };
 }
 const dir = mkdtempSync(join(tmpdir(), 'desk-')); cleanup.push(() => rmSync(dir, { recursive: true, force: true })); let made = 0;
@@ -79,6 +80,19 @@ test('a booked window is left alone until its time is up, and only one can be bo
 test('when Studio loses its connection for a moment, the same call goes through afterwards, once', async () => {
   let cut = false; const x = fake({ cut: () => cut, backMs: 400 }); await x.desk.open(seat(1), build); cut = true; setTimeout(() => { cut = false; }, 60); await x.desk.call(1, 'execute_luau', { code: 'a' }); assert.equal(x.calls.filter((c) => c.name === 'execute_luau').length, 1);
   cut = true; await assert.rejects(x.desk.call(1, 'execute_luau', { code: 'b' }), /did not get it back/); setTimeout(() => x.desk.free(1), 60); await assert.rejects(x.desk.call(1, 'execute_luau', { code: 'c' }), /owner took Studio back/); assert.equal(x.calls.filter((c) => c.name === 'execute_luau').length, 1);
+});
+test('a Studio that broke down is closed at once, and its agent comes first for a new one', async () => {
+  const broken = new Set<string>(), x = fake({ broken }); await x.desk.open(seat(1), build); await x.desk.call(1, 'execute_luau', {}); const line = [2, 3].map((n) => x.desk.open(seat(n), build)); broken.add('w1');
+  const from = Date.now(); await assert.rejects(x.desk.call(1, 'screen_capture', {}), /Studio broke down because the graphics card.*Call open_studio for a new one/); assert.ok(Date.now() - from < 2000, 'nobody waits for an answer that never comes'); await line[0]; assert.deepEqual(x.log, ['open w1', 'force w1', 'open w2'], 'nothing is asked of it any more');
+  const back = x.desk.open(seat(1), build); await wait(5); assert.deepEqual(x.desk.state().waiting.map((w) => w.task), [1, 3], 'before the others'); await x.desk.leave(2); await back; assert.ok((await x.desk.call(1, 'execute_luau', {})).length, 'it goes on in the new one');
+  await x.desk.leave(1); await line[1]; await x.desk.leave(3); const says: string[] = []; x.desk.fresh(1); for (let i = 0; i < 3; i++) { await x.desk.open(seat(1), build); broken.add([...x.open.keys()][0]); says.push(await x.desk.call(1, 'execute_luau', {}).then(() => 'answered', (e) => e.message)); } assert.match(says[1], /Call open_studio for a new one/); assert.match(says[2], /3rd time for this task\. Finish without Studio/); await wait(30); assert.equal(x.open.size, 0);
+});
+test('the log of Studio tells which window broke down, and a game cannot pretend it', () => {
+  const logs = mkdtempSync(join(tmpdir(), 'rgm-logs-')); cleanup.push(() => rmSync(logs, { recursive: true, force: true })); const born = Date.UTC(2027, 0, 2, 0, 33, 15), name = (s: string, n: string) => join(logs, `0.751.0.7511608_20270102T${s}Z_Studio_${n}_last.log`), put = (f: string, s: string) => writeFileSync(f, s, { flag: 'a' });
+  const top = (place: string) => `2027-01-02T00:33:16.255Z,0.25,42e0,6,Info [FLog::StudioMain] \n\nCommand line:\nC:\\Studio.exe --task RunScript --localPlaceFile C:\\b\\${place}\n`, crash = '2027-01-02T00:34:07.423Z,51.423988,42e0,6 [FLog::Error] DeviceError encountered, shutting down Studio: (DeviceD3D11RemovedError) Device removed (0x887a0006)';
+  const mine = name('003316', 'AAAAA'), look = crashWatch('agent-test-7-abc.rbxl', logs, born); assert.equal(look(), null, 'no log yet'); put(name('001000', 'OLD00'), top('agent-test-7-abc.rbxl') + crash + '\n'); put(name('003320', 'OTHER'), top('agent-test-8-abc.rbxl') + crash + '\n'); assert.equal(look(), null, 'others do not count'); put(mine, top('Agent-Test-7-abc.rbxl')); assert.equal(look(), null);
+  put(mine, `2027-01-02T00:34:01.000Z,45.1,42e0,6,Info [FLog::Output] ${crash}\n`); assert.equal(look(), null, 'what a game prints'); put(mine, 'x'.repeat(3_000_000) + '\n' + crash.slice(0, 60)); assert.equal(look(), null, 'half a line'); put(mine, crash.slice(60) + '\r\nmore\n'); assert.match(look()!, /^\(DeviceD3D11RemovedError\).*0x887a0006\)$/); assert.match(look()!, /0x887a0006/, 'it stays so');
+  assert.equal(crashWatch('a.rbxl', join(logs, 'none'), born)(), null);
 });
 test('a crashed Studio does not keep a place open for ever', () => {
   const d = mkdtempSync(join(tmpdir(), 'rgm lock-')), place = join(d, 'a.rbxl'), lock = `${place}.lock`; cleanup.push(() => rmSync(d, { recursive: true, force: true })); const is = (pid: number) => { writeFileSync(lock, `${pid}\nRobloxStudioBeta\nPC\n`); return openInStudio(place); };

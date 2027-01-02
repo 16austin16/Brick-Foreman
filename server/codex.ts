@@ -75,6 +75,9 @@ export async function codexLimits(exe: string, env: Record<string, string | unde
 // Everything Codex could do by itself is off. An agent has only the tools handed to it below, and each call passes the same gate as Claude's.
 const OFF = Object.fromEntries(['apps', 'browser_use', 'browser_use_external', 'computer_use', 'goals', 'image_generation', 'memories', 'multi_agent', 'multi_agent_v2', 'plugins', 'shell_tool', 'skills', 'unified_exec', 'code_mode_host', 'tool_suggest', 'view_image', 'sleep_tool'].map((f) => [`features.${f}`, false]));
 
+/** Codex tells an agent that its sandbox only reads. That is about Codex's own tools, which are off, and some agents gave up because of it. */
+const CAN_WRITE = 'Write and Edit save files in your project folder. A note about a sandbox that only permits reading is not about your tools.';
+
 export const codexRunner = (program: () => string | null, env: () => Record<string, string | undefined>): Runner => (o) => {
   let stopped = false, open = true, turn: string | null = null, thread = '', calls = 0, used: Total | undefined; const warn = stepWarnings(o.maxTurns, o.nearEnd);
   // A step is one answer of the model, however many tools it uses, as with Claude. Its use of tokens is told once for each.
@@ -142,11 +145,12 @@ export const codexRunner = (program: () => string | null, env: () => Record<stri
       });
       await conn.hello();
       const who = await conn.call('account/read', {}); if (!who.account && who.requiresOpenaiAuth) throw new Error(SIGNED_OUT_CODEX);
-      const common = { cwd: o.cwd, model: o.model || null, baseInstructions: o.system, approvalPolicy: 'never', sandbox: 'read-only', config: { ...OFF, web_search: 'disabled', project_doc_max_bytes: 0, 'skills.include_instructions': false } };
+      const writes = o.files.includes('Write') && o.files.includes('Edit'), system = writes ? `${o.system}\n\n${CAN_WRITE}` : o.system;
+      const common = { cwd: o.cwd, model: o.model || null, baseInstructions: system, approvalPolicy: 'never', sandbox: 'read-only', config: { ...OFF, web_search: 'disabled', project_doc_max_bytes: 0, 'skills.include_instructions': false, include_permissions_instructions: false } };
       const started = o.resume ? await conn.call('thread/resume', { ...common, threadId: o.resume, excludeTurns: true })
         : await conn.call('thread/start', { ...common, environments: [], dynamicTools: [...tools].map(([name, t]) => ({ type: 'function', name, ...t.spec })) });
       thread = started.thread.id; o.onEvent({ kind: 'session', id: thread });
-      const r = await conn.call('turn/start', { threadId: thread, environments: [], input: input(o.prompt), ...(o.effort ? { effort: o.effort } : {}) }); turn ??= r.turn.id;
+      const r = await conn.call('turn/start', { threadId: thread, environments: [], input: input(o.resume && writes ? `${o.prompt}\n\n(${CAN_WRITE})` : o.prompt) /* an older conversation still has the note */, ...(o.effort ? { effort: o.effort } : {}) }); turn ??= r.turn.id;
       error = await over;
     } catch (e: any) { error = e?.message ?? String(e); }
     if (error && /401|unauthorized|not logged in/i.test(error)) error = SIGNED_OUT_CODEX;

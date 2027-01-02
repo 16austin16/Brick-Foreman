@@ -43,13 +43,14 @@ test('a Codex agent has only our tools, every call passes the gate, and it can b
   const names = (asked[0].tools ?? []).map((t: any) => t.name ?? t.type).sort();
   assert.deepEqual(names, ['Edit', 'Glob', 'Grep', 'Read', 'Write', 'message_user', 'submit_for_review']); // message_user is Codex's own question tool; it is refused below
   assert.match(JSON.stringify(asked[0].input), /You are the Scripter/); assert.doesNotMatch(JSON.stringify(asked[0].input), /skills_instructions/);
+  const told = (a: any) => JSON.stringify([a.instructions, a.input]); assert.doesNotMatch(told(asked[0]), /permissions instructions|sandbox_mode|read-only/, 'Codex says nothing of its own locks, which our tools do not have'); assert.match(told(asked[0]), /Write and Edit save files/);
   assert.equal(readFileSync(join(dir, 'a.luau'), 'utf8'), 'return 2\n'); assert.equal(submitted, 'It works');
   assert.equal(existsSync(join(root, 'escaped.txt')), false); assert.equal(events.filter((e) => e.kind === 'problem').length, 2, 'both ways out were refused');
   assert.ok(events.some((e) => e.kind === 'text' && e.text === 'Finished.'));
   const id = events.find((e) => e.kind === 'session')!; steps.push(call('Read', { file_path: 'a.luau' }, 5));
   const again = await go('One more thing', (id as any).id); assert.equal(again.error, undefined); assert.equal(again.used!.output, asked.length, `the count goes on from the ${first} before`);
   assert.match(JSON.stringify(asked.at(-1).input), /Do the task.*One more thing.*return 2/s, 'it remembers the first run and still has its tools');
-  assert.deepEqual((asked.at(-1).tools ?? []).map((t: any) => t.name ?? t.type).sort(), names);
+  assert.deepEqual((asked.at(-1).tools ?? []).map((t: any) => t.name ?? t.type).sort(), names); assert.match(JSON.stringify(asked.at(-1).input.slice(-4)), /Write and Edit save files/, 'also in a conversation that heard of the locks before');
   during = () => assert.ok(handle.push('Also make it blue')); steps.push(call('submit_for_review', { summary: 'x' }, 6)); assert.equal((await go('Third', (id as any).id)).error, undefined);
   assert.deepEqual(events.filter((e) => e.kind === 'read'), [{ kind: 'read', texts: ['Also make it blue'] }], 'the app hears that a message sent meanwhile was handed over'); assert.match(JSON.stringify(asked.at(-1).input), /Also make it blue/);
   const near: string[] = []; for (let i = 0; i < 10; i++) steps.push(call('Read', { file_path: i === 8 ? 'none.luau' : 'a.luau' }, 20 + i)); await run({ cwd: dir, prompt: 'Many', system: 'x', model: 'gpt-test', maxTurns: 12, files: ['Read'], gate: makeGate(dir, { write: true }), tools: [], onEvent: () => {}, nearEnd: (left) => { near.push(`${left}`); return 'Hand in now.'; } }).done; assert.deepEqual(near, ['3']); assert.equal(JSON.stringify(asked.at(-1).input).split('Hand in now.').length, 2, 'told once, also when that call failed');
@@ -64,7 +65,7 @@ test('sessions Codex itself wrote are read right', { skip: !exe && 'Codex is not
   // Written within moments of each other, so the order was luck; and Codex, just closed, may still write the last line.
   let list = await codexSessions(home); for (let i = 0; i < 30 && list[0]?.summary !== 'Many'; i++) { for (const f of files) { const t = readFileSync(f, 'utf8').includes('Do the task') ? 1000 : 2000; utimesSync(f, t, t); } await new Promise((r) => setTimeout(r, 100)); list = await codexSessions(home); }
   assert.deepEqual(list.map((s) => [s.cwd, s.summary]), [[join(root, 'game'), 'Many'], [join(root, 'game'), 'Do the task']], 'newest first');
-  assert.deepEqual((await codexSaid(list[1].sessionId, home))!.map((x) => `${x.role}: ${x.text}`), ['user: Do the task', 'assistant: Finished.', 'user: One more thing', 'assistant: Finished.', 'user: Third', 'user: Also make it blue', 'assistant: Finished.', 'user: Wide', 'assistant: Finished.', 'user: Long', 'user: Fourth']);
+  assert.deepEqual((await codexSaid(list[1].sessionId, home))!.map((x) => `${x.role}: ${x.text.replace(/\n\n\(Write and Edit save files[^)]*\)$/, '')}`), ['user: Do the task', 'assistant: Finished.', 'user: One more thing', 'assistant: Finished.', 'user: Third', 'user: Also make it blue', 'assistant: Finished.', 'user: Wide', 'assistant: Finished.', 'user: Long', 'user: Fourth']);
 });
 
 test('how full the plan is comes from Codex, and an account without a plan has none', { skip: !exe && 'Codex is not downloaded', timeout: 60_000 }, async () => {
