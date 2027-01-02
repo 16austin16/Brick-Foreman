@@ -9,6 +9,7 @@
 - A **waiting task says what it waits for**, on its card and to your orchestrator: your plan's usage and when it goes on, no free place, another task, or the AI on this PC with something else to do first.
 - **Did an update help?** on the Numbers page: pick an update, and see how far new players got before and after it, step by step, and how many stayed 1, 5, 10 and 20 minutes. Only differences that are hardly chance are called better or worse. The steps need a game that reports them.
 - Agents **get around your map much better**. They find narrow doors, go around shop windows, and get over low fences. An agent that plays blind now points at a spot it sees and walks there, and it can look around and zoom like a player with a mouse. Before, it had to guess for how many seconds to hold W.
+- The setting **Renews on day** for your API credits says where to find that day.
 
 **Fixed**
 - An agent that tested your game heard "Success" after every walk, also when it stood in front of a wall. Now it hears whether it arrived, and otherwise where it stopped, how far is left and what is in the way.
