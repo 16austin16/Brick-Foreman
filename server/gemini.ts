@@ -24,10 +24,8 @@ export function geminiProgram(dataDir: string): string | null { const exe = proc
 export const installGemini = (dataDir: string, progress: (percent: number | null) => void) => fetchPackage(PACKAGE, folder(dataDir), progress);
 
 type Env = Record<string, string | undefined>;
-/** No key from elsewhere on this PC: a run must never cost money by itself. Signing in happens with this one, as the browser it opens needs the owner's real home. */
+/** No key from elsewhere on this PC: a run must never cost money by itself. The owner's real home stays: the program keeps a note in its .gemini folder there that somebody is signed in, and without it says nobody is. */
 export function geminiEnv(): Env { const env = cleanEnv(); for (const k of Object.keys(env)) if (/^(GEMINI_|GOOGLE_|AGY_)/.test(k)) delete env[k]; return { ...env, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' /* the version whose checksum was checked stays */ }; }
-/** For questions that open no window: its settings and history go into the app's own folder instead of the owner's. */
-export function geminiAsk(dataDir: string): Env { const home = join(own(dataDir), 'home'); mkdirSync(home, { recursive: true }); return { ...geminiEnv(), USERPROFILE: home, HOME: home }; }
 
 // Everything the program could do by itself is off: an agent defined without the built-in parts, which has only the tools handed to it below.
 const AGENT = 'builder', FORBID = ['command(*)', 'read_file(*)', 'write_file(*)', 'read_url(*)', 'execute_url(*)', 'download_url(*)'];
@@ -116,18 +114,13 @@ export function geminiLimits(exe: string, env: Env): Promise<PlanLimit[] | null>
     if (/sign in/i.test(String(err))) return ok(null); if (e) return no(new Error('no answer')); try { ok(readLimits(JSON.parse(String(out)))); } catch { no(new Error('no answer')); }
   }));
 }
-/** What Google calls the parts of its answer is not documented, so this looks for anything that has a name and a share that is left or used. */
-export function readLimits(answer: unknown): PlanLimit[] {
-  const found: PlanLimit[] = [], word = (x: any, keys: RegExp) => Object.entries(x).find(([k, v]) => keys.test(k) && typeof v === 'string' && v)?.[1] as string | undefined, number = (x: any, keys: RegExp) => { const v = Object.entries(x).find(([k, v]) => keys.test(k) && (typeof v === 'number' || (typeof v === 'string' && /^\d+(\.\d+)?%?$/.test(v))))?.[1]; return v === undefined ? undefined : parseFloat(String(v)); };
-  const look = (x: any, above: string) => {
-    if (Array.isArray(x)) return x.forEach((y) => look(y, above)); if (!x || typeof x !== 'object') return;
-    const group = word(x, /^(model_?group|group|display_?name|model|name|title)$/i) ?? '', span = word(x, /^(limit|limit_?name|window|period|type|interval)$/i) ?? '', left = number(x, /remaining/i), used = number(x, /^(used|usage|used_?percent|percent_?used|utilization)$/i);
-    if (left !== undefined || used !== undefined) {
-      const key = Object.keys(x).find((k) => /remaining/i.test(k)) ?? '', part = (n: number) => /fraction|ratio/i.test(key) || (n > 0 && n < 1) || (n === 1 && !/percent/i.test(key) && !String(x[key]).includes('%')) ? n * 100 : n, percent = left !== undefined ? 100 - part(left) : part(used!), resets = word(x, /reset/i), t = resets ? Date.parse(resets) : NaN;
-      const when = /week/i.test(span) ? 'This week' : /5|five/i.test(span) ? 'Current 5 hours' : span || 'Current period', who = group || above; found.push({ name: who ? `${when}, ${who}` : when, percent: Math.max(0, Math.min(100, Math.round(percent))), resets: Number.isNaN(t) ? null : new Date(t).toISOString() });
-    } else for (const v of Object.values(x)) look(v, group || above);
-  };
-  look(answer, ''); return found;
+/** Groups of models that share limits, each with a limit per week and, on a paid plan, per 5 hours. */
+export function readLimits(answer: any): PlanLimit[] {
+  const groups = (answer?.command?.data?.groups ?? []) as any[];
+  return groups.flatMap((g) => (g.buckets ?? []).flatMap((b: any): PlanLimit[] => {
+    if (typeof b.remaining_fraction !== 'number') return []; const t = Date.parse(b.reset_time), span = `${b.window} ${b.id}`, when = /week/i.test(span) ? 'This week' : /5|five/i.test(span) ? 'Current 5 hours' : String(b.name ?? '').replace(/ remaining$/i, '') || 'Current period';
+    return [{ name: groups.length > 1 && g.name ? `${when}, ${g.name}` : when, percent: Math.round(Math.max(0, Math.min(1, 1 - b.remaining_fraction)) * 100), resets: Number.isNaN(t) ? null : new Date(t).toISOString() }];
+  }));
 }
 
 /** A conversation lives in the folder it began in, so its name here says both. */

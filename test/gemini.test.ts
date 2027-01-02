@@ -10,11 +10,13 @@ import { z } from 'zod';
 import { ROOT } from '../server/config.ts';
 import { fetchPackage } from '../server/download.ts';
 import { makeGate } from '../server/gate.ts';
-import { geminiAsk, geminiEnv, geminiModels, geminiProgram, geminiRunner, nearestEffort, oldGemini, readLimits } from '../server/gemini.ts';
+import { geminiEnv, geminiModels, geminiProgram, geminiRunner, nearestEffort, oldGemini, readLimits } from '../server/gemini.ts';
 import { OUT_OF_STEPS, SIGNED_OUT_GEMINI, type AgentEvent } from '../server/runner.ts';
 
 const exe = geminiProgram(join(ROOT, 'data')), root = mkdtempSync(join(tmpdir(), 'gemini-')), skip = !exe && 'Gemini is not downloaded';
 after(() => { try { rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* Windows holds on to it for a while */ } });
+/** The tests stay out of the real home. */
+const home = () => ({ ...geminiEnv(), USERPROFILE: root, HOME: root });
 const PIXEL = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 
 async function standIn() {
@@ -26,7 +28,7 @@ async function standIn() {
     if (step?.status) { r.writeHead(step.status, { 'Content-Type': 'application/json' }).end(JSON.stringify(step.body)); return; }
     r.writeHead(200, { 'Content-Type': 'text/event-stream' }).end(`data: ${JSON.stringify({ candidates: [{ content: { role: 'model', parts }, finishReason: 'STOP', index: 0 }], usageMetadata: { promptTokenCount: 10, cachedContentTokenCount: 4, candidatesTokenCount: 2, totalTokenCount: 12 } })}\n\n`);
   }).listen(0, '127.0.0.1'); await new Promise((ok) => server.once('listening', ok)); after(() => { server.closeAllConnections(); server.close(); });
-  return { asked, steps, env: () => ({ ...geminiAsk(root), GEMINI_API_KEY: 'pretend', GOOGLE_GEMINI_BASE_URL: `http://127.0.0.1:${(server.address() as any).port}` }) };
+  return { asked, steps, env: () => ({ ...home(), GEMINI_API_KEY: 'pretend', GOOGLE_GEMINI_BASE_URL: `http://127.0.0.1:${(server.address() as any).port}` }) };
 }
 
 test('a Gemini agent has only our tools, every call passes the gate, and it can be resumed', { skip, timeout: 90_000 }, async () => {
@@ -59,7 +61,7 @@ test('the models of the account and how long each can think', { skip, timeout: 6
   assert.equal(nearestEffort('max', ['low', 'high']), 'high'); assert.equal(nearestEffort('low', ['medium']), 'medium'); assert.equal(nearestEffort('high', []), undefined);
 });
 test('a key that lies around on this PC is never used, and old conversations are tidied up', () => {
-  process.env.GEMINI_API_KEY = 'real'; process.env.GOOGLE_API_KEY = 'real'; try { assert.ok(!('GEMINI_API_KEY' in geminiEnv()) && !('GOOGLE_API_KEY' in geminiAsk(root))); } finally { delete process.env.GEMINI_API_KEY; delete process.env.GOOGLE_API_KEY; }
+  process.env.GEMINI_API_KEY = 'real'; process.env.GOOGLE_API_KEY = 'real'; try { assert.ok(!('GEMINI_API_KEY' in geminiEnv()) && !('GOOGLE_API_KEY' in geminiEnv())); } finally { delete process.env.GEMINI_API_KEY; delete process.env.GOOGLE_API_KEY; }
   const runs = join(root, 'tidy', 'gemini', 'runs'); for (const n of ['a'.repeat(16), 'b'.repeat(16), 'something else']) mkdirSync(join(runs, n), { recursive: true }); const old = new Date(Date.now() - 40 * 86_400_000); utimesSync(join(runs, 'a'.repeat(16)), old, old); utimesSync(join(runs, 'something else'), old, old);
   oldGemini(join(root, 'tidy')); assert.deepEqual(readdirSync(runs).sort(), ['b'.repeat(16), 'something else']);
 });
@@ -68,11 +70,12 @@ test('a program that is one file is checked and put in its place, and a damaged 
   await fetchPackage(p, to, (n) => seen.push(n), ask(data)); assert.deepEqual(readdirSync(to), ['agy.exe']); assert.equal(readFileSync(join(to, 'agy.exe'), 'utf8'), 'the program'); assert.equal(seen.at(-1), 100);
   await assert.rejects(fetchPackage(p, `${to}-bad`, () => {}, ask(Buffer.from('something else'))), /damaged/); assert.equal(existsSync(`${to}-bad`), false); assert.equal(existsSync(`${to}-bad.part`), false);
 });
-test('how full the plan is, whatever Google calls the parts', () => {
-  const at = '2027-01-04T19:00:00.000Z';
-  assert.deepEqual(readLimits({ limits: [{ model_group: 'Gemini', limit: '5-hour limit', remaining: '80%', reset: at }, { model_group: 'Gemini', limit: 'Weekly limit', remaining: '25%', reset: at }] }), [{ name: 'Current 5 hours, Gemini', percent: 20, resets: at }, { name: 'This week, Gemini', percent: 75, resets: at }]);
-  assert.deepEqual(readLimits({ groups: [{ displayName: 'Gemini Pro', buckets: [{ window: 'weekly', remainingFraction: 0.4, resetTime: at }, { window: '5h', remainingFraction: 1, resetTime: at }] }] }), [{ name: 'This week, Gemini Pro', percent: 60, resets: at }, { name: 'Current 5 hours, Gemini Pro', percent: 0, resets: at }]); assert.deepEqual(readLimits('nothing'), []);
+test('how full the plan is', () => {
+  const at = '2027-01-09T05:07:51Z', resets = '2027-01-09T05:07:51.000Z', answer = (groups: object[]) => ({ status: 'SUCCESS', usage: { input_tokens: 0 }, command: { name: 'usage', data: { description: 'x', groups } } }), week = { id: 'gemini-weekly', name: 'Weekly Limit Remaining', window: 'weekly', remaining_fraction: 1, reset_time: at };
+  assert.deepEqual(readLimits(answer([{ name: 'Gemini Models', buckets: [week] }])), [{ name: 'This week', percent: 0, resets }], 'what a free account says');
+  assert.deepEqual(readLimits(answer([{ name: 'Gemini Models', buckets: [{ ...week, remaining_fraction: 0.38 }, { id: 'gemini-5h', window: '5h', remaining_fraction: 0, reset_time: 'x' }] }, { name: 'Other', buckets: [week] }])), [{ name: 'This week, Gemini Models', percent: 62, resets }, { name: 'Current 5 hours, Gemini Models', percent: 100, resets: null }, { name: 'This week, Other', percent: 0, resets }]);
+  assert.deepEqual(readLimits('nothing'), []); assert.deepEqual(readLimits(null), []);
 });
 test('without a sign-in it says so', { skip, timeout: 30_000 }, async () => {
-  const r = await geminiRunner(() => null, () => geminiAsk(root), root)({ cwd: root, prompt: 'x', system: 'x', model: '', maxTurns: 1, files: [], tools: [], gate: makeGate(root, { write: false }), onEvent: () => {} }).done; assert.equal(r.error, SIGNED_OUT_GEMINI); assert.equal(r.ok, false); assert.ok(existsSync(root));
+  const r = await geminiRunner(() => null, home, root)({ cwd: root, prompt: 'x', system: 'x', model: '', maxTurns: 1, files: [], tools: [], gate: makeGate(root, { write: false }), onEvent: () => {} }).done; assert.equal(r.error, SIGNED_OUT_GEMINI); assert.equal(r.ok, false); assert.ok(existsSync(root));
 });
