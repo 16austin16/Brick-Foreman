@@ -84,7 +84,7 @@ Good first messages:
 
 ## 5. Watch the agents
 
-Open **Agents** to see who works on what. Click a card to see every step.
+Open **Agents** to see who works on what. Click a card to see every step. A card under **Up next** says what it waits for, such as your plan's usage or a free place.
 
 ![The Agents page, with two agents at work and the steps of one of them](images/agents.webp)
 

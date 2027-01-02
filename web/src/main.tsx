@@ -1252,7 +1252,7 @@ function Chat({ s, stream, asks, draft, setDraft, pics, setPics }: { pics: strin
     </section>
     <aside className="plan bar">
       <h2>In progress</h2>
-      {active.length ? <ul className="mini">{active.map((t) => <li key={t.id}><a href={t.status === 'review' && !t.busy ? `#review/${t.id}` : `#agents/${t.id}`}><span className={`dot ${t.status}`} /><span><strong>{t.title}</strong><small>{statusOf(t)}{t.busy && <>, <Clock since={t.since} before={t.run_ms} /></>}</small></span></a></li>)}</ul> : <p className="muted">Nothing yet.</p>}
+      {active.length ? <ul className="mini">{active.map((t) => <li key={t.id}><a href={t.status === 'review' && !t.busy ? `#review/${t.id}` : `#agents/${t.id}`}><span className={`dot ${t.status}`} /><span><strong>{t.title}</strong><small>{statusOf(t)}{t.busy && <>, <Clock since={t.since} before={t.run_ms} /></>}{t.status === 'queued' && !t.busy && t.line ? `: ${t.line}` : ''}</small></span></a></li>)}</ul> : <p className="muted">Nothing yet.</p>}
       {!v && <ReminderList game={s.game.id} />}
       <Settled s={s} ask={(t) => { setDraft(draft.trim() ? `${draft}\n${t}` : t); input.current?.focus(); }} />
     </aside>{bar.edge}
@@ -1282,7 +1282,7 @@ function Agents({ s, asks, openId, talk, ask, set }: { set: SettingsData | null;
     <div className="cards">{active.map((t) => { const w = waitsFor(t, s.tasks); return <a key={t.id} href={`#agents/${t.id}`} className={`card ${t.id === openId ? 'on' : ''}`} aria-current={t.id === openId || undefined}>
       {(t.role === 'modeler' || t.shot) && (t.shot ? <img src={pic(`/shots/${t.shot}`)} alt={`Latest view of ${t.title}`} /> : <div className="noshot">No picture yet</div>)}
       <div className="card-body"><p className="status"><span className={`dot ${deskOf(s, t.id)?.dot ?? t.status}`} />{deskOf(s, t.id)?.text ?? statusOf(t)}</p><h3>{t.title}</h3>
-        <p className="line">{t.status === 'queued' ? w.length ? `Starts when ${w.map((x) => `"${x.title}"`).join(' and ')} is approved` : (s.paused.some((p) => !p.by && !p.key) && !(s.onPc && t.role === 'scripter' && !t.careful) ? 'Waits until your usage is back' : 'Waiting for a free agent') : t.line}</p>
+        <p className="line">{t.line || (t.status !== 'queued' ? '' : w.length ? `Starts when ${w.map((x) => `"${x.title}"`).join(' and ')} is approved` : 'Waiting for a free agent')}</p>
         <p className="meta">{t.agent}{(t.run_ms > 0 || t.since) && <>, <Clock since={t.since} before={t.run_ms} /></>}</p></div></a>; })}</div>
     {s.idle.length > 0 && <section className="idle" aria-labelledby="idle"><h2 id="idle">Idle</h2><ul className="cards">{s.idle.map((x) => <li key={x.key} className="card"><div className="card-body"><p className="status"><span className="dot" />Idle</p><h3>{x.name}</h3>{x.about && <p className="line">{x.about}</p>}<p className="meta">{x.runsOn}</p></div></li>)}</ul></section>}
     {done.length > 0 && <><h2>Finished</h2><ul className="mini wide">{done.map((t) => <li key={t.id}><a href={`#agents/${t.id}`}><span className={`dot ${t.status}`} /><span><strong>{t.title}</strong><small>{endOf(t)}{(t.status === 'denied' && t.line !== 'Denied') || t.status === 'unneeded' ? `: ${t.line}` : ''}</small></span></a></li>)}</ul></>}
@@ -1354,7 +1354,7 @@ function Drawer({ s, t, asks, talk, ask }: { talk: TalkPage | null; ask: (text: 
   const send = () => { if (text.trim()) a.act(async () => { await api(`/tasks/${t.id}/message`, { text }); setText(''); }); };
   const finished = ['approved', 'undone', 'denied', 'unneeded'].includes(t.status), inReview = t.status === 'review' && !t.busy;
   return <aside className="drawer" aria-label={t.title}>
-    <header><div><p className="status"><span className={`dot ${deskOf(s, t.id)?.dot ?? t.status}`} />{deskOf(s, t.id)?.text ?? statusOf(t)}, {t.agent}{(t.run_ms > 0 || t.since) && <>, <Clock since={t.since} before={t.run_ms} /></>}</p><h2>{t.title}</h2></div><a className="btn" href="#agents">Close</a></header>
+    <header><div><p className="status"><span className={`dot ${deskOf(s, t.id)?.dot ?? t.status}`} />{deskOf(s, t.id)?.text ?? statusOf(t)}, {t.agent}{(t.run_ms > 0 || t.since) && <>, <Clock since={t.since} before={t.run_ms} /></>}</p><h2>{t.title}</h2>{!t.busy && ['queued', 'checking'].includes(t.status) && t.line && <p className="muted small">{t.line}</p>}</div><a className="btn" href="#agents">Close</a></header>
     <div className="log" ref={log} onScroll={(e) => { const x = e.currentTarget; stick.current = x.scrollHeight - x.scrollTop - x.clientHeight < 60; }}>
       <details><summary>The brief</summary><Rich text={brief.data?.brief ?? t.brief} /></details>{v && !ev.data && <p className="muted">{ev.error || `Asking ${v.name}'s PC…`}</p>}
       {(JSON.parse(t.styles) as string[]).map((x) => <p key={x} className="muted small">Following the design choice <a href={`#library/saved/style-${x}`}>{x}</a></p>)}

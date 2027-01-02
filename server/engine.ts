@@ -448,11 +448,11 @@ export class Engine extends EventEmitter {
       ...s.crew.flatMap((k) => free(k.id, k.name, k.about, k, k.pc ? s.local.count - busy.filter((t) => this.atLocal.has(t.id)).length : k.count - busy.filter((t) => t.kind === k.id).length).map((x) => ({ ...x, runsOn: this.runsOn(this.kindOn(k)) }))), ...free('reviewer', 'Reviewer', 'Checks finished work before you see it', s.ai.reviewer, s.review && !at.some((t) => t.status === 'checking') ? 1 : 0)];
   }
   state(gameId: number) {
-    const { db } = this.d, game = this.game(gameId), now = Date.now();
+    const waits = this.waitsFor(gameId), { db } = this.d, game = this.game(gameId), now = Date.now();
     return {
       game, leadOn: (({ provider, model }) => ({ provider, model }))(this.now(this.settings.get().ai.orchestrator, 'orchestrator')), leadBusy: this.lead.has(gameId), unread: this.lead.has(gameId) || this.leadSignedOut.has(gameId) || this.rest.leads.includes(gameId) ? 0 : this.unread(gameId).filter((u) => u.owner).length, leadSince: this.leadSince.get(gameId) ?? null, leadText: this.leadText.get(gameId) ?? '', leadLine: this.leadLine.get(gameId) ?? null, maxAgents: this.settings.get().maxAgents, allPaused: this.allPaused(), onPc: this.settings.get().local.on && !!this.d.local?.can(), idle: this.idleAgents(), now, paused: this.rest.pauses.filter((p) => p.until > now && (!p.money || this.d.key?.() === 'only')).map((p) => { const at: Ai = { provider: p.provider, model: p.only ?? '', effort: '' }, by = this.now(at, 'orchestrator'); return this.onKey(at) ? { ...p, key: true } : by === at ? p : { ...p, by: by.provider, stay: this.staying(p) }; }), studio: this.d.desk?.state() ?? { using: null, waiting: [] },
       messages: db.all('SELECT * FROM (SELECT * FROM messages WHERE game_id=? ORDER BY id DESC LIMIT 300) ORDER BY id', gameId),
-      tasks: db.all<Task>('SELECT * FROM tasks WHERE game_id=? ORDER BY id', gameId).map((t) => ({ ...t, agent: this.maker(t).name, busy: this.live.has(t.id), since: this.live.get(t.id)?.since ?? null })),
+      tasks: db.all<Task>('SELECT * FROM tasks WHERE game_id=? ORDER BY id', gameId).map((t) => ({ ...t, line: waits.get(t.id) ?? t.line, agent: this.maker(t).name, busy: this.live.has(t.id), since: this.live.get(t.id)?.since ?? null })),
       together: this.together(gameId), reviews: db.all<Review>('SELECT r.* FROM reviews r JOIN tasks t ON t.id=r.task_id WHERE t.game_id=? ORDER BY r.id', gameId).map((r) => r.sounds ? { ...r, sounds: 'yes' } : r),
       questions: db.all('SELECT * FROM questions WHERE game_id=? ORDER BY id', gameId),
       decisions: this.rules.list(gameId), cleaned: this.rules.cleaned(gameId),
@@ -662,7 +662,7 @@ export class Engine extends EventEmitter {
           const brief = text + pictured(real), now = Date.now();
           const id = db.run('INSERT INTO tasks(game_id, title, role, kind, brief, depends_on, styles, careful, trailer, plays, created, updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)', gameId, title, role, kind?.id ?? null, brief, JSON.stringify(depends_on), JSON.stringify(styles), slow ? 1 : 0, trailer ? 1 : 0, play ? JSON.stringify({ device: play.device, minutes: play.minutes, ...(play.test_player ? { save: play.test_player } : {}), ...(play.switches?.length ? { switches: play.switches } : {}) }) : null, now, now);
           this.changed(gameId); setImmediate(() => this.tick());
-          return `Created task ${id}.${pcSays(kind)}`;
+          const waits = this.waitsFor(gameId).get(id); return `Created task ${id}.${pcSays(kind)}${waits && waits !== 'Starts in a moment' ? ` It does not start yet: ${waits}.` : ''}`;
         } },
       { name: 'change_task', description: 'Change a task that is still waiting and has not started: give only what should change. With first it starts before the others that wait, also when it is one that was started before.',
         schema: { id: z.number().int(), title: z.string().min(1).max(80).optional(), agent: z.string().max(60).optional(), brief: z.string().min(1).optional().describe('The whole new brief, not only the difference. Pictures of the real thing stay with it'), depends_on: z.array(z.number().int()).optional(), styles: z.array(z.string()).optional(), careful: z.boolean().optional(), references: z.array(z.string()).max(40).optional().describe('Replaces the pictures it has'), first: z.boolean().optional().describe('true: goes before the others. false: waits its normal turn') },
@@ -734,10 +734,10 @@ export class Engine extends EventEmitter {
         run: () => { const { path } = this.game(gameId); return playerNames(path).map((n) => { try { return `${n}: ${openPlayer(path, n).about}`; } catch (e: any) { return `${n}: cannot be read (${e.message})`; } }).join('\n') || 'There are none.'; } },
       { name: 'remove_test_saves', description: 'Take test saves out of the game, when the owner asks for that or agreed to it. Nothing else changes, and no published data is touched.', schema: { names: z.array(z.string()).min(1).describe('Exactly as list_test_saves names them') },
         run: async ({ names }) => { const gone = await this.removeSaves(gameId, names); return `Removed: ${gone.join(', ')}. Left: ${playerNames(this.game(gameId).path).join(', ') || 'none'}.`; } },
-      { name: 'list_tasks', description: 'All tasks of this game with their status.', schema: {},
-        run: () => db.all<Task>('SELECT * FROM tasks WHERE game_id=? ORDER BY id', gameId).map((t) => `${t.id} [${t.plays && t.status === 'unneeded' ? 'played' : t.status}] ${t.kind ?? t.role}: ${t.title}${t.depends_on !== '[]' ? ` (needs ${t.depends_on})` : ''}${t.urgent && t.status === 'queued' ? ' (goes first)' : ''}${t.status === 'stopped' && t.line === HELD ? ' (handed in; its check is paused)' : ''}${t.status === 'checking' ? this.atCheck.has(t.id) ? ` (with the Reviewer for ${Math.round((Date.now() - this.atCheck.get(t.id)!.since) / 60_000)} minutes)` : ' (its check waits for usage)' : ''}${['approved', 'undone', 'denied', 'unneeded'].includes(t.status) || !this.timesBack(t.id) ? '' : ` (came back ${this.timesBack(t.id)} times)`}`).join('\n') || 'No tasks yet.' },
+      { name: 'list_tasks', description: 'All tasks of this game with their status, and what each waiting one waits for.', schema: {},
+        run: () => { const waits = this.waitsFor(gameId), line = new Set(this.d.desk?.state().waiting.map((w) => w.task)); return db.all<Task>('SELECT * FROM tasks WHERE game_id=? ORDER BY id', gameId).map((t) => `${t.id} [${t.plays && t.status === 'unneeded' ? 'played' : t.status}] ${t.kind ?? t.role}: ${t.title}${t.depends_on !== '[]' ? ` (needs ${t.depends_on})` : ''}${t.urgent && t.status === 'queued' ? ' (goes first)' : ''}${t.status === 'stopped' && t.line === HELD ? ' (handed in; its check is paused)' : ''}${t.status === 'checking' ? this.atCheck.has(t.id) ? ` (with the Reviewer for ${Math.round((Date.now() - this.atCheck.get(t.id)!.since) / 60_000)} minutes)` : '' : ''}${waits.has(t.id) ? ` (waiting: ${waits.get(t.id)})` : line.has(t.id) ? ' (waiting: no free Studio window)' : ''}${['approved', 'undone', 'denied', 'unneeded'].includes(t.status) || !this.timesBack(t.id) ? '' : ` (came back ${this.timesBack(t.id)} times)`}`).join('\n') || 'No tasks yet.'; } },
       { name: 'get_task', description: 'Brief, review summaries and owner notes of one task. For one that plays the game blind: its diary.', schema: { id: z.number().int() },
-        run: ({ id }) => { const t = mine(id); return JSON.stringify({ title: t.title, agent: t.kind ?? t.role, status: t.status, brief: t.brief, error: t.error, ...(t.plays ? { ended: t.status === 'unneeded' ? t.line : undefined, played: JSON.parse(t.plays), diary: this.diary(id) } : {}),
+        run: ({ id }) => { const t = mine(id); return JSON.stringify({ title: t.title, agent: t.kind ?? t.role, status: t.status, waits_for: this.waitsFor(gameId).get(id), brief: t.brief, error: t.error, ...(t.plays ? { ended: t.status === 'unneeded' ? t.line : undefined, played: JSON.parse(t.plays), diary: this.diary(id) } : {}),
           versions: db.all<Review>('SELECT * FROM reviews WHERE task_id=? ORDER BY id', id).map((r) => ({ version: r.version, status: r.status, summary: r.summary, details: r.details || undefined, ownerNote: r.note, makersNotes: r.method })) }, null, 1); } },
       { name: 'message_agent', description: 'Send a message to the agent of a task that is running, stopped or failed. This is also how you change what a brief asks after the start: say clearly what no longer counts and what does. The Reviewer reads these messages too.', schema: { id: z.number().int(), text: z.string() },
         run: ({ id, text }) => { const t = mine(id); if (!['running', 'stopped', 'failed', 'queued'].includes(t.status)) throw new Error(`Task ${id} is ${t.status}.`); this.message(id, text, 'orchestrator'); return t.status === 'stopped' && t.line === HELD ? `Sent. Its agent reads it first. When it changes nothing, version ${this.latest(id).version} gets checked after all.` : 'Sent.'; } },
@@ -1019,6 +1019,32 @@ export class Engine extends EventEmitter {
     const take = (t: Task) => { const n = t.kind ? left.get(t.kind) : undefined; if (n === undefined) return true; left.set(t.kind!, n - 1); return n > 0; };
     for (const id of new Set([...this.live.keys(), ...this.starting])) { const t = this.task(id); if (t.status !== 'checking') take(t); }
     return this.d.db.all<Task>(`SELECT * FROM tasks WHERE status='queued' ORDER BY urgent DESC, id`).filter((t) => !this.starting.has(t.id) && !this.live.has(t.id) && (JSON.parse(t.depends_on) as number[]).every((x) => ['approved', 'unneeded'].includes(this.task(x).status)) && !this.paused(this.maker(t).ai)).sort((a, b) => Number(this.back.has(b.id)) - Number(this.back.has(a.id))).filter((t) => this.maker(t).ai.provider !== 'local' || places-- > 0).filter(take);
+  }
+  /** Why nothing runs with this now, and when it goes on. */
+  private usageSays(p: Pause) {
+    const now = Date.now(), plan = `${PLAN[p.provider]} usage${p.only ? ` for ${p.only[0].toUpperCase()}${p.only.slice(1)}` : ''}`, full = Math.round(this.full[p.provider] ?? 0), at = new Date(p.until), time = at.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+    const says = p.money ? p.sure ? 'The API key reached its amount for this month' : 'The API credits are used up' : p.at ? `${!p.only && full >= p.at ? `${plan} is at ${full}%` : `${plan} reached ${p.at}%`}, and ${p.pictures ? 'the rest is kept for pictures' : `agents stop at ${p.at}%`}` : `${plan} is used up`;
+    return `${says}. ${p.sure ? 'Goes on' : 'Tries again'} ${at.toDateString() === new Date(now).toDateString() ? '' : `${p.until - now < 6 * 86_400_000 ? at.toLocaleDateString('en-US', { weekday: 'long' }) : at.toLocaleDateString('en-US', { month: 'long', day: 'numeric' })} `}at ${time}`;
+  }
+  /** What each task in the line waits for, for its card and the orchestrator. Follows the same steps as startable(). */
+  private waitsFor(gameId: number) {
+    const out = new Map<number, string>(), all = this.d.db.all<Task>(`SELECT * FROM tasks WHERE game_id=? AND (status='queued' OR (status='checking' AND line=?))`, gameId, WAITS).filter((t) => !this.live.has(t.id) && !this.starting.has(t.id)); if (!all.length) return out;
+    const s = this.settings.get(), at = [...new Set([...this.live.keys(), ...this.starting])].map((id) => this.task(id)), room = s.maxAgents - this.live.size - this.starting.size, next = this.startable().map((t) => t.id), names = (l: Task[]) => l.slice(0, 3).map((t) => `"${t.title}"`).join(' and ') + (l.length > 3 ? ` and ${l.length - 3} more` : ''), busy = at.filter((t) => t.status !== 'checking');
+    for (const t of all) {
+      if (t.status === 'checking') { const p = this.paused(this.now(s.ai.reviewer, 'reviewer')); out.set(t.id, p ? `The check waits. ${this.usageSays(p)}` : 'The check starts in a moment'); continue; }
+      const needs = (JSON.parse(t.depends_on) as number[]).map((x) => this.task(x)).filter((x) => !['approved', 'unneeded'].includes(x.status)), stuck = needs.filter((x) => ['stopped', 'failed', 'denied', 'undone'].includes(x.status));
+      if (needs.length) { out.set(t.id, `Starts when ${names(needs)} ${needs.length === 1 ? 'is' : 'are'} approved${stuck.length ? `. ${stuck.slice(0, 3).map((x) => `"${x.title}" ${x.status === 'failed' ? 'hit a problem' : `is ${x.status}`}`).join(', ')}` : ''}`); continue; }
+      if (this.easing) { out.set(t.id, this.easing.update ? 'Starts after the update' : 'All agents are paused'); continue; }
+      const m = this.maker(t), p = this.paused(m.ai); if (p) { out.set(t.id, this.usageSays(p)); continue; }
+      const place = next.indexOf(t.id);
+      if (place >= 0) { out.set(t.id, place < room ? 'Starts in a moment' : `All ${s.maxAgents} places for agents are taken`); continue; }
+      if (m.ai.provider === 'local') {
+        const on = busy.filter((x) => this.atLocal.has(x.id)), plan = s.ai.scripter.provider, full = Math.round(this.full[plan] ?? 0), why = m.kind?.pc || !s.local.from ? '' : full >= s.local.from ? `${PLAN[plan]} usage is at ${full}%, so this goes to the AI on this PC. ` : 'This goes to the AI on this PC. ';
+        out.set(t.id, `${why}${why ? 'It' : 'The AI on this PC'} ${on.length ? `works on ${names(on)}` : 'has others first'}`); continue;
+      }
+      const on = busy.filter((x) => x.kind === t.kind); out.set(t.id, `No free ${m.name}: ${on.length ? `${m.kind?.count === 1 ? 'it works' : `all ${m.kind?.count} work`} on ${names(on)}` : 'others are first'}`);
+    }
+    return out;
   }
   tick() {
     if (this.easing?.owner && !this.easing.update && !this.live.size && !this.starting.size && this.shut) { this.shut = false; this.d.desk?.hold(); } // everybody has ended, so the owner and the orchestrator can use Studio
