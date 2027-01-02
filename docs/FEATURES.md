@@ -45,7 +45,7 @@ New here? Start with the [tutorial](TUTORIAL.md).
 
 - **Import a game** you already have, from its folder or from a Claude Code or Codex session. The folder is backed up and the backup is checked first.
 - **Roblox page:** title, description, icon and images, and a button that publishes to your account or a group. The orchestrator can read the page too, and you can right-click any picture to copy it. Restart the servers from there, or plan an update: it publishes and restarts the servers at a time you choose, once, every day or every week, while the app is open. You can add a message for the players in those servers, which a script in your game shows them. If you build the game in its place on Roblox, what you last saved there goes out.
-- **Numbers:** how your published game is doing, from Roblox: players, how many come back, sales, where new players leave, and what to fix first. With one click, an agent has your game report more: where new players stop, what they earn and spend, and what they do most.
+- **Numbers:** how your published game is doing, from Roblox: players, how many come back, sales, where new players leave, and what to fix first. Pick an update to see whether new players get further since then. With one click, an agent has your game report more: where new players stop, what they earn and spend, and what they do most.
 - **Trending:** live Roblox charts with graphs of how many people play each game, to help you come up with an idea.
 
 ## Safety and privacy

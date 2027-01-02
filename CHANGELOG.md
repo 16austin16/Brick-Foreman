@@ -7,12 +7,14 @@
 - The **AI on this PC can look at pictures**, when the file for that lies beside the model (its name begins with mmproj). It then checks its own work on the screen too. Without the file, or when it does not load, everything stays as it was.
 
 - A **waiting task says what it waits for**, on its card and to your orchestrator: your plan's usage and when it goes on, no free place, another task, or the AI on this PC with something else to do first.
+- **Did an update help?** on the Numbers page: pick an update, and see how far new players got before and after it, step by step, and how many stayed 1, 5, 10 and 20 minutes. Only differences that are hardly chance are called better or worse. The steps need a game that reports them.
 
 **Fixed**
 - Agents can type into text boxes while they play your game, such as a name for a shop. Before, Studio refused it every time. Keys they call Enter, Shift or 1 work too.
 - When Studio broke down in an agent's window, because the graphics card stopped answering, the agent waited for it until you clicked the message away. The app closes that window by itself now, and the agent goes on in a new one.
 - An agent on ChatGPT could stop at once and say that the project is read-only, although it can save files. Codex told it so about tools of its own, which the app does not use.
 - When you raised the percentage from which scripting moves to the AI on your PC, new scripting tasks still went there until your usage reset, even after a restart. The new percentage counts right away now.
+- **When new players leave** on the Numbers page was wrong: it took seconds for minutes, and players who were still there for players who left. Far more can leave in the first five minutes than it said, so "What to fix first" may change too.
 - On the Numbers page, the steps of new players had the heading FUNNEL_TYPE_ONBOARDING, a code word of Roblox. They are called "New players' first steps" now.
 - When an agent tried your game as a phone with a notch, its clicks landed beside the button it meant. They hit now.
 - A click at the moment another agent's Studio window closes was never answered, and the agent waited a minute for it. Now it goes on after a few seconds and looks at what happened first.

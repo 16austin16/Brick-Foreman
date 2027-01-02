@@ -147,6 +147,10 @@ Code: `server/film.ts` (camera moves, the cut and its checks, the agents' guide)
 
 Code: `server/numbers.ts` (asks Roblox and says what to fix), `server/measuring.ts` (guide for scripters, the tool `how_to_measure`); test: `test/numbers.test.ts`, against a stand-in for Roblox. The game's own money and events are only there when its scripts call `AnalyticsService`, so the page offers to have that built in. The guide is a tool and not part of every scripter's instructions, to save tokens.
 
+`TotalSessionsEndedInBucket` is not what its name says. Seen in a real game: the bucket "0" has every new player, and each later one (every 30 seconds up to "1800") those who were still there. `stillThere` reads it that way, and gives nothing when the values do not fit that.
+
+**Did an update help?** (`compareUpdate`, route `/numbers/update?day=`): funnels can only be asked for as a whole (`granularity: None`) and not by place version, so it asks for two ranges of days: up to 14 full days after the update and as many before it, in UTC. The day of the update and today are left out. The updates are the published versions of the place, grouped by day. `better` and `worse` need 30 players on both sides and a difference of 2.6 standard errors. Everything is kept for an hour in memory.
+
 ## Roblox page
 
 - Connect a game that is already on Roblox by its link; its public details show without a key.

@@ -8,7 +8,7 @@ import type { Db, Game } from './db.ts';
 import { createHash } from 'node:crypto';
 import { gameImages, imageSize, madeForPage } from './images.ts';
 import { gameModels } from './models.ts';
-import { readNumbers, type Numbers } from './numbers.ts';
+import { compareUpdate, DAYS, readNumbers, type Effect, type Numbers, type Update } from './numbers.ts';
 
 /** A picture of the game: "asset:1" is on Roblox, "file:a.png" is still only on this PC. url is null while Roblox checks it. */
 export interface Art { id: string; url: string | null }
@@ -46,6 +46,8 @@ export interface Store { passes: ForSale[]; products: ForSale[]; /** The key may
 /** Something to make, or with item: what to change about it. Only what is given is sent. */
 export interface Sell { kind: 'pass' | 'product'; item?: number; name?: string; about?: string; price?: number; onSale?: boolean; icon?: string }
 /** needs: what is missing before Roblox gives any numbers. */
+/** Did an update help? updates: the days on which players got a new version, newest first. listed: false when Roblox did not give them. effect is null without a full day since. */
+export type UpdatePage = { needs: 'link' | 'key' | 'permission' } | { needs: null; updates: Update[]; listed: boolean; day: number | null; effect: Effect | null };
 export type NumbersPage = { needs: 'link' | 'key' | 'permission'; numbers: null } | { needs: null; numbers: Numbers };
 interface Saved { universe?: number; place?: number; /** Made by this app, so there was nothing of the owner's to replace. */ made?: boolean; /** So was this one, but the owner builds in its place on Roblox since. */ moved?: boolean; group?: Group; title?: string; about?: string; icon?: string; images?: string[]; /** The icon that went to Roblox last, and which one Roblox showed before it. */ sent?: { icon: string; at: number; was: string }; pushed?: { at: number; version: number } }
 interface Deps { /** The place in the game's folder was never saved by the owner. */ untouched?: (g: Game) => boolean; db: Db; dataDir: string; build: (game: number) => Promise<string>; changed: () => void; ask?: typeof fetch; wait?: number; /** The game's own animations, which the owner puts on Roblox. */ animations?: Sending<Motion>; /** The same for sounds made from code. */ sounds?: Sending<MadeSound>; trailers?: (game: number) => RobloxPage['trailers'] }
@@ -126,14 +128,29 @@ export function roblox({ db, dataDir, build, changed, animations: motions, sound
   const allows = (scope: string, op: string) => !!key && scopes.some((x) => x.name === scope && x.operations?.includes(op)), selling = new Set<number>();
   const FETCH = 'Your Roblox API key may not fetch the place you saved on Roblox yet. In the Creator Hub, open the API key, add legacy-asset under Access Permissions, tick manage, and save. Then try again. Nothing has to be changed in the app.';
   const mayFetch = () => keyInfo.state === 'unknown' || allows('legacy-asset', 'manage');
+  async function versions(place: number, token: string): Promise<{ list: SavedPlace[]; next: string }> {
+    const r = await call('see what you saved on Roblox', 'GET', `/assets/v1/assets/${place}/versions?maxPageSize=50${token && `&pageToken=${encodeURIComponent(token)}`}`);
+    return { list: (r.assetVersions ?? []).map((x: any) => ({ version: Number(/\/versions\/(\d+)$/.exec(x.path ?? '')?.[1] ?? 0), at: Date.parse(x.createTime) || 0, live: x.published === true })).filter((x: SavedPlace) => x.version > 0), next: r.nextPageToken ?? '' };
+  }
+  /** The days on which players got a new version, newest first. */
+  async function updates(id: number): Promise<Update[]> {
+    const { place } = saved(game(id)), since = Date.now() - DAYS * 86_400_000, days = new Map<number, Update>(); if (!place) return [];
+    for (let i = 0, token = ''; i < 80; i++) {
+      const { list, next } = await versions(place, token); for (const x of list) if (x.live && x.at >= since) { const day = Math.floor(x.at / 86_400_000), u = days.get(day); if (u) { u.times++; u.at = Math.max(u.at, x.at); } else days.set(day, { day, at: x.at, times: 1 }); }
+      token = next; if (!token || (list.length > 1 && list[0].version > list.at(-1)!.version && list.at(-1)!.at < since)) break;
+    }
+    return [...days.values()].sort((a, b) => b.day - a.day);
+  }
+  const compared = new Map<string, { at: number; value: Promise<unknown> }>();
+  /** Kept for an hour, unless it failed. */
+  const hourly = <T,>(k: string, fresh: boolean, f: () => Promise<T>): Promise<T> => { const hit = compared.get(k); if (!fresh && hit && Date.now() - hit.at < 3_600_000) return hit.value as Promise<T>; const value = f(); value.catch(() => compared.delete(k)); compared.set(k, { at: Date.now(), value }); return value; };
   /** The newest version of the place on Roblox. Its docs do not say in which order they come, so one that starts with the oldest is read to the end. */
   async function newest(id: number): Promise<SavedPlace | null> {
     const { place } = saved(game(id)); let best: SavedPlace | null = null, token = '';
     for (let i = 0; i < 80; i++) {
-      const r = await call('see what you saved on Roblox', 'GET', `/assets/v1/assets/${place}/versions?maxPageSize=50${token && `&pageToken=${encodeURIComponent(token)}`}`);
-      const l: SavedPlace[] = (r.assetVersions ?? []).map((x: any) => ({ version: Number(/\/versions\/(\d+)$/.exec(x.path ?? '')?.[1] ?? 0), at: Date.parse(x.createTime) || 0, live: x.published === true })).filter((x: SavedPlace) => x.version > 0);
+      const { list: l, next } = await versions(place!, token);
       for (const x of l) if (!best || x.version > best.version) best = x;
-      token = r.nextPageToken ?? ''; if (!token || (l.length > 1 && l[0].version > l.at(-1)!.version)) return best;
+      token = next; if (!token || (l.length > 1 && l[0].version > l.at(-1)!.version)) return best;
     }
     throw new Error('Could not see what you saved on Roblox: it has too many versions. Publish it in Studio.');
   }
@@ -322,12 +339,19 @@ export function roblox({ db, dataDir, build, changed, animations: motions, sound
     /** How the live game is doing. Kept for six hours, since Roblox itself counts by the day. */
     async numbers(id: number, fresh = false): Promise<NumbersPage> {
       const { universe } = saved(game(id)), at = join(dataDir, 'roblox', String(id), 'numbers.json'); if (!universe) return { needs: 'link', numbers: null }; if (!key) return { needs: 'key', numbers: null };
-      if (!fresh) try { const old = JSON.parse(readFileSync(at, 'utf8')); if (old.universe === universe && old.form === 2 && Date.now() - old.numbers.at < 6 * 3_600_000) return { needs: null, numbers: old.numbers }; } catch { /* never read yet */ }
+      if (!fresh) try { const old = JSON.parse(readFileSync(at, 'utf8')); if (old.universe === universe && old.form === 3 && Date.now() - old.numbers.at < 6 * 3_600_000) return { needs: null, numbers: old.numbers }; } catch { /* never read yet */ }
       if (!reading.has(id)) reading.set(id, (async () => {
         const sale = await this.store(id).catch(() => null), names = new Map([...(sale?.passes ?? []), ...(sale?.products ?? [])].map((x) => [String(x.id), x.name])), numbers = await readNumbers({ ask: askNumbers, universe, names, wait });
-        mkdirSync(join(dataDir, 'roblox', String(id)), { recursive: true }); writeFileSync(at, JSON.stringify({ universe, form: 2, numbers })); return numbers;
+        mkdirSync(join(dataDir, 'roblox', String(id)), { recursive: true }); writeFileSync(at, JSON.stringify({ universe, form: 3, numbers })); return numbers;
       })().finally(() => reading.delete(id)));
       try { return { needs: null, numbers: await reading.get(id)! }; } catch (e: any) { if (e.needs) return { needs: 'permission', numbers: null }; throw e; }
+    },
+    /** New players before and after an update. Without a day it is the newest update that players have had for a full day. */
+    async effect(id: number, day: number | null = null, fresh = false): Promise<UpdatePage> {
+      const { universe, place, pushed } = saved(game(id)), today = Math.floor(Date.now() / 86_400_000); if (!universe) return { needs: 'link' }; if (!key) return { needs: 'key' }; if (day !== null && !(Number.isInteger(day) && day <= today && day > today - 1000)) throw new Error('Choose a day that has passed');
+      let listed = true; const list = await hourly(`updates ${id} ${place}`, fresh, () => updates(id)).catch((): Update[] => { listed = false; return pushed ? [{ day: Math.floor(pushed.at / 86_400_000), at: pushed.at, times: 1 }] : []; });
+      const of = day ?? (list.find((u) => u.day < today - 1) ?? list[0])?.day ?? null; if (of === null) return { needs: null, updates: list, listed, day: null, effect: null };
+      try { return { needs: null, updates: list, listed, day: of, effect: await hourly(`effect ${id} ${universe} ${of} ${today}`, fresh, () => compareUpdate({ ask: askNumbers, universe, day: of, updates: list, wait })) }; } catch (e: any) { if (e.needs) return { needs: 'permission' }; throw e; }
     },
     /** The owner's own number on Roblox, or 0. */
     async me(): Promise<number> { if (key && !owner) await this.use(key, true); return Number(owner) || 0; },

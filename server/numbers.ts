@@ -16,6 +16,7 @@ export interface Numbers {
 }
 export const DAYS = 56, HALF = 28;
 const DAY = 86_400_000, mean = (l: number[]) => l.length ? l.reduce((a, b) => a + b, 0) / l.length : null, whole = (n: number) => Math.round(n).toLocaleString('en-US'), pct = (n: number) => `${n >= 0.1 || n === 0 ? Math.round(n * 100) : Math.round(n * 1000) / 10}%`;
+const stamp = (d: number) => new Date(d * DAY).toISOString().replace('.000', '');
 type Row = { breakdowns?: { dimension: string; value: string; displayValue?: string }[]; dataPoints?: { time: string; value: number }[] };
 export type Ask = (path: string, body?: object) => Promise<any>;
 
@@ -27,14 +28,31 @@ async function query(ask: Ask, universe: number, kind: 'metrics' | 'dimension-va
   }
   if (v.error) throw new Error(String(v.error.message ?? 'Roblox did not say why').slice(0, 300)); return Array.isArray(v.response?.values) ? v.response.values : [];
 }
-/** "0-1", "5", "<1 min", "60+": where a time bucket starts, in minutes. */
-export function startOf(label: string): number | null { const m = /\d+(\.\d+)?/.exec(label); if (!m) return null; if (/^\s*</.test(label)) return 0; return Number(m[0]) / (/\d\s*s(ec|\b)/i.test(label) ? 60 : 1); }
+/** How many new players were still there after so many seconds of their first visit. Roblox calls it TotalSessionsEndedInBucket, but what it sends is this: everybody at "0", then fewer every 30 seconds, up to "1800". Empty when it ever sends something else. */
+export function stillThere(rows: Row[]): { after: number; n: number }[] {
+  const l = rows.map((r) => ({ after: Number(r.breakdowns?.[0]?.value || NaN), n: r.dataPoints?.[0]?.value ?? 0 })).sort((x, y) => x.after - y.after);
+  return l.length > 1 && l[0].after === 0 && l[0].n > 0 && l.every((x, i) => Number.isFinite(x.after) && (!i || x.n <= l[i - 1].n)) ? l : [];
+}
+const there = (l: { after: number; n: number }[], minutes: number) => l.findLast((x) => x.after <= minutes * 60)!.n;
+/** The same as which part of the new players left in which minutes. */
+function leavingOf(rows: Row[]): Numbers['leaving'] {
+  const l = stillThere(rows); if (!l.length) return [];
+  const cuts = [0, 1, 3, 5, 10, 20, 30].filter((m) => m * 60 <= l.at(-1)!.after);
+  return cuts.map((minute, i) => { const next = cuts[i + 1]; return { label: next === undefined ? `Over ${minute}` : minute ? `${minute} to ${next}` : `Under ${next}`, minute, share: (there(l, minute) - (next === undefined ? 0 : there(l, next))) / l[0].n }; });
+}
+const nameOf = (r: Row) => r.breakdowns?.[0]?.displayValue || r.breakdowns?.[0]?.value || '';
+/** Roblox has no name for the funnel of LogOnboardingFunnelStepEvent and sends its own code word instead. */
+const ONBOARDING = 'FUNNEL_TYPE_ONBOARDING', funnelName = (sent: string) => sent === ONBOARDING ? "New players' first steps" : sent;
+/** Who got to each step of one funnel, by the day they began it. from and to are days, without the last one. */
+const stepsOf = async (ask: Ask, universe: number, funnel: string, from: number, to: number, wait: number) => (await query(ask, universe, 'metrics', { metric: 'FunnelUserTotalCount', granularity: 'None', startTime: stamp(from), endTime: stamp(to), breakdown: ['FunnelStep'], filter: [{ dimension: 'FunnelName', values: [funnel], operation: 'In' }] }, wait) as Row[])
+  .map((r) => ({ at: Number(r.breakdowns?.[0]?.value) || 0, label: nameOf(r), players: r.dataPoints?.[0]?.value ?? 0 })).sort((a, b) => a.at - b.at).slice(0, 30);
+const funnelsOf = async (ask: Ask, universe: number, from: number, to: number, wait: number): Promise<{ value: string; name: string }[]> => ((await query(ask, universe, 'dimension-values', { metric: 'FunnelUserTotalCount', dimensions: ['FunnelName'], startTime: stamp(from), endTime: stamp(to) }, wait)).find((x) => x.dimension === 'FunnelName')?.values ?? []).slice(0, 4).map((f: any) => ({ value: f.value, name: funnelName(String(f.displayValue || f.value)) }));
 
 export async function readNumbers({ ask, universe, names = new Map(), now = Date.now(), wait = 1000 }: { ask: Ask; universe: number; /** Names of passes and products by their ID. */ names?: Map<string, string>; now?: number; wait?: number }): Promise<Numbers> {
-  const to = Math.floor(now / DAY), from = to - DAYS, iso = (d: number) => new Date(d * DAY).toISOString().replace('.000', ''), missing: string[] = [];
+  const to = Math.floor(now / DAY), from = to - DAYS, iso = stamp, missing: string[] = [];
   const get = (metric: string, more: object = {}, start = from) => query(ask, universe, 'metrics', { metric, granularity: 'OneDay', startTime: iso(start), endTime: iso(to), ...more }, wait) as Promise<Row[]>, last = { granularity: 'None' };
   const daily = (rows: Row[]) => { const out: (number | null)[] = Array(DAYS).fill(null); for (const p of rows[0]?.dataPoints ?? []) { const i = Math.floor(Date.parse(p.time) / DAY) - from; if (i >= 0 && i < DAYS && Number.isFinite(p.value)) out[i] = p.value; } return out; };
-  const total = (r: Row) => r.dataPoints?.[0]?.value ?? 0, name = (r: Row) => r.breakdowns?.[0]?.displayValue || r.breakdowns?.[0]?.value || '';
+  const total = (r: Row) => r.dataPoints?.[0]?.value ?? 0, name = nameOf;
   // The first one alone: when the key may not read numbers, that is said once and nothing else is asked.
   const players = daily(await get('DailyActiveUsers'));
   // Roblox counts the newest days last. Until then they can say 0.
@@ -44,8 +62,7 @@ export async function readNumbers({ ask, universe, names = new Map(), now = Date
   add('robux', 'what the game earns', () => get('DailyRevenue')); add('buyers', 'how many buy', () => get('PayingUsers')); add('cvr', '', () => get('PayingUsersCVR')); add('leaving', 'when new players leave', () => get('TotalSessionsEndedInBucket', { ...last, breakdown: ['SessionTimeBucket'] }, to - HALF));
   add('seen', 'how many people see the game', () => get('UniqueUsersWithImpressions', last, to - HALF)); add('played', 'how many people see the game', () => get('UniqueUsersWithPlaySessions', last, to - HALF)); add('visits', 'crashes', () => get('Visits', last, to - 27)); add('crashes', 'crashes', () => get('ClientCrashCount', {}, to - 27)); add('sells', 'what sells', () => get('ItemMonetizationRevenue', { ...last, breakdown: ['ProductKey'], limit: 8 }, to - HALF));
   add('funnels', 'the steps the game reports', async () => {
-    const found = (await query(ask, universe, 'dimension-values', { metric: 'FunnelUserTotalCount', dimensions: ['FunnelName'], startTime: iso(to - HALF), endTime: iso(to) }, wait)).find((x) => x.dimension === 'FunnelName')?.values ?? [], out: Numbers['funnels'] = [];
-    for (const f of found.slice(0, 4)) { const rows = await get('FunnelUserTotalCount', { ...last, breakdown: ['FunnelStep'], filter: [{ dimension: 'FunnelName', values: [f.value], operation: 'In' }] }, to - HALF); out.push({ name: funnelName(String(f.displayValue || f.value)), steps: rows.map((r) => ({ at: Number(r.breakdowns?.[0]?.value) || 0, label: name(r), players: total(r) })).sort((a, b) => a.at - b.at).slice(0, 30).map(({ label, players: n }) => ({ label, players: n })) }); } return out;
+    const out: Numbers['funnels'] = []; for (const f of await funnelsOf(ask, universe, to - HALF, to, wait)) out.push({ name: f.name, steps: (await stepsOf(ask, universe, f.value, to - HALF, to, wait)).map(({ label, players: n }) => ({ label, players: n })) }); return out;
   });
   const named = async (metric: string, dimension: string) => (await query(ask, universe, 'dimension-values', { metric, dimensions: [dimension], startTime: iso(to - HALF), endTime: iso(to) }, wait)).find((x) => x.dimension === dimension)?.values ?? [], only = (dimension: string, value: string) => ({ filter: [{ dimension, values: [value], operation: 'In' }] });
   add('money', "the game's own money", async () => {
@@ -68,16 +85,40 @@ export async function readNumbers({ ask, universe, names = new Map(), now = Date
   // Days before the game had any players say nothing about it.
   const start = players.findIndex((x) => !!x), alive = <T,>(l: (T | null)[]) => l.map((x, i) => start < 0 || i < start ? null : x), line = (id: LineId, days: (number | null)[], by: (number | null)[] = ones): Line => { const d = alive(days), enough = d.slice(0, HALF).filter((x) => x !== null).length >= 7; return { id, days: d, now: weighed(d, by, HALF, DAYS), before: enough ? weighed(d, by, 0, HALF) : null }; };
   const lines = [line('players', players), line('new', newOnes), line('d1', share(d1, 1), newOnes), line('d7', share(d7, 7), newOnes), line('minutes', daily(results.minutes ?? []), players), line('robux', daily(results.robux ?? [])), line('buyers', players.map((p, i) => p && results.buyers ? (buyers[i] ?? 0) / p : null), players)].filter((l) => l.days.some((x) => x !== null));
-  const ended = ((results.leaving ?? []) as Row[]).flatMap((r) => { const minute = startOf(name(r)); return minute === null ? [] : [{ label: name(r), minute, n: total(r) }]; }).sort((a, b) => a.minute - b.minute), all = ended.reduce((s, x) => s + x.n, 0), sum = (rows?: Row[]) => (rows?.[0]?.dataPoints ?? []).reduce((s, p) => s + (p.value || 0), 0);
+  const sum = (rows?: Row[]) => (rows?.[0]?.dataPoints ?? []).reduce((s, p) => s + (p.value || 0), 0);
   const n: Numbers = {
-    at: now, from, lines, leaving: all ? ended.map((x) => ({ label: x.label, minute: x.minute, share: x.n / all })) : [], funnels: (results.funnels ?? []).filter((f: any) => f.steps.length > 1), money: results.money ?? [], events: results.events ?? [], sells: ((results.sells ?? []) as Row[]).flatMap((r) => { const raw = name(r), id = /\d{4,}/.exec(r.breakdowns?.[0]?.value ?? '')?.[0], robux = total(r); return robux > 0 ? [{ name: (id && names.get(id)) || raw || 'Unnamed', robux }] : []; }).sort((a, b) => b.robux - a.robux),
+    at: now, from, lines, leaving: leavingOf(results.leaving ?? []), funnels: (results.funnels ?? []).filter((f: any) => f.steps.length > 1), money: results.money ?? [], events: results.events ?? [], sells: ((results.sells ?? []) as Row[]).flatMap((r) => { const raw = name(r), id = /\d{4,}/.exec(r.breakdowns?.[0]?.value ?? '')?.[0], robux = total(r); return robux > 0 ? [{ name: (id && names.get(id)) || raw || 'Unnamed', robux }] : []; }).sort((a, b) => b.robux - a.robux),
     page: sum(results.seen) > 0 ? { seen: sum(results.seen), played: sum(results.played) } : null, crashes: sum(results.visits) > 0 && results.crashes ? { count: sum(results.crashes), visits: sum(results.visits) } : null, newPlayers: newOnes.slice(HALF).reduce<number>((s, x) => s + (x ?? 0), 0), few: false, fix: [], missing,
   };
   return { ...n, ...advice(n, names.size > 0 || n.sells.length > 0 || lines.some((l) => l.id === 'robux' && !!l.now)) };
 }
 
-/** Roblox has no name for the funnel of LogOnboardingFunnelStepEvent and sends its own code word instead. */
-const funnelName = (sent: string) => sent === 'FUNNEL_TYPE_ONBOARDING' ? "New players' first steps" : sent;
+/** A day on which players got a new version. at: the last one of that day. Days are counted like Roblox does, in UTC since 1970. */
+export interface Update { day: number; at: number; times: number }
+export interface Reached { players: number; share: number }
+/** Something new players get to, in order, before and after an update. null: nobody got there, or the game did not report it then. */
+export interface Compared { name: string; joined: [before: number, after: number]; /** Enough players on both sides to say anything. */ enough: boolean; steps: { label: string; before: Reached | null; after: Reached | null; /** same: what there is can be chance. */ change: 'better' | 'worse' | 'same' | null }[]; /** Where it clearly changed most: which part of those at the step before went on. */ most: { from: string; label: string; before: number; after: number } | null }
+export interface Effect { /** The first day before and after, and how many days each side has. */ before: number; after: number; days: number; /** Days of other updates in that time. */ others: number[]; groups: Compared[] }
+const LONGEST = 14, FEW = 30;
+/** How far apart two shares are, in standard errors. Beyond 2.6 chance explains it about once in a hundred times. */
+const apart = (a: number, of: number, b: number, from: number) => { const p = (a + b) / (of + from), e = Math.sqrt(p * (1 - p) * (1 / of + 1 / from)); return of && from && e > 0 ? (b / from - a / of) / e : 0; }, CLEAR = 2.6;
+function side(name: string, a: { label: string; players: number }[], b: { label: string; players: number }[]): Compared {
+  const joined: [number, number] = [a[0]?.players ?? 0, b[0]?.players ?? 0], enough = joined[0] >= FEW && joined[1] >= FEW, labels = [...b.map((x) => x.label), ...a.filter((x) => !b.some((y) => y.label === x.label)).map((x) => x.label)];
+  const of = (l: typeof a, label: string): Reached | null => { const x = l.find((y) => y.label === label); return x ? { players: x.players, share: l[0].players ? x.players / l[0].players : 0 } : null; };
+  const steps = labels.map((label, i) => { const before = of(a, label), after = of(b, label), z = before && after ? apart(before.players, joined[0], after.players, joined[1]) : 0; return { label, before, after, change: !enough || !i || !before || !after ? null : z >= CLEAR ? 'better' as const : z <= -CLEAR ? 'worse' as const : 'same' as const }; });
+  let most: Compared['most'] = null, top = CLEAR;
+  if (enough) for (let i = 1; i < steps.length; i++) { const p = steps[i - 1], s = steps[i]; if (!p.before || !p.after || !s.before || !s.after || p.before.players < FEW || p.after.players < FEW || s.before.players > p.before.players || s.after.players > p.after.players) continue; const z = Math.abs(apart(s.before.players, p.before.players, s.after.players, p.after.players)); if (z >= top) { top = z; most = { from: p.label, label: s.label, before: s.before.players / p.before.players, after: s.after.players / p.after.players }; } }
+  return { name, joined, enough, steps, most };
+}
+/** What new players did in the days before an update and in as many days after it. The day itself has both versions, and today is not over, so neither counts. null: no full day since. */
+export async function compareUpdate({ ask, universe, day, updates, now = Date.now(), wait = 1000 }: { ask: Ask; universe: number; day: number; updates: Update[]; now?: number; wait?: number }): Promise<Effect | null> {
+  const days = Math.min(LONGEST, Math.floor(now / DAY) - day - 1); if (days < 1) return null; const before = day - days, after = day + 1, end = after + days;
+  const visits = (from: number) => query(ask, universe, 'metrics', { metric: 'TotalSessionsEndedInBucket', granularity: 'None', startTime: stamp(from), endTime: stamp(from + days), breakdown: ['SessionTimeBucket'] }, wait).then(stillThere);
+  const [funnels, a, b] = await Promise.all([funnelsOf(ask, universe, before, end, wait), visits(before), visits(after)]), groups: Compared[] = [];
+  for (const f of funnels.sort((x, y) => Number(y.value === ONBOARDING) - Number(x.value === ONBOARDING))) { const [x, y] = await Promise.all([before, after].map((from) => stepsOf(ask, universe, f.value, from, from + days, wait))); if (x.length > 1 || y.length > 1) groups.push(side(f.name, x, y)); }
+  const stays = (l: typeof a) => l.length ? [0, 1, 5, 10, 20].map((m) => ({ label: m ? `Still there after ${m} minute${m > 1 ? 's' : ''}` : 'Joined for the first time', players: there(l, m) })) : []; if (a.length || b.length) groups.push(side('Their first visit', stays(a), stays(b)));
+  return { before, after, days, others: updates.map((u) => u.day).filter((d) => d !== day && d >= before && d < end).sort((x, y) => x - y), groups };
+}
 
 /** What is worth fixing, in the order players meet it: whoever leaves early never gets to the rest. */
 export function advice(n: Numbers, sellsSomething: boolean): { few: boolean; fix: Fix[] } {

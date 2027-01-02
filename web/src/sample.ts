@@ -6,8 +6,8 @@ import type { FriendGames } from '../../server/friendcopy.ts';
 import type { FriendsInfo } from '../../server/friends.ts';
 import type { TalkPage } from '../../server/friendtalk.ts';
 import type { NotesPage } from '../../server/notes.ts';
-import type { Line, LineId } from '../../server/numbers.ts';
-import type { NumbersPage } from '../../server/roblox.ts';
+import type { Compared, Line, LineId } from '../../server/numbers.ts';
+import type { NumbersPage, UpdatePage } from '../../server/roblox.ts';
 import type { HeardSound } from '../../server/sounds.ts';
 import { realApi, type History, type TrendGame, type Trends, type AgentEvent, type Example, type Game, type GameItem, type LiveTask, type Reminder, type Review, type ReviewFile, type RobloxPage, type SavedModel, type State, type Store, type Style, type Usage, type UsageRow, type TokenRow, type TokenUse, type CreditInfo } from './api.ts';
 import bench from '../sample/bench.webp';
@@ -84,6 +84,12 @@ export function example(): Example {
   };
   const sale = (id: number, name: string, price: number, about: string) => ({ id, name, about, price, onSale: true, icon: null, varies: false }), store: Store = { passes: [sale(1, 'Golden truck', 399, 'A shiny truck that earns 10% more.')], products: [sale(2, '500 coins', 49, 'Coins for the shop.')], needs: false, can: { pass: true, product: true }, problems: [] };
   const today = Math.floor(now / DAY), line = (id: LineId, start: number, end: number, sway: number): Line => { const days = Array.from({ length: 56 }, (_, i) => start + (end - start) * i / 55 + Math.sin(i * 2 * Math.PI / 7) * sway), mean = (l: number[]) => l.reduce((a, b) => a + b, 0) / l.length; return { id, days, now: mean(days.slice(28)), before: mean(days.slice(0, 28)) }; };
+  const helped = (day: number): UpdatePage => {
+    const days = Math.min(14, today - day - 1), many = (n: number) => Math.round(n * days / 14), group = (name: string, rows: [string, number, number, Compared['steps'][number]['change']][]): Compared => ({ name, joined: [many(rows[0][1]), many(rows[0][2])], enough: true, most: null, steps: rows.map(([label, a, b, change]) => ({ label, before: { players: many(a), share: a / rows[0][1] }, after: { players: many(b), share: b / rows[0][2] }, change })) });
+    return { needs: null, listed: true, day, updates: [[2, 1], [9, 2], [23, 1]].map(([back, times]) => ({ day: today - back, at: (today - back) * DAY + 17 * 3_600_000, times })), effect: days < 1 ? null : { before: day - days, after: day + 1, days, others: [], groups: [
+      { ...group('First steps', [['Joined', 3400, 3600, null], ['Opened the truck', 2820, 3020, 'same'], ['Cooked a burger', 1790, 2410, 'better'], ['Served a customer', 1620, 2190, 'better'], ['Bought something', 710, 930, 'better']]), most: { from: 'Opened the truck', label: 'Cooked a burger', before: 1790 / 2820, after: 2410 / 3020 } },
+      group('Their first visit', [['Joined for the first time', 3380, 3590, null], ['Still there after 1 minute', 2970, 3190, 'same'], ['Still there after 5 minutes', 1450, 1800, 'better'], ['Still there after 10 minutes', 850, 1010, 'same']])] } };
+  };
   const numbers: NumbersPage = { needs: null, numbers: {
     at: ago(5 * MIN), from: today - 56, lines: [line('players', 210, 520, 45), line('new', 130, 260, 30), line('d1', 0.14, 0.19, 0.01), line('d7', 0.03, 0.05, 0.004), line('minutes', 7, 9.5, 0.6), line('robux', 320, 1150, 140), line('buyers', 0.006, 0.011, 0.001)],
     leaving: [['Under 1', 0, 0.12], ['1 to 3', 1, 0.31], ['3 to 5', 3, 0.14], ['5 to 10', 5, 0.18], ['Over 10', 10, 0.25]].map(([label, minute, part]) => ({ label: String(label), minute: Number(minute), share: Number(part) })), funnels: [{ name: 'First steps', steps: [['Joined', 7300], ['Opened the truck', 6100], ['Cooked a burger', 4300], ['Served a customer', 3900], ['Bought something', 1700]].map(([label, players]) => ({ label: String(label), players: Number(players) })) }],
@@ -124,7 +130,7 @@ export function example(): Example {
     '/games': () => [game], '/game-icons': () => ({ [ID]: icon }), '/reminders': () => [reminder], '/trends': () => trends, '/trends/history': (query) => history(query), '/usage': () => usage, '/usage/tokens': () => tokens, '/usage/credit': () => credit, '/styles': () => ({ models: [model('table', 'Picnic table', 'A wooden table with benches and a parasol.'), model('lamp', 'Street lamp', 'Lights the sidewalk at night.')], styles: [style], studies: [] }),
     // Whether syncing is on is shown as it is. The rest is about the owner's own games.
     '/studio': async () => ({ ...await realApi<object>('/studio'), connected: [], testData: [], uploading: null, wrong: [] }),
-    '': state, '/test-players': () => players, '/library': () => items, '/roblox': () => roblox, '/roblox/store': () => store, '/roblox/restart-note': () => ({ shown: true }), '/release': () => ({ plan: null, last: null }), '/numbers': () => numbers, '/admin': () => admin, '/feedback': () => feedback, '/notes': () => notes, '/studio-edits': () => [],
+    '': state, '/test-players': () => players, '/library': () => items, '/roblox': () => roblox, '/roblox/store': () => store, '/roblox/restart-note': () => ({ shown: true }), '/release': () => ({ plan: null, last: null }), '/numbers': () => numbers, '/numbers/update': (query) => helped(Number(new URLSearchParams(query).get('day')) || today - 9), '/admin': () => admin, '/feedback': () => feedback, '/notes': () => notes, '/studio-edits': () => [],
   };
   return {
     async answer(path, body) {
