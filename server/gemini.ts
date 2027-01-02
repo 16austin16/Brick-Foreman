@@ -133,7 +133,7 @@ export async function geminiModels(exe: string, env: Env, dataDir: string): Prom
     await c.hello(); const s = await c.call('session/new', { cwd, mcpServers: [] }), all: Option[] = s.configOptions ?? [], models = all.find((x) => x.id === 'model'), list: Model[] = [];
     for (const m of models?.options ?? []) {
       const now: Option[] = (await c.call('session/set_config_option', { sessionId: s.sessionId, configId: 'model', value: m.value })).configOptions ?? [];
-      list.push({ id: m.value, name: m.name, about: m.description ?? '', efforts: (now.find((x) => x.id === 'thought_level')?.options ?? []).map((x) => x.value).filter((x) => EFFORTS.includes(x)) });
+      list.push({ id: m.value, name: side(m.value) === 'gemini' ? m.name : `${m.name} (Gemini plan)`, about: m.description ?? '', efforts: (now.find((x) => x.id === 'thought_level')?.options ?? []).map((x) => x.value).filter((x) => EFFORTS.includes(x)) });
     }
     return list;
   } finally { clearTimeout(late); c.close(); }

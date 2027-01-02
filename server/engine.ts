@@ -759,21 +759,23 @@ export class Engine extends EventEmitter {
         run: async ({ id, reason }) => { const t = mine(id); if (t.status === 'review') throw new Error('The owner is reviewing it. Leave the decision to them.'); await this.discard(t, `Cancelled by the orchestrator: ${reason}`); return 'Cancelled.'; } },
       { name: 'save_agent', description: 'Add an agent with its own speciality and model for the owner, for all their games, or change one that has this name. How many work at the same time overall stays the owner\'s setting.',
         schema: { name: z.string().max(40).describe('Short, like "Car Modeler"'), role: z.enum(['modeler', 'scripter']), makes: z.string().max(1000).describe('What it is for, and anything it must always keep to'),
-          how_many: z.number().int().min(1).max(MAX_AGENTS).describe('How many of them may work side by side'), model: z.string().describe(`One of: ${this.modelList().map((m) => m.id).join(', ')}${this.d.local ? `. Or ${ON_PC}: the free AI on the owner's own PC, only for a scripter, slower and less able` : ''}`), thinking: z.enum(['', ...EFFORTS]).default('').describe('Leave empty for the model\'s own choice'),
+          how_many: z.number().int().min(1).max(MAX_AGENTS).describe('How many of them may work side by side'), model: z.string().describe(`One of: ${this.plansList()}${this.d.local ? `. Or ${ON_PC}: the free AI on the owner's own PC, only for a scripter, slower and less able` : ''}`), thinking: z.enum(['', ...EFFORTS]).default('').describe('Leave empty for the model\'s own choice'),
+          plan: z.enum(PROVIDERS).optional().describe('Whose plan pays for it: claude, codex (ChatGPT) or gemini. Needed for a model that two plans have, such as a Claude model that the Gemini plan has too. Ask the owner when they did not say which'),
           never_switch: z.boolean().optional().describe('True when the owner wants it to wait until its own plan is back instead of going on with their other AI account when the usage runs out. Leave out to keep what is set'),
           plays_blind: z.boolean().optional().describe('True for an agent that plays the game as a made-up person and keeps a diary, for a scripter. It sees only the screen: no files, no settled rules, no other tasks, no chat, and not what you write under makes. Leave out to keep what is set') },
-        run: ({ name, role, makes, how_many, model, thinking, never_switch, plays_blind }) => {
+        run: ({ name, role, makes, how_many, model, thinking, plan, never_switch, plays_blind }) => {
           if (this.d.local && model.trim().toLowerCase() === ON_PC) {
             if (plays_blind) throw new Error('The AI on this PC cannot play the game. Choose another model.');
             if (!this.settings.get().local.on || !this.d.local.can()) throw new Error('The AI on this PC is not set up or not turned on. Only the owner can do that: on the Agents page, under "AI on this PC".');
             const old = this.settings.get().crew.find((k) => k.name.toLowerCase() === name.trim().toLowerCase()), k = this.saveKind({ ...this.settings.get().ai.scripter, id: old?.id, name, role, about: makes, count: Math.min(how_many, 2), pc: true });
             return `${old ? 'Changed' : 'Added'}. It runs on ${this.d.local.name()} on this PC. Use "${k.id}" as agent in create_task.`;
           }
-          const m = this.modelList().find((x) => x.id === model || x.name.toLowerCase() === model.toLowerCase()); if (!m) throw new Error(`"${model}" is not available. There are: ${this.modelList().map((x) => x.id).join(', ')}.`);
+          const old = this.settings.get().crew.find((k) => k.name.toLowerCase() === name.trim().toLowerCase()), want = model.trim().toLowerCase(), named = this.modelList().filter((x) => x.id.toLowerCase() === want || x.name.toLowerCase() === want), fit = plan ? named.filter((x) => x.provider === plan) : named;
+          if (!fit.length) throw new Error(`"${model}" is not available${plan && named.length ? ` on the ${PLAN[plan as Provider]} plan` : ''}. There are: ${this.plansList()}.`);
+          const m = fit.length === 1 ? fit[0] : fit.find((x) => old && !old.pc && x.provider === old.provider && x.id === old.model); if (!m) throw new Error(`${fit.map((x) => `The ${PLAN[x.provider]} plan`).join(' and ').replace(/ and The/g, ' and the')} both have ${model}. Say with plan which one pays: ${fit.map((x) => x.provider).join(' or ')}. Ask the owner when they did not say.`);
           if (thinking && m.efforts.length && !m.efforts.includes(thinking)) throw new Error(`${m.name} can think: ${m.efforts.join(', ')}.`);
-          const old = this.settings.get().crew.find((k) => k.name.toLowerCase() === name.trim().toLowerCase());
           const k = this.saveKind({ id: old?.id, name, role, about: makes, count: how_many, provider: m.provider, model: m.id, effort: thinking, stay: never_switch ?? old?.stay, blind: plays_blind ?? old?.blind });
-          return `${old ? 'Changed' : 'Added'}. Use "${k.id}" as agent in create_task.`;
+          return `${old ? 'Changed' : 'Added'}. It runs on ${m.name}, on the owner's ${PLAN[m.provider]} plan. Use "${k.id}" as agent in create_task.`;
         } },
       { name: 'remove_agent', description: 'Take away an agent the owner added, for all their games. Only when the owner asks for it. The plain scripter and modeler always stay.', schema: { agent: z.string().max(60).describe('Its id or name') },
         run: ({ agent }) => {
@@ -908,6 +910,8 @@ export class Engine extends EventEmitter {
     ];
   }
   private modelList() { return Object.entries(this.d.models?.() ?? {}).flatMap(([provider, l]) => l.filter((m) => m.id).map((m) => ({ ...m, provider: provider as Provider }))); }
+  /** The models by whose plan pays for them. */
+  private plansList() { const all = this.modelList(); return PROVIDERS.flatMap((p) => { const l = all.filter((m) => m.provider === p); return l.length ? [`on the ${PLAN[p]} plan (${p}): ${l.map((m) => m.id).join(', ')}`] : []; }).join('; '); }
   /** How often each agent went on by itself after using up the steps of a run. Then the owner decides. */
   private more = new Map<number, number>();
   /** Agents that wait for a teammate's answer, and for whom: a task, or the orchestrator (0). */

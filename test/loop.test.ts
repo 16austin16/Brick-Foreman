@@ -844,6 +844,15 @@ test('every agent with nothing to do is listed, and one that works or waits for 
   assert.deepEqual(names(), ['Modeler', 'Car coder', 'Reviewer'], 'one Car coder works in another game, one waits for an answer'); x.engine.stop(a); x.engine.stop(b); await x.until(a, 'stopped'); await x.until(b, 'stopped'); assert.deepEqual(names(), ['Scripter', 'Modeler', 'Car coder', 'Car coder', 'Reviewer']);
 });
 
+test('a model that two plans have is only taken from the plan that was named', async () => {
+  const x = setup(async () => {}), d = (x.engine as any).d, game = await x.engine.createGame('Plans', undefined, 'Hi'), twin = { id: 'claude-opus-5-5', about: '', efforts: [] };
+  d.models = () => ({ claude: [{ ...twin, name: 'Opus 5.5' }], codex: [], gemini: [{ ...twin, name: 'Claude Opus 5.5 (Gemini plan)' }] });
+  const save = (a: object) => x.runs[0].tools.find((t) => t.name === 'save_agent')!.run({ name: 'Second Opus', role: 'scripter', makes: 'Code', how_many: 1, model: twin.id, thinking: '', ...a }) as Promise<string>, now = () => x.engine.settings.get().crew[0]?.provider;
+  await assert.rejects(async () => save({}), /The Claude plan and the Gemini plan both have claude-opus-5-5.*claude or gemini/); assert.equal(now(), undefined);
+  assert.match(await save({ plan: 'gemini' }), /Added. It runs on Claude Opus 5.5 \(Gemini plan\), on the owner's Gemini plan/); assert.equal(now(), 'gemini');
+  await save({ how_many: 2 }); assert.equal(now(), 'gemini', 'it stays on its plan'); await save({ plan: 'claude' }); assert.equal(now(), 'claude');
+  await save({ model: 'Claude Opus 5.5 (Gemini plan)' }); assert.equal(now(), 'gemini', 'the full name is enough'); await assert.rejects(async () => save({ plan: 'codex' }), /not available on the ChatGPT plan/);
+});
 test('own kinds of agent run on their own model, wait at their own number, and can outnumber the limit', async () => {
   const x = setup(async (o, use, stopped) => { if (/Hold/.test(o.prompt)) return stopped; write(o, `src/shared/${/Task (\d+)/.exec(o.prompt)![1]}.luau`, 'return 1\n'); await use('submit_for_review', SUB); }, { maxAgents: 3 });
   const game = await x.engine.createGame('Crew', undefined, 'Hi'), lead = async (n: string, a: any) => x.runs[0].tools.find((t) => t.name === n)!.run(a) as Promise<string>;
