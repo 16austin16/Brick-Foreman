@@ -21,6 +21,12 @@ test('what the app used of a plan is found out although other things use it too'
     const real = app * 0.05, off = Math.abs(out.own - real) / real; assert.ok(off < 0.12, `seed ${seed}: really ${real.toFixed(1)}, said ${out.own.toFixed(1)}`); assert.ok(out.own < out.percent - 5);
   }
 });
+test('a bar that moves late or jumps about a little does not pass for use elsewhere', () => {
+  const db = open(), s = openShares(db), list = (percent: number) => [{ name: 'Current 5 hours', group: 'Gemini models', percent, resets: new Date(T + 5 * 3_600_000).toISOString() }]; let own = 0, n = 0; const bar: number[] = [];
+  // One long run where a unit is 8%. The bar is two looks behind, and now and then half a percent lower than before.
+  for (let i = 1; i <= 90; i++) { n = Math.floor(i / 3) * 0.3; bar.push(n * 8); own = s.see('gemini', list(Math.max(0, (bar[i - 3] ?? 0) - (i % 5 === 0 ? 0.5 : 0))), [{ provider: 'gemini', model: 'gemini-4-neon', units: n, since: T }], T + i * MIN)[0].own!; }
+  assert.ok(own > 0.85 * bar[87], `really ${bar[87]}, said ${own}`); const w = JSON.parse(db.get<{ value: string }>(`SELECT value FROM settings WHERE key='share-rates'`)!.value).watch['gemini hours']; assert.ok(w.from <= w.last);
+});
 test('it says when it does not know yet, and leaves out what the API key paid', () => {
   const db = open(), s = openShares(db); run(db, 'claude', 'claude-opus-5-6', 50, T + MIN, 0, { key: 1 });
   assert.equal(s.see('claude', week(30), [], T + 2 * MIN)[0].own, 0, 'only the key was used'); run(db, 'claude', 'claude-opus-5-6', 10, T + 3 * MIN);

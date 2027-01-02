@@ -26,14 +26,16 @@ export const units = (t: { cost: number | null; input: number; cached: number; o
 /** A run that is not written down yet. */
 export interface Live { provider: string; model: string; units: number; since: number }
 
-interface Watch { /** When this limit began. */ start: number; /** The bar where the stretch began, and where it was last. */ from: number; last: number; /** Use by model at those two moments. */ base: Record<string, number>; seen: Record<string, number> }
-interface Kept { watch: Record<string, Watch>; rates: Record<string, Record<string, number[]>> }
-/** Shorter stretches say little, because most plans only give whole percents. */ const STRETCH = 3;
+interface Watch { /** When this limit began. */ start: number; /** The bar where the stretch began, and where it was last. */ from: number; last: number; /** Use by model at those two moments. */ base: Record<string, number>; seen: Record<string, number>; /** When the app's use last grew. */ busy: number }
+/** Measured in a better way than before: what was learned the old way is left behind. */ const WAY = 2;
+interface Kept { way: number; watch: Record<string, Watch>; rates: Record<string, Record<string, number[]>> }
+/** Shorter stretches say little, because most plans only give whole percents. */ const STRETCH = { week: 3, hours: 6 };
+/** A bar can move this long after the work that moved it. */ const LATE = 180_000;
 /** The low end of what was seen, but not the very lowest: that one is often only rounding. */
 const low = (l: number[]) => [...l].sort((a, b) => a - b)[Math.floor((l.length - 1) / 4)];
 
 export function openShares(db: Db) {
-  let now: Kept = { watch: {}, rates: {} }; try { const v = JSON.parse(db.get<{ value: string }>(`SELECT value FROM settings WHERE key='share-rates'`)?.value ?? ''); if (v?.watch && v?.rates) now = v; } catch { /* nothing yet */ }
+  let now: Kept = { way: WAY, watch: {}, rates: {} }; try { const v = JSON.parse(db.get<{ value: string }>(`SELECT value FROM settings WHERE key='share-rates'`)?.value ?? ''); if (v?.way === WAY && v.watch && v.rates) now = v; } catch { /* nothing yet */ }
   const keep = () => db.run('INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', 'share-rates', JSON.stringify(now));
   /** What the app used of an allowance since then, by model. What the API key paid for is not the plan's. Of a run that was under way, only the part after that. */
   const used = (a: Allowance, start: number, live: Live[], at: number) => {
@@ -50,11 +52,12 @@ export function openShares(db: Db) {
         const span = spanOf(x), end = x.resets ? Date.parse(x.resets) : NaN; if (!span || Number.isNaN(end)) return span && x.percent < 0.5 ? { ...x, own: 0 } : x;
         const a = allowance(provider, x.group), key = `${a} ${span.kind}`, start = end - span.ms, use = used(a, start, live, at), rates = now.rates[key] ??= {}, w = now.watch[key];
         const since = (from: Record<string, number>) => Object.entries(use).map(([m, n]) => [m, n - (from[m] ?? 0)] as const).filter(([, n]) => n > 1e-6);
-        if (!w || Math.abs(w.start - start) > 600_000 || x.percent < w.last - 1) now.watch[key] = { start, from: x.percent, last: x.percent, base: use, seen: use };
+        if (!w || Math.abs(w.start - start) > 600_000 || x.percent < w.last - 1) now.watch[key] = { start, from: x.percent, last: x.percent, base: use, seen: use, busy: at };
         else {
-          if (!since(w.seen).length) w.from += Math.max(0, x.percent - w.last); // the app did nothing: that was something else
+          // The app did nothing for a while, so that was something else. Steps back of a bar that is not steady count either way.
+          if (since(w.seen).length || live.some((r) => allowance(r.provider, r.model) === a)) w.busy = at; if (x.percent < w.last || at - w.busy > LATE) w.from += x.percent - w.last;
           w.last = x.percent; w.seen = use; const moved = x.percent - w.from, did = since(w.base), all = did.reduce((n, [, u]) => n + u, 0), most = did.sort((p, q) => q[1] - p[1])[0];
-          if (moved >= STRETCH) { if (most && most[1] >= 0.8 * all) rates[most[0]] = [...rates[most[0]] ?? [], moved / all].slice(-12); Object.assign(w, { from: x.percent, base: use }); }
+          if (moved >= STRETCH[span.kind] && x.percent < 99.5) { if (most && most[1] >= 0.8 * all) rates[most[0]] = [...rates[most[0]] ?? [], moved / all].slice(-12); Object.assign(w, { from: x.percent, base: use }); }
         }
         const known = Object.values(rates).map(low), any = known.sort((p, q) => p - q)[Math.floor((known.length - 1) / 2)]; let own: number | null = 0;
         for (const [m, n] of Object.entries(use)) { const r = rates[m] ? low(rates[m]) : any; own = r === undefined || own === null ? null : own + r * n; }

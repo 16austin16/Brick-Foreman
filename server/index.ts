@@ -197,9 +197,9 @@ const limits: Partial<Record<Provider, { at: number; answer: Promise<PlanLimit[]
 /** Asked at most once a minute, however often the page looks. An empty list: this account has no plan limits. */
 function planLimits(who: Provider) {
   if (accounts[who].info().state !== 'in' || (who === 'claude' && accounts.claude.info().payPerUse)) return null;
-  const old = limits[who], l = old && Date.now() - old.at < 60_000 ? old : limits[who] = { at: Date.now(), answer: who === 'claude' ? claudeLimits(() => accounts.claude.program()) : who === 'codex' ? codexLimits(codexProgram(cfg.dataDir)!, codexEnv(cfg.dataDir)) : geminiLimits(geminiProgram(cfg.dataDir)!, geminiEnv()) };
+  const old = limits[who], l = old && Date.now() - old.at < 60_000 ? old : limits[who] = { at: Date.now(), answer: (who === 'claude' ? claudeLimits(() => accounts.claude.program()) : who === 'codex' ? codexLimits(codexProgram(cfg.dataDir)!, codexEnv(cfg.dataDir)) : geminiLimits(geminiProgram(cfg.dataDir)!, geminiEnv())).then((list: PlanLimit[] | null) => list?.length ? engine.ownPart(who, list) : list) }; // measured once for each answer, at the moment it came
   if (l !== old) l.answer.catch(() => { if (limits[who] === l) delete limits[who]; });
-  return l.answer.then(async (list) => ({ at: l.at, list: list?.length ? await engine.ownPart(who, list) : [] }), () => { throw new UserError(`${PROVIDER_NAMES[who]} did not say how much of your plan is left. Try again in a moment.`); });
+  return l.answer.then((list) => ({ at: l.at, list: list ?? [] }), () => { throw new UserError(`${PROVIDER_NAMES[who]} did not say how much of your plan is left. Try again in a moment.`); });
 }
 /** The same for the phone. It does not wait long: a plan that has not answered yet comes with the next question. */
 async function plansForPhone() { return { paid: accounts.claude.info().state === 'in' && !!accounts.claude.info().payPerUse, list: (await Promise.all(PROVIDERS.map(async (who) => {

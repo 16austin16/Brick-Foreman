@@ -8,7 +8,7 @@ import { counter, dayOf, split, tips, tokens, type TokenRow } from '../server/to
 import { record } from '../server/usage.ts';
 
 const dir = mkdtempSync(join(tmpdir(), 'rgm-tokens-')); after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
-const T = Date.now(), at = (min: number) => new Date(T - 3 * 3_600_000 + min * 60_000).toISOString();
+const T = Date.now(), NOON = new Date(T - 86_400_000).setHours(12, 0, 0, 0), at = (min: number) => new Date(NOON + min * 60_000).toISOString(); // never over midnight, which would make two days of it
 const says = (id: string, min: number, kept: number, stored: number, out: number, content: object[] = []) => JSON.stringify({ type: 'assistant', timestamp: at(min), message: { id, content, usage: { input_tokens: 0, cache_read_input_tokens: kept, cache_creation_input_tokens: stored, output_tokens: out } } });
 const uses = (id: string, name: string, input: object = {}) => ({ type: 'tool_use', id, name, input }), got = (id: string, content: unknown) => JSON.stringify({ type: 'user', timestamp: at(0), message: { content: [{ type: 'tool_result', tool_use_id: id, content }] } });
 const picture = { type: 'image', source: { type: 'base64', data: 'A'.repeat(5000) } };
