@@ -34,7 +34,7 @@ export const USED_UP = /(?:hit|reached) your [\w ,-]{0,40}limit|usage limit (?:h
 /** Nothing is left on the API key. */
 export const EMPTY = /credit balance (?:is )?too low/i, OVER_BUDGET = 'Reached the amount set for the API key.';
 export const GONE = /no conversation found|no rollout found/i;
-export interface RunHandle { /** What the whole session has cost so far, while it runs. Null: not known. */ cost?(): Promise<number | null>; push(text: string): boolean; stop(): void; done: Promise<RunResult> }
+export interface RunHandle { /** What the whole session has cost so far, while it runs. Null: not known. */ cost?(): Promise<number | null>; /** The same in tokens, for a plan that names no price. */ used?(): Total | undefined; push(text: string): boolean; stop(): void; done: Promise<RunResult> }
 export type Runner = (o: RunOptions) => RunHandle;
 
 export const OUT_OF_STEPS = 'Reached the step limit for one run.';

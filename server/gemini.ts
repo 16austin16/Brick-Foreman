@@ -211,5 +211,5 @@ export const geminiRunner = (program: () => string | null, env: () => Env, dataD
     conn?.close(); served?.close(); await ours?.close(); await Promise.race([conn?.gone, new Promise((ok) => setTimeout(ok, 3000).unref())]);
     return { ok: !error && !stopped, stopped, error: stopped ? undefined : error, lost: !!o.resume && !stopped && GONE.test(error ?? ''), used, limit: error && !stopped && (USED_UP.test(error) || LIMIT.test(error)) ? { resets: null, only: side(o.model) } : undefined, undelivered: queue.splice(0) };
   })();
-  return { push: (t) => { if (!open) return false; queue.push(t); return true; }, stop: () => { stopped = true; open = false; halt('stopped'); }, done };
+  return { used: () => used, push: (t) => { if (!open) return false; queue.push(t); return true; }, stop: () => { stopped = true; open = false; halt('stopped'); }, done };
 };

@@ -8,7 +8,7 @@ export interface Usage { total: { cost: number; input: number; output: number; r
 /** What the AI on this PC read and wrote instead of a plan. */
 export interface Saved { tasks: number; input: number; output: number; /** In dollars, at what the owner's own Scripters cost for as many tokens on Claude. Null: none has worked yet. */ worth: number | null; /** Work that an account had to take over, so it saved nothing. */ lost: { tasks: number; tokens: number } }
 /** How full the plan is. Percentages are for the whole account, not only this app. */
-export interface PlanLimit { name: string; percent: number; resets: string | null; /** The models that share this limit, when a plan has several such allowances. */ group?: string }
+export interface PlanLimit { name: string; percent: number; resets: string | null; /** The models that share this limit, when a plan has several such allowances. */ group?: string; /** About how much of the percentage this app used itself (server/planshare.ts). Null: not known yet. */ own?: number | null }
 
 /** What came on top of what is written down already. Lower than before: the count started again. */
 export const onTop = (now: number, before: number) => now >= before ? now - before : now;

@@ -40,6 +40,7 @@ import { openRules, type Rule, type RulePlan } from './rules.ts';
 import type { Painting } from './codex.ts';
 import { agentsStopAt, atLeastXhigh, EFFORTS, MAX_AGENTS, openSettings, PROVIDER_NAMES, PROVIDERS, type Ai, type Kind, type Model, type Host, type Provider, type Settings, type Who } from './settings.ts';
 import { onTop, record, usage, type Used, type PlanLimit } from './usage.ts';
+import { allowance, openShares, spanOf, units } from './planshare.ts';
 import { LITTLE, monthOf, paidSince, type CreditInfo } from './credit.ts';
 import { slug } from './slug.ts';
 import { readPlace } from './place.ts';
@@ -87,7 +88,7 @@ export interface Deps { /** The model on this PC, for agents that write code. */
 export interface GameItem { id: string; kind: 'model' | 'style'; name: string; about: string; guide: string; pictures: string[]; roles: Role[]; careful: boolean; saved: string | null; /** Words to find a model by. */ tags?: string[]; /** Tells which model it is, whatever it is called. */ key?: string; /** The page should draw a picture of it. */ draw?: boolean }
 export interface Study { id: number; folder: string; about: string; line: string; error: string | null; style: string | null }
 /** No new runs for this account until then. `only`: just for models of this kind. */
-export interface Pause { provider: Provider; until: number; /** False: nobody said when, so this is only the next try. */ sure: boolean; only?: string; /** The owner's own stop at this percentage, not the end of the plan. */ at?: number; /** The rest of it is kept for making pictures. */ pictures?: true; /** Not a plan but the API key: at the owner's own amount when `sure`, or with nothing left on it. */ money?: true }
+export interface Pause { provider: Provider; until: number; /** False: nobody said when, so this is only the next try. */ sure: boolean; only?: string; /** The owner's own stop at this percentage, not the end of the plan. */ at?: number; /** The rest of it is kept for making pictures. */ pictures?: true; /** `at` is what this app itself may use, not how full the plan is. */ own?: true; /** Not a plan but the API key: at the owner's own amount when `sure`, or with nothing left on it. */ money?: true }
 /** Starts every note about changed rules. */
 const RULES = '[App] What is settled about the game changed.';
 const PLAN: Record<Host, string> = { claude: 'Claude', codex: 'ChatGPT', gemini: 'Gemini', local: 'the AI on this PC' };
@@ -244,19 +245,26 @@ export class Engine extends EventEmitter {
     }).catch(() => {});
   }
   // The owner's own stop, before the plan itself says no.
-  private running = new Map<object, { id: object; provider: Host; model: string; halt: () => void; /** Paid with the API key, and what it added so far. */ key: boolean; spent: number; look: () => Promise<void> }>();
+  private running = new Map<object, { id: object; provider: Host; model: string; halt: () => void; /** Paid with the API key, and what it added so far. */ key: boolean; spent: number; since: number; look: () => Promise<void> }>();
   /** No pictures before then: the ChatGPT plan reached the owner's own percentage. */ private noPaint = 0;
+  private shares?: ReturnType<typeof openShares>;
+  /** The plan as it says itself, with this app's own part of each limit. */
+  async ownPart(p: Provider, list: PlanLimit[]): Promise<PlanLimit[]> {
+    const mine = [...this.running.values()].filter((r) => r.provider === p && !r.key); await Promise.all(mine.map((r) => r.look().catch(() => {})));
+    return (this.shares ??= openShares(this.d.db)).see(p, list, mine.map((r) => ({ provider: p, model: r.model, units: r.spent, since: r.since })));
+  }
+  /** The owner gave this app a share of one of the plan's allowances. */ private shared(p: Provider, s = this.settings.get().share) { return [s[p], ...(p === 'gemini' ? [s['gemini-claude']] : [])].some((x) => x.week || x.hours); }
   private looked: Partial<Record<Provider, number>> = {}; private lookOut?: NodeJS.Timeout;
   /** Asks how full the plans in use are, at most every two minutes for each. */
   private watchPlans() {
     if (!this.running.size) { clearInterval(this.lookOut); this.lookOut = undefined; return; } if (!this.lookOut) { this.lookOut = setInterval(() => this.watchPlans(), 30_000); this.lookOut.unref(); }
-    for (const p of new Set([...this.running.values()].map((r) => r.provider))) if (p !== 'local' && (agentsStopAt(this.settings.get(), p) || this.watches()) && Date.now() - (this.looked[p] ?? 0) > 115_000) void this.weigh(p);
+    for (const p of new Set([...this.running.values()].map((r) => r.provider))) if (p !== 'local' && (agentsStopAt(this.settings.get(), p) || this.shared(p) || this.watches()) && Date.now() - (this.looked[p] ?? 0) > 115_000) void this.weigh(p);
   }
   /** The model on this PC waits for a percentage. */ private watches() { const l = this.settings.get().local; return l.on && !!l.from; }
   private async weigh(p: Provider) {
-    this.looked[p] = Date.now(); const list = await this.d.plan?.(p).catch(() => null) ?? []; if (!list.length) return; const s = this.settings.get(), at = agentsStopAt(s, p), pictures = at !== s.stopAt[p], now = Date.now(), free = (this.rest.anyway?.[p] ?? 0) > now, had = this.rest.pauses.filter((x) => x.provider === p && x.at && !x.money);
+    this.looked[p] = Date.now(); let list = await this.d.plan?.(p).catch(() => null) ?? []; if (!list.length) return; if (this.shared(p) && list.every((x) => x.own === undefined)) list = await this.ownPart(p, list); const s = this.settings.get(), at = agentsStopAt(s, p), pictures = at !== s.stopAt[p], now = Date.now(), free = (this.rest.anyway?.[p] ?? 0) > now, had = this.rest.pauses.filter((x) => x.provider === p && x.at && !x.money);
     if (p === 'codex') this.noPaint = s.stopAt.codex && !free ? Math.max(0, ...list.filter((x) => !/ only$/.test(x.name) && x.percent >= s.stopAt.codex).map((x) => x.resets ? Date.parse(x.resets) : now + SOON)) : 0;
-    this.full[p] = Math.max(0, ...list.filter((x) => !/ only$/.test(x.name) && (!x.group || side(x.group) === 'gemini')).map((x) => x.percent)); const beyond = (at: number) => list.flatMap((x): Pause[] => { const one = / only$/.test(x.name), only = one ? family(x.name) : x.group ? side(x.group) : undefined; if (x.percent < at || (one && (p === 'codex' || !only))) return []; const back = x.resets ? Date.parse(x.resets) : 0; return [{ provider: p, at, ...(pictures ? { pictures } : {}), sure: back > now, until: back > now ? back + 20_000 : now + SOON, ...(only ? { only } : {}) }]; }), over = !at || free ? [] : beyond(at);
+    this.full[p] = Math.max(0, ...list.filter((x) => !/ only$/.test(x.name) && (!x.group || side(x.group) === 'gemini')).map((x) => x.percent)); const beyond = (at: number) => list.flatMap((x): Pause[] => { const one = / only$/.test(x.name), only = one ? family(x.name) : x.group ? side(x.group) : undefined; if (x.percent < at || (one && (p === 'codex' || !only))) return []; const back = x.resets ? Date.parse(x.resets) : 0; return [{ provider: p, at, ...(pictures ? { pictures } : {}), sure: back > now, until: back > now ? back + 20_000 : now + SOON, ...(only ? { only } : {}) }]; }), parts = free ? [] : list.flatMap((x): Pause[] => { const span = spanOf(x), may = span ? s.share[allowance(p, x.group)][span.kind] : 0; if (!may || (x.own ?? 0) < may) return []; const back = x.resets ? Date.parse(x.resets) : 0; return [{ provider: p, at: may, own: true, sure: back > now, until: back > now ? back + 20_000 : now + SOON, ...(x.group ? { only: side(x.group) } : {}) }]; }), over = [...!at || free ? [] : beyond(at), ...parts];
     const close = this.watches() ? beyond(s.local.from).map(({ provider, until, sure, only }): Pause => ({ provider, until, sure, ...(only ? { only } : {}) })) : [], before = (this.rest.near ?? []).filter((x) => x.provider === p), same = (l: Pause[]) => l.map((x) => x.only ?? 'all of it' /* an empty text would look like no entry at all */).sort().join(), changed = same(before) !== same(close);
     if (changed || close.length) { this.rest.near = [...(this.rest.near ?? []).filter((x) => x.provider !== p), ...close]; this.rest.nearAt = s.local.from; this.keepRest(); } if (this.watches()) this.emit('local', {}); if (changed) queueMicrotask(() => this.tick());
     const next = over.filter((x) => !over.some((y) => y !== x && y.only === x.only && (y.until > x.until || y.until === x.until && over.indexOf(y) < over.indexOf(x)))), used = this.rest.pauses.filter((x) => !had.includes(x)); // the one that comes back last counts
@@ -269,7 +277,7 @@ export class Engine extends EventEmitter {
     if (p === 'local') return l?.local === 'off' ? 'AI on this PC was turned off' : l?.local === 'task' ? 'AI on this PC got stuck on this' : 'AI on this PC did not start';
     const x = this.rest.pauses.find((x) => x.provider === p && x.until > Date.now() && (!x.money || this.d.key?.() === 'only')), k = l?.key ?? (x?.money ? x.sure && !this.credit().empty ? 'amount' : 'empty' : null);
     if (k) return k === 'empty' ? 'API credits are used up' : this.d.key?.() === 'beside' && this.settings.get().credit.use === 'off' ? 'API key is turned off for agents' : 'API key reached the amount you set for this month';
-    return x?.pictures ? `${PLAN[p]} usage reached ${x.at}%, and you keep the rest for pictures` : x?.at ? `${PLAN[p]} usage reached the ${x.at}% you set` : `${PLAN[p]} usage is used up`; }
+    return x?.own ? `${PLAN[p]} usage reached the ${x.at}% that Brick Foreman may use` : x?.pictures ? `${PLAN[p]} usage reached ${x.at}%, and you keep the rest for pictures` : x?.at ? `${PLAN[p]} usage reached the ${x.at}% you set` : `${PLAN[p]} usage is used up`; }
   /** Ends the pauses that are over, or all of them when the owner wants to try now, and goes on with what waited. */
   wake(all = false) {
     if (all) delete this.rest.empty; // the owner's own amount for the key stays: it is changed in the settings
@@ -340,8 +348,8 @@ export class Engine extends EventEmitter {
   // ---------------------------------------------------------------- settings
   getSettings() { return this.settings.get(); }
   setSettings(p: Partial<Settings>) {
-    const pc = JSON.stringify(this.settings.get().local), key = JSON.stringify(this.settings.get().credit), limits = (x: Provider) => { const s = this.settings.get(); return `${agentsStopAt(s, x)} ${s.stopAt[x]}`; }, was = { claude: limits('claude'), codex: limits('codex'), gemini: limits('gemini') }; try { this.settings.set(p); } catch (e: any) { throw new UserError(e.message); }
-    for (const x of PROVIDERS) { if (limits(x) === was[x]) continue; if (x === 'codex') this.noPaint = 0; if (this.rest.anyway) delete this.rest.anyway[x]; if (agentsStopAt(this.settings.get(), x)) void this.weigh(x); else this.rest.pauses = this.rest.pauses.filter((y) => y.provider !== x || !y.at); this.keepRest(); }
+    const pc = JSON.stringify(this.settings.get().local), key = JSON.stringify(this.settings.get().credit), limits = (x: Provider) => { const s = this.settings.get(); return `${agentsStopAt(s, x)} ${s.stopAt[x]} ${JSON.stringify([s.share[x], x === 'gemini' && s.share['gemini-claude']])}`; }, was = { claude: limits('claude'), codex: limits('codex'), gemini: limits('gemini') }; try { this.settings.set(p); } catch (e: any) { throw new UserError(e.message); }
+    for (const x of PROVIDERS) { if (limits(x) === was[x]) continue; if (x === 'codex') this.noPaint = 0; if (this.rest.anyway) delete this.rest.anyway[x]; if (agentsStopAt(this.settings.get(), x) || this.shared(x)) void this.weigh(x); else this.rest.pauses = this.rest.pauses.filter((y) => y.provider !== x || !y.at); this.keepRest(); }
     if (JSON.stringify(this.settings.get().credit) !== key) { delete this.rest.empty; this.rest.pauses = this.rest.pauses.filter((x) => !x.money); this.keepRest(); this.keyLeft(); void this.meter(); this.emit('credit', {}); }
     if (JSON.stringify(this.settings.get().local) !== pc) { this.localDown = 0; if (!this.watches()) delete this.rest.near; this.keepRest(); if (!this.settings.get().local.on) for (const r of this.running.values()) if (r.provider === 'local') r.halt(); this.d.local?.set(); if (this.watches()) for (const x of PROVIDERS) void this.weigh(x); this.emit('local', {}); }
     this.emit('settings', {}); this.wake(); return this.settings.get();
@@ -373,19 +381,21 @@ export class Engine extends EventEmitter {
   private telling?: ReturnType<typeof telling>;
   private run(provider: Host, o: Parameters<Runner>[0]) {
     if (provider === 'local') {
-      const h = this.d.local!.runner(o), key = {}; let off = false; this.running.set(key, { id: key, provider, model: o.model, key: false, spent: 0, halt: () => { off = true; h.stop(); }, look: async () => {} }); this.watchPlans(); this.emit('local', {});
+      const h = this.d.local!.runner(o), key = {}; let off = false; this.running.set(key, { id: key, provider, model: o.model, key: false, spent: 0, since: Date.now(), halt: () => { off = true; h.stop(); }, look: async () => {} }); this.watchPlans(); this.emit('local', {});
       return { push: (t: string) => h.push(t), stop: () => { off = false; h.stop(); }, done: h.done.finally(() => { this.running.delete(key); this.emit('local', {}); }).then((x): RunResult => off && x.stopped ? { ...x, stopped: false, error: 'The AI on this PC was turned off', limit: { resets: null, local: 'off' } } : x) };
     }
     if (provider === 'claude') o = (this.telling ??= telling(this.d.db, this.d.kept))(o); // the others take new instructions at every start
     const r = provider === 'claude' ? this.d.runner : this.d[provider];
     if (!r) throw new Error(`${PLAN[provider]} is not available.`); const beside = this.onKey({ provider, model: o.model }), pays = beside || provider === 'claude' && this.d.key?.() === 'only', { left } = pays ? this.credit() : { left: null }; let halted = false, session = o.resume;
-    const h = r(pays ? { ...o, ...(beside ? { key: true } : {}), ...(left ? { budget: left } : {}), onEvent: (e) => { if (e.kind === 'session') session = e.id; o.onEvent(e); } } : o), key = {};
-    const own = { id: key, provider, model: o.model, key: pays, spent: 0, halt: () => { halted = true; h.stop(); }, look: async () => { const n = await h.cost?.(); if (n) own.spent = onTop(n, session ? this.d.db.get<{ n: number }>('SELECT TOTAL(cost) n FROM usage WHERE session=?', session)!.n : 0); } };
+    const h = r(pays ? { ...o, ...(beside ? { key: true } : {}), ...(left ? { budget: left } : {}), onEvent: (e) => { if (e.kind === 'session') session = e.id; o.onEvent(e); } } : { ...o, onEvent: (e) => { if (e.kind === 'session') session = e.id; o.onEvent(e); } }), key = {};
+    const own = { id: key, provider, model: o.model, key: pays, spent: 0, since: Date.now(), halt: () => { halted = true; h.stop(); }, look: async () => {
+      const t = h.used?.(); if (t) { const was = session ? this.d.db.get<{ input: number; cached: number; output: number }>('SELECT TOTAL(input) input, TOTAL(cached) cached, TOTAL(output) output FROM usage WHERE session=?', session)! : { input: 0, cached: 0, output: 0 }; own.spent = units({ cost: null, input: onTop(t.input, was.input), cached: onTop(t.cached, was.cached), output: onTop(t.output, was.output) }); return; }
+      const n = await h.cost?.(); if (n) own.spent = onTop(n, session ? this.d.db.get<{ n: number }>('SELECT TOTAL(cost) n FROM usage WHERE session=?', session)!.n : 0); } };
     this.running.set(key, own); this.watchPlans(); if (pays) void this.meter();
     // Stopped at the owner's percentage: it ends like one whose plan is used up, so that it goes on in the same way.
     const done = h.done.finally(() => { this.running.delete(key); }).then((x): RunResult => {
       if (pays) { const cut = halted && x.stopped, limit: Limit | undefined = cut ? { resets: null, key: 'amount' } : x.limit && { ...x.limit, key: x.limit.key ?? 'empty' }; return { ...x, ...(x.used ? { used: { ...x.used, key: true } } : {}), ...(limit ? { limit } : {}), ...(cut ? { ok: false, stopped: false, error: `Your ${this.spent(provider, limit)}` } : {}) }; }
-      const p = halted && x.stopped ? this.planPaused({ provider, model: o.model }) : undefined; return p ? { ...x, ok: false, stopped: false, error: `Your ${PLAN[provider]} usage reached the ${p.at}% you set`, limit: { resets: p.until, ...(p.only ? { only: p.only as 'opus' } : {}) } } : x; });
+      const p = halted && x.stopped ? this.planPaused({ provider, model: o.model }) : undefined; return p ? { ...x, ok: false, stopped: false, error: `Your ${PLAN[provider]} usage reached the ${p.at}% ${p.own ? 'that Brick Foreman may use' : 'you set'}`, limit: { resets: p.until, ...(p.only ? { only: p.only as 'opus' } : {}) } } : x; });
     return { push: (t: string) => h.push(t), stop: () => { halted = false; h.stop(); }, done };
   }
 
@@ -1033,7 +1043,7 @@ export class Engine extends EventEmitter {
   /** Why nothing runs with this now, and when it goes on. */
   private usageSays(p: Pause) {
     const now = Date.now(), plan = `${PLAN[p.provider]} usage${p.only && p.only !== p.provider ? ` for ${p.only[0].toUpperCase()}${p.only.slice(1)}` : ''}`, full = Math.round(this.full[p.provider] ?? 0), at = new Date(p.until), time = at.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
-    const says = p.money ? p.sure ? 'The API key reached its amount for this month' : 'The API credits are used up' : p.at ? `${(!p.only || p.only === p.provider) && full >= p.at ? `${plan} is at ${full}%` : `${plan} reached ${p.at}%`}, and ${p.pictures ? 'the rest is kept for pictures' : `agents stop at ${p.at}%`}` : `${plan} is used up`;
+    const says = p.money ? p.sure ? 'The API key reached its amount for this month' : 'The API credits are used up' : p.own ? `${plan} reached the ${p.at}% that Brick Foreman may use` : p.at ? `${(!p.only || p.only === p.provider) && full >= p.at ? `${plan} is at ${full}%` : `${plan} reached ${p.at}%`}, and ${p.pictures ? 'the rest is kept for pictures' : `agents stop at ${p.at}%`}` : `${plan} is used up`;
     return `${says}. ${p.sure ? 'Goes on' : 'Tries again'} ${at.toDateString() === new Date(now).toDateString() ? '' : `${p.until - now < 6 * 86_400_000 ? at.toLocaleDateString('en-US', { weekday: 'long' }) : at.toLocaleDateString('en-US', { month: 'long', day: 'numeric' })} `}at ${time}`;
   }
   /** What each task in the line waits for, for its card and the orchestrator. Follows the same steps as startable(). */

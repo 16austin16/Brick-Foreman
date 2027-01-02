@@ -289,6 +289,13 @@ test('at the percentage the owner set, work stops where it is, waits, and goes o
   // One kind of model only, and off again.
   name = 'This week, Opus only'; x.engine.setSettings({ stopAt: { claude: 60 } as any }); await wait(() => e.rest.pauses[0]?.only === 'opus'); assert.ok(!e.paused({ provider: 'claude', model: 'claude-sonnet-5-6' })); x.engine.setSettings({ stopAt: { claude: 0 } as any }); assert.deepEqual(e.rest.pauses, []);
 });
+test('with a share of its own, the app stops at what it used itself', async () => {
+  const x = setup(async () => {}, { maxAgents: 1 }), d = (x.engine as any).d, e = x.engine as any, reset = new Date(Date.now() + 3 * 86_400_000).toISOString(); let full = 30; d.plan = async () => [{ name: 'This week', percent: full, resets: reset }, { name: 'This week, Opus only', percent: 99, resets: reset }];
+  const use = (cost: number) => x.db.run(`INSERT INTO usage(provider, model, cost, ms, created) VALUES('claude','claude-opus-5-6',?,0,?)`, cost, Date.now()), held = () => e.paused({ provider: 'claude', model: 'claude-sonnet-5-6' });
+  assert.throws(() => x.engine.setSettings({ share: { claude: { week: 101 } } as any }), /percentage/); x.engine.setSettings({ share: { claude: { week: 40 } } as any }); assert.deepEqual(x.engine.settings.get().share.claude, { week: 40, hours: 0 }); assert.equal(x.engine.settings.get().share.codex.week, 0);
+  await e.weigh('claude'); use(10); full = 40; await e.weigh('claude'); assert.ok(!held(), 'it used 10 itself'); full = 65; await e.weigh('claude'); assert.ok(!held(), 'the other 25 were something else');
+  use(31); full = 96; await e.weigh('claude'); assert.equal(held()?.at, 40); assert.ok(held().own); assert.match(e.usageSays(held()), /reached the 40% that Brick Foreman may use/); x.engine.setSettings({ share: { claude: { week: 80 } } as any }); for (let i = 0; i < 100 && held(); i++) await new Promise((r) => setTimeout(r, 10)); assert.ok(!held());
+});
 test('the two allowances of Google\'s plan run out on their own', async () => {
   const x = setup(async () => {}, { maxAgents: 1 }), d = (x.engine as any).d, e = x.engine as any, reset = new Date(Date.now() + 3_600_000).toISOString(); let own = 10, other = 10;
   d.plan = async () => [{ name: 'Current 5 hours', group: 'Gemini models', percent: own, resets: reset }, { name: 'Current 5 hours', group: 'Claude and GPT models', percent: other, resets: reset }];

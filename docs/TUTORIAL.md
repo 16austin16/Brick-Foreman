@@ -151,7 +151,7 @@ Agents use up your Claude, ChatGPT or Gemini plan. In **Settings**, **Agents** y
 
 - **Fewer agents at once** use your plan more slowly.
 - **Stronger models** do better work but use more. Strong ones pay off most for 3D models.
-- You can let agents **stop at a percentage** of your plan, so some is left for you.
+- You can let agents **stop at a percentage** of your plan, so some is left for you. Or give **Brick Foreman's share** in Settings, Accounts: then only what it uses itself counts, not what you use in other apps.
 - **AI on this PC** writes code with a free model on your own graphics card, from a percentage of your plan on. It is slower and makes more mistakes, but the Reviewer still checks everything. To set it up:
   1. Download the newest Windows version of [llama.cpp](https://github.com/ggml-org/llama.cpp/releases) for your graphics card (the one with CUDA for NVIDIA), and unpack it into a new folder.
   2. Put a model beside it, as a `.gguf` file. With a graphics card of 12 GB and 64 GB of memory, Qwen4 35B A3B in the size Q4_K_M worked well for us. A model that does not fit the card is very slow, unless its name has an A with a number, like A3B. If the place you got it from has a file whose name begins with `mmproj`, put it there too: with it the model can look at pictures.

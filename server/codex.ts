@@ -131,7 +131,7 @@ export const codexRunner = (program: () => string | null, env: () => Record<stri
     return { ok: !error && !stopped, stopped, error: stopped ? undefined : error, lost: !!o.resume && !stopped && GONE.test(error ?? ''), used, limit: error && !stopped && (limited || USED_UP.test(error)) ? { resets: null } : undefined, undelivered: queue.splice(0) };
   })();
   return {
-    push: (t) => { if (!open) return false; if (conn && turn) steer(t); else queue.push(t); return true; },
+    used: () => used, push: (t) => { if (!open) return false; if (conn && turn) steer(t); else queue.push(t); return true; },
     stop: () => { stopped = true; open = false; finish(); conn?.close(); }, done,
   };
 };

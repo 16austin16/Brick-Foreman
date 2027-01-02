@@ -10,10 +10,12 @@
 - **Did an update help?** on the Numbers page: pick an update, and see how far new players got before and after it, step by step, and how many stayed 1, 5, 10 and 20 minutes. Only differences that are hardly chance are called better or worse. The steps need a game that reports them.
 - Agents **get around your map much better**. They find narrow doors, go around shop windows, and get over low fences. An agent that plays blind now points at a spot it sees and walks there, and it can look around and zoom like a player with a mouse. Before, it had to guess for how many seconds to hold W.
 - The setting **Renews on day** for your API credits says where to find that day.
+- **Brick Foreman's share**, in Settings, Accounts: choose how much of a plan your agents may use, for each week and for each 5 hours. Only what Brick Foreman uses counts, so what you use elsewhere does not take from it. The Usage page shows about how much of each plan was Brick Foreman and how much was something else.
 - The usage pop-up at the bottom left shows each plan in a block of its own. A paid Google plan has two allowances, one for Gemini models and one for Claude and GPT models: they stand under their own headings, and when one is used up, agents on the other go on. A Claude model of the Gemini plan says so in its name, and the orchestrator can choose whose plan an agent uses. Before, it took your Claude plan when both had the same model.
 - **Gemini** as a third choice beside Claude and ChatGPT, for the orchestrator and every agent. It uses your Google AI plan, or the small free amount without one. Set it up in Settings, Accounts: the app downloads Google's own program (about 340 MB), and you sign in on Google's page. When a plan is used up, another account you are signed in to takes over: Claude first, then ChatGPT, then Gemini.
 
 **Fixed**
+- "Stop at" for Gemini in Settings, Accounts was not saved.
 - An agent that tested your game heard "Success" after every walk, also when it stood in front of a wall. Now it hears whether it arrived, and otherwise where it stopped, how far is left and what is in the way.
 - An agent lost its Studio window after 5 minutes without a click, also while your game was running and it waited for something in it. While the game runs it has 20 minutes now, and so does the AI on your PC, which thinks longer between two steps.
 - Agents can type into text boxes while they play your game, such as a name for a shop. Before, Studio refused it every time. Keys they call Enter, Shift or 1 work too.
