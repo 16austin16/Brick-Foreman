@@ -1,4 +1,5 @@
 import type { Difference } from '../../server/savedata.ts';
+import { useFollow } from './follow.tsx';
 import { Fragment, lazy, StrictMode, Suspense, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Back, Icon, useBar } from './bars.tsx';
@@ -1242,22 +1243,21 @@ function pasting(gameId: number, a: ReturnType<typeof useAct>, pics: string[], s
 }
 const dayName = (t: number) => { const d = new Date(t), now = new Date(), ago = Math.round((new Date(now).setHours(0, 0, 0, 0) - new Date(t).setHours(0, 0, 0, 0)) / 864e5); return ago === 0 ? 'Today' : ago === 1 ? 'Yesterday' : d.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric', ...(d.getFullYear() !== now.getFullYear() && { year: 'numeric' }) }); };
 function Chat({ s, stream, asks, draft, setDraft, pics, setPics }: { pics: string[]; setPics: (f: (p: string[]) => string[]) => void; s: State; stream: string; asks: Question[]; draft: string; setDraft: (t: string) => void }) {
-  const v = looking(), a = useAct(), log = useRef<HTMLDivElement>(null), stick = useRef(true), input = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => { if (stick.current && log.current) log.current.scrollTop = log.current.scrollHeight; }, [s.messages.length, stream, asks.length]);
+  const v = looking(), a = useAct(), follow = useFollow(), input = useRef<HTMLTextAreaElement>(null);
   useEffect(() => { input.current?.focus(); }, []);
-  const send = () => { if ((draft.trim() || pics.length) && !a.busy) { stick.current = true; a.act(async () => { await api(`/games/${s.game.id}/chat`, { text: draft, pictures: pics }); setDraft(''); setPics(() => []); }); } };
+  const send = () => { if ((draft.trim() || pics.length) && !a.busy) { follow.toEnd(); a.act(async () => { await api(`/games/${s.game.id}/chat`, { text: draft, pictures: pics }); setDraft(''); setPics(() => []); }); } };
   const paste = pasting(s.game.id, a, pics, setPics, input), bar = useBar('plan');
   const active = inOrder(s.tasks.filter((t) => !['approved', 'undone', 'denied', 'unneeded'].includes(t.status)), s.tasks);
   return <div className={`chat-page ${bar.className}`} style={bar.style}>
     <section className="chat" aria-label="Chat with the orchestrator">
-      <div className="log" ref={log} onScroll={(e) => { const x = e.currentTarget; stick.current = x.scrollHeight - x.scrollTop - x.clientHeight < 60; }}>
+      <div className="log" {...follow.log}>
         {v && !s.messages.length ? <div className="empty"><h1>{s.noChat ? `${v.name} keeps this chat private` : 'Nothing was said yet'}</h1>{s.noChat && <p>They can show it to you in their Settings, under Friends. What is in progress and what is settled is on this page too.</p>}</div> : !s.messages.length && <div className="empty"><h1>What are we making?</h1><p>Describe the game, or just the feeling you want. The orchestrator asks about anything unclear, then hands the work to its agents. You approve everything before it goes into the game.</p><p>No idea yet? <a href="#trends">See what's trending</a>.</p></div>}
         {s.messages.map((m, i) => <Fragment key={m.id}>{(!i || dayName(s.messages[i - 1].created) !== dayName(m.created)) && <p className="day"><span>{dayName(m.created)}</span></p>}<div className={`msg ${m.role}`}><p className="said-at">{m.role === 'assistant' ? <strong>Orchestrator</strong> : v && m.role === 'user' && <strong>{v.name}</strong>}<time dateTime={new Date(m.created).toISOString()} title={new Date(m.created).toLocaleString()}>{new Date(m.created).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</time></p>{m.pictures && m.pictures !== '[]' && <div className="chat-pics">{(JSON.parse(m.pictures) as string[]).map((p, _, all) => <BigPic key={p} src={pic(`/pasted/${s.game.id}/${p}`)} all={all.map((x) => pic(`/pasted/${s.game.id}/${x}`))} alt={m.role === 'user' ? v ? `Picture ${v.name} sent` : 'Picture you sent' : m.text} />)}</div>}{m.text && <Rich text={m.text} />}{m.role === 'assistant' && m.pictures && m.pictures !== '[]' && !!m.page && <button className="quiet" onClick={() => go('roblox')}>Use it on the Roblox page</button>}</div></Fragment>)}
         {stream && <div className="msg assistant"><p className="said-at"><strong>Orchestrator</strong></p><Rich text={stream} /></div>}
         {s.leadBusy && <p className="thinking"><span className="dot running" />{stream ? 'The orchestrator is writing' : s.leadLine ? s.leadLine.text : 'The orchestrator is thinking'}{!v && <Clock since={!stream && s.leadLine ? s.leadLine.since : s.leadSince} />}</p>}
         {s.unread > 0 && <div className="unread" role="status"><p>The orchestrator has not read your last {s.unread === 1 ? 'message' : `${s.unread} messages`} yet. {s.unread === 1 ? 'It goes' : 'They go'} along with the next one you send.</p><button disabled={a.busy} onClick={() => a.act(() => api(`/games/${s.game.id}/chat/unread`, {}))}>Send {s.unread === 1 ? 'it' : 'them'} now</button></div>}
         {asks.map((q) => <QuestionCard key={q.id} q={q} from={asker(s, q)} />)}
-      </div>
+      </div>{follow.newest}
       {v ? <div className="composer"><textarea disabled aria-label="Message to the orchestrator" rows={2} placeholder={`Only ${v.name} can write to this orchestrator.`} /><div className="row"><button className="primary" disabled>Send</button><a href={`#friends/${v.friend}`}>Write to {v.name}</a></div></div> : <div className="composer" {...paste.on}>{a.note}
         {paste.shown}
         <textarea ref={input} aria-label="Message to the orchestrator" rows={Math.min(8, Math.max(2, draft.split('\n').length))} placeholder="Tell the orchestrator what you want. You can paste pictures too." value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={enterSends(send)} />
@@ -1359,21 +1359,20 @@ function TryIt({ game, r, placed }: { game: Game; r: Review; placed: boolean }) 
 /** Has the owner's own orchestrator look at work in a friend's game, and plan the same. */
 function AskForThis({ t, ask }: { t: LiveTask; ask: (text: string) => void }) { const v = looking()!; return <button onClick={() => ask(`Look at "${t.title}" in ${v.name}'s game ${v.gameName} and how it is made there. Plan the same for our game, made to fit it.`)}>Ask my orchestrator for this</button>; }
 function Drawer({ s, t, asks, talk, ask }: { talk: TalkPage | null; ask: (text: string) => void; s: State; t: LiveTask; asks: Question[] }) {
-  const ev = useLoad<AgentEvent[]>(() => api(`/tasks/${t.id}/events`), t.id), [text, setText] = useState(''), a = useAct(), log = useRef<HTMLDivElement>(null), stick = useRef(true);
+  const ev = useLoad<AgentEvent[]>(() => api(`/tasks/${t.id}/events`), t.id), [text, setText] = useState(''), a = useAct(), follow = useFollow();
   const v = looking(), brief = useLoad<{ brief: string }>(v ? () => api(`/tasks/${t.id}/brief`) : null, `brief ${t.id}`), made = v && s.reviews.some((r) => r.task_id === t.id);
   useStream((k, x) => { if (!v && (k === 'open' || (k === 'event' && x.taskId === t.id))) ev.reload(); });
   useEffect(() => { if (!v || !t.busy) return; const i = setInterval(() => { if (!document.hidden) void ev.reload(); }, 6000); return () => clearInterval(i); }, [t.busy]);
-  useEffect(() => { if (stick.current && log.current) log.current.scrollTop = log.current.scrollHeight; }, [ev.data, asks.length]);
-  const send = () => { if (text.trim()) a.act(async () => { await api(`/tasks/${t.id}/message`, { text }); setText(''); }); };
+  const send = () => { if (text.trim()) { follow.toEnd(); a.act(async () => { await api(`/tasks/${t.id}/message`, { text }); setText(''); }); } };
   const finished = ['approved', 'undone', 'denied', 'unneeded'].includes(t.status), inReview = t.status === 'review' && !t.busy;
   return <aside className="drawer" aria-label={t.title}>
     <header><div><p className="status"><span className={`dot ${deskOf(s, t.id)?.dot ?? t.status}`} />{deskOf(s, t.id)?.text ?? statusOf(t)}, {t.agent}{(t.run_ms > 0 || t.since) && <>, <Clock since={t.since} before={t.run_ms} /></>}</p><h2>{t.title}</h2>{!t.busy && ['queued', 'checking'].includes(t.status) && t.line && <p className="muted small">{t.line}</p>}</div><a className="btn" href="#agents">Close</a></header>
-    <div className="log" ref={log} onScroll={(e) => { const x = e.currentTarget; stick.current = x.scrollHeight - x.scrollTop - x.clientHeight < 60; }}>
+    <div className="log" {...follow.log}>
       <details><summary>The brief</summary><Rich text={brief.data?.brief ?? t.brief} /></details>{v && !ev.data && <p className="muted">{ev.error || `Asking ${v.name}'s PC…`}</p>}
       {(JSON.parse(t.styles) as string[]).map((x) => <p key={x} className="muted small">Following the design choice <a href={`#library/saved/style-${x}`}>{x}</a></p>)}
       {ev.data?.map((e) => <div key={e.id} className={`ev ${e.kind}`}><time>{new Date(e.created).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time><div>{e.image ? <BigPic src={pic(`/shots/${e.image}`)} alt={e.text} /> : ['text', 'owner', 'orchestrator', 'reviewer', 'mate', 'diary'].includes(e.kind) ? <Rich text={e.text} /> : e.text}</div></div>)}
       {asks.map((q) => <QuestionCard key={q.id} q={q} from={asker(s, q)} />)}{!v && <Remarks talk={talk} game={s.game.id} task={t.id} title={t.title} />}
-    </div>
+    </div>{follow.newest}
     {v ? <footer><Remarks talk={talk} task={t.id} title={t.title} /><div className="row">{made && <a className="btn primary" href={`#review/${t.id}`}>See what it made</a>}<AskForThis t={t} ask={ask} /></div></footer> : <footer>{a.note}
       {inReview && <a className="btn primary" href={`#review/${t.id}`}>Review it</a>}<Undo t={t} />
       {t.status === 'unneeded' && <p><strong>{t.plays ? 'Finished playing. The diary is above.' : 'Already done, nothing to approve.'}</strong> {t.line}</p>}
