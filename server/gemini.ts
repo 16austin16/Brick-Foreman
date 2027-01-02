@@ -37,6 +37,37 @@ function prepare(dir: string, system: string, url: string, secret: string, tools
   writeFileSync(join(dir, 'config/mcp_config.json'), JSON.stringify({ mcpServers: { app: { serverUrl: url, headers: { Authorization: `Bearer ${secret}` }, timeoutSeconds: 3600, tools: Object.fromEntries([...tools.keys()].map((n) => [n, { eager: true }])) } } }));
 }
 
+/**
+ * Gemini takes only a part of JSON Schema for the arguments of a tool, and one tool it does not understand stops the whole run.
+ * This says the same with what it knows; what gets lost in the shape goes into the description. Our own check of the arguments stays as strict as it was.
+ */
+export function plainSchema(s: any, defs: any = s?.$defs ?? s?.definitions ?? {}, deep = 0): any {
+  if (!s || typeof s !== 'object' || deep > 12) return { type: 'string' };
+  const go = (x: any) => plainSchema(x, defs, deep + 1), notes: string[] = s.default === undefined || s.default === '' || typeof s.default === 'object' ? [] : [`Without it: ${JSON.stringify(s.default)}.`], about = (x: any) => { const d = [s.description, ...notes].filter(Boolean).join(' '); return d ? { ...x, description: d } : x; };
+  if (typeof s.$ref === 'string') return plainSchema({ ...defs[s.$ref.split('/').at(-1)], ...(s.description ? { description: s.description } : {}) }, defs, deep + 1);
+  if (Array.isArray(s.allOf)) { const { allOf, ...rest } = s; return go(allOf.reduce((a: any, b: any) => ({ ...a, ...b, properties: { ...a.properties, ...b.properties }, required: [...(a.required ?? []), ...(b.required ?? [])] }), rest)); }
+  const list: any[] | undefined = s.anyOf ?? s.oneOf ?? (Array.isArray(s.type) ? s.type.map((type: string) => ({ ...s, type, description: undefined })) : undefined);
+  if (list) {
+    const some = list.filter((x) => x?.type !== 'null'), nullable = some.length < list.length ? { nullable: true } : {}, kinds = [...new Map(some.map(go).map((x) => [JSON.stringify(x), x])).values()];
+    return about(kinds.length === 1 ? { ...kinds[0], ...nullable, ...(kinds[0].description && !s.description ? { description: kinds[0].description } : {}) } : { anyOf: kinds.length ? kinds : [{ type: 'string' }], ...nullable });
+  }
+  const fixed: any[] | undefined = s.enum ?? ('const' in s ? [s.const] : undefined), type = s.type ?? (fixed ? typeof fixed[0] : s.properties ? 'object' : s.items || s.prefixItems ? 'array' : 'string'), keep = (...keys: string[]) => Object.fromEntries(keys.filter((k) => typeof s[k] === 'number').map((k) => [k, s[k]]));
+  if (fixed) { if (fixed.every((x) => typeof x === 'string' && x)) return about({ type: 'string', enum: fixed }); notes.push(`One of: ${fixed.map((x) => JSON.stringify(x)).join(', ')}.`); return about({ type }); }
+  if (type === 'array') {
+    const each: any[] = Array.isArray(s.prefixItems) ? s.prefixItems : Array.isArray(s.items) ? s.items : [], many = each.length ? { minItems: each.length, maxItems: each.length } : keep('minItems', 'maxItems'), kinds = [...new Map(each.map(go).map((x) => [JSON.stringify(x), x])).values()];
+    return about({ type, items: each.length ? kinds.length === 1 ? kinds[0] : { anyOf: kinds } : go(s.items ?? { type: 'string' }), ...many });
+  }
+  if (type === 'object') {
+    const props = Object.entries(s.properties ?? {}); if (!props.length && s.additionalProperties && typeof s.additionalProperties === 'object') notes.push(`Any names, each with: ${JSON.stringify(go(s.additionalProperties))}.`);
+    const required = (s.required ?? []).filter((k: string) => Object.hasOwn(s.properties ?? {}, k)); return about({ type, properties: Object.fromEntries(props.map(([k, v]) => [k, go(v)])), ...(required.length ? { required } : {}) });
+  }
+  if (type === 'integer' || type === 'number') {
+    const step = type === 'integer' ? 1 : 0, out: any = { type, ...keep('minimum', 'maximum') }; if (typeof s.exclusiveMinimum === 'number') { out.minimum ??= s.exclusiveMinimum + step; if (!step) notes.push(`More than ${s.exclusiveMinimum}.`); } if (typeof s.exclusiveMaximum === 'number') { out.maximum ??= s.exclusiveMaximum - step; if (!step) notes.push(`Less than ${s.exclusiveMaximum}.`); }
+    for (const k of ['minimum', 'maximum']) if (Math.abs(out[k]) >= Number.MAX_SAFE_INTEGER) delete out[k]; return about(out);
+  }
+  return about({ type: type === 'boolean' ? 'boolean' : 'string', ...(type === 'boolean' ? {} : keep('minLength', 'maxLength')), ...(typeof s.pattern === 'string' && type === 'string' ? { pattern: s.pattern } : {}) });
+}
+
 /** Hands our tools to one agent, on this PC only and with a secret of its own. */
 async function serveTools(tools: Map<string, OurTool>, call: (name: string, args: any) => Promise<{ parts: Content[]; ok: boolean }>) {
   const secret = randomBytes(24).toString('hex'); let listed = () => {}; const ready = new Promise<void>((ok) => { listed = ok; });
@@ -48,7 +79,7 @@ async function serveTools(tools: Map<string, OurTool>, call: (name: string, args
       const ok = (result: object) => send(200, { jsonrpc: '2.0', id: m.id, result });
       if (m.method === 'initialize') return ok({ protocolVersion: m.params?.protocolVersion ?? '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'app', version: '1' } });
       if (m.method === 'ping') return ok({});
-      if (m.method === 'tools/list') { ok({ tools: [...tools].map(([name, t]) => ({ name, ...t.spec })) }); return listed(); }
+      if (m.method === 'tools/list') { ok({ tools: [...tools].map(([name, t]) => ({ name, description: t.spec.description, inputSchema: plainSchema(t.spec.inputSchema) })) }); return listed(); }
       if (m.method === 'tools/call') {
         const name = String(m.params?.name), args = { ...m.params?.arguments }; for (const k of ['toolSummary', 'toolAction']) if (!tools.get(name)?.spec.inputSchema?.properties?.[k]) delete args[k]; // added by the program for its own page
         const a = await call(name, args); return ok({ content: a.parts.map((c) => c.type === 'image' ? { type: 'image', data: c.data, mimeType: c.mime } : { type: 'text', text: c.text }), isError: !a.ok });

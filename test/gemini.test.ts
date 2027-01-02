@@ -10,7 +10,7 @@ import { z } from 'zod';
 import { ROOT } from '../server/config.ts';
 import { fetchPackage } from '../server/download.ts';
 import { makeGate } from '../server/gate.ts';
-import { geminiEnv, geminiModels, geminiProgram, geminiRunner, nearestEffort, oldGemini, readLimits } from '../server/gemini.ts';
+import { geminiEnv, geminiModels, geminiProgram, geminiRunner, nearestEffort, oldGemini, plainSchema, readLimits } from '../server/gemini.ts';
 import { OUT_OF_STEPS, SIGNED_OUT_GEMINI, type AgentEvent } from '../server/runner.ts';
 
 const exe = geminiProgram(join(ROOT, 'data')), root = mkdtempSync(join(tmpdir(), 'gemini-')), skip = !exe && 'Gemini is not downloaded';
@@ -69,6 +69,15 @@ test('a program that is one file is checked and put in its place, and a damaged 
   const data = Buffer.from('the program'), p = { version: '1', url: 'x', sha512: createHash('sha512').update(data).digest('base64'), file: 'agy.exe' }, ask = (body: Buffer) => (async () => new Response(new Uint8Array(body), { headers: { 'content-length': String(body.length) } })) as typeof fetch, to = join(root, 'tools', 'gemini-1'), seen: (number | null)[] = [];
   await fetchPackage(p, to, (n) => seen.push(n), ask(data)); assert.deepEqual(readdirSync(to), ['agy.exe']); assert.equal(readFileSync(join(to, 'agy.exe'), 'utf8'), 'the program'); assert.equal(seen.at(-1), 100);
   await assert.rejects(fetchPackage(p, `${to}-bad`, () => {}, ask(Buffer.from('something else'))), /damaged/); assert.equal(existsSync(`${to}-bad`), false); assert.equal(existsSync(`${to}-bad.part`), false);
+});
+test('every tool is described in the part of JSON Schema that Gemini takes', () => {
+  const of = (s: z.ZodRawShape) => plainSchema(z.toJSONSchema(z.object(s), { io: 'input' })).properties, number = { type: 'number' };
+  assert.deepEqual(of({ at: z.tuple([z.number(), z.number(), z.number()]).describe('Where'), path: z.array(z.tuple([z.number(), z.number()])).max(5) }), { at: { type: 'array', items: number, minItems: 3, maxItems: 3, description: 'Where' }, path: { type: 'array', items: { type: 'array', items: number, minItems: 2, maxItems: 2 }, maxItems: 5 } }, 'a list of fixed length says what is in it');
+  assert.deepEqual(of({ mixed: z.tuple([z.string(), z.number()]) }).mixed.items, { anyOf: [{ type: 'string' }, number] });
+  assert.deepEqual(of({ how: z.enum(['', 'low']).default('low'), what: z.enum(['a', 'b']), one: z.literal(5) }), { how: { type: 'string', description: 'Without it: "low". One of: "", "low".' }, what: { type: 'string', enum: ['a', 'b'] }, one: { type: 'number', description: 'One of: 5.' } }, 'no choice may be empty');
+  assert.deepEqual(of({ maybe: z.string().nullable(), any: z.union([z.string(), z.array(z.string())]), n: z.number().int().positive(), x: z.number().gt(0) }), { maybe: { type: 'string', nullable: true }, any: { anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }] }, n: { type: 'integer', minimum: 1 }, x: { type: 'number', minimum: 0, description: 'More than 0.' } });
+  const all = plainSchema({ type: 'object', $defs: { P: { type: 'object', properties: { q: { type: ['integer', 'null'] } }, required: ['q', 'gone'] } }, properties: { p: { $ref: '#/$defs/P' }, free: { type: 'object', additionalProperties: { type: 'number' } }, odd: {}, list: { type: 'array' } } });
+  assert.deepEqual(all.properties, { p: { type: 'object', properties: { q: { type: 'integer', nullable: true } }, required: ['q'] }, free: { type: 'object', properties: {}, description: 'Any names, each with: {"type":"number"}.' }, odd: { type: 'string' }, list: { type: 'array', items: { type: 'string' } } });
 });
 test('how full the plan is', () => {
   const at = '2027-01-09T05:07:51Z', resets = '2027-01-09T05:07:51.000Z', answer = (groups: object[]) => ({ status: 'SUCCESS', usage: { input_tokens: 0 }, command: { name: 'usage', data: { description: 'x', groups } } }), week = { id: 'gemini-weekly', name: 'Weekly Limit Remaining', window: 'weekly', remaining_fraction: 1, reset_time: at };
